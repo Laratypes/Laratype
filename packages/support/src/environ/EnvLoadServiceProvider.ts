@@ -58,11 +58,10 @@ function envFilesIn(dir: string): string[] {
  * Loads the project's env file into `process.env`, in this order: `.env`, `.env.local`, `.env.<NODE_ENV>` when `NODE_ENV`
  * is one plain name and the file exists, then the first other `.env.*` in name order. The template names
  * `.env.example`, `.env.sample`, `.env.template` and `.env.dist` are never loaded, in any case. Values already set are
- * kept. Shared by `EnvLoadServiceProvider`, `PassportServiceProvider.register()` (which imports app/config/auth.ts,
- * a config that reads `Env.get()`, before the providers boot) and the `sauf` contract-tree scan, which reads the config
- * before the providers boot. Returns the file it loaded, or `undefined` when nothing loads (no env file, or only
- * templates): that is not an error. With `projectDir` and no env file there, nothing is loaded: dotenv's own fallback
- * would read `.env` from the current directory, another project's.
+ * kept. Called by `EnvLoadServiceProvider.register()` (before every other provider's `register()`) and by the `sauf`
+ * contract-tree scan, which reads the config before the providers boot. Returns the file it loaded, or `undefined` when
+ * nothing loads (no env file, or only templates): that is not an error. With `projectDir` and no env file there, nothing
+ * is loaded: dotenv's own fallback would read `.env` from the current directory, another project's.
  */
 export function loadEnv(projectDir?: string): string | undefined {
   // `projectDir` when given, else the current directory (the project's own); `process.cwd()` is the one source, so a
@@ -104,11 +103,20 @@ export function loadEnv(projectDir?: string): string | undefined {
 
 export default class EnvLoadServiceProvider extends ServiceProvider {
 
-  /** Loads the env file, then validates `process.env` with `app/config/env.ts` (`defineEnv`) when the app has one. */
-  public async boot() {
+  /**
+   * Loads the env file, once, before every other provider's `register()` (A7 #338): the kernel's provider list puts this
+   * provider first (`bootstrap.register()`), and `bootProviders()` awaits each `register()` in list order (D4), so no
+   * `register()` or `boot()` reads an env file it has not loaded. A caller that boots its own list puts this provider
+   * first too. `.env` needs no manifest: a script or a test can boot this provider without `sauf`.
+   */
+  public register() {
     loadEnv();
-    // `.env` needs no manifest: a script or a test can boot this provider without `sauf`. Only the env file entry, and
-    // so the validation, comes from the manifest; a manifest with a scan error still fails the boot (manifestEntry).
+  }
+
+  /** Validates `process.env` with `app/config/env.ts` (`defineEnv`) when the app has one. */
+  public async boot() {
+    // Only the env file entry, and so the validation, comes from the manifest; a manifest with a scan error still fails
+    // the boot (manifestEntry).
     if (peekAppManifest() === undefined) return;
     const entry = manifestEntry('configs', ENV_CONFIG_NAME);
     if (entry) await validateEnv(await loadDefault<EnvDefinition>(entry), process.env);
