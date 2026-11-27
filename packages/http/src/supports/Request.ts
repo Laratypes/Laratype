@@ -6,6 +6,7 @@ import type { RequestInterface } from "../contracts/Request";
 import { isNil, omit, pick } from "es-toolkit"
 import { has } from "es-toolkit/compat"
 import { normalizeIp } from "./ip";
+import { resolveClientAddress } from "./trustProxy";
 
 /**
  * `Authorization: Bearer <token>` (RFC 6750 §2.1): the scheme ignores case (RFC 9110 §11.1), the token is a b64token,
@@ -87,7 +88,9 @@ export const mountConnInfo = <E extends Env, S extends Schema, BasePath extends 
     throw new Error(`[@laratype/http] mountConnInfo(): call it before any route or middleware, so the address is captured before one can await; the app already has ${late.length} route${late.length === 1 ? "" : "s"} or middleware`)
   }
   const middleware: MiddlewareHandler = async (ctx, next) => {
-    const captured: CapturedConnInfo = { registered: true, address: readAddress(ctx, getConnInfo) }
+    // The socket is read once here (H30 round 4); when `http.trustProxy` trusts it, the header is read here too and the
+    // resolved client is what ip(), clientIp() and the throttle read from the capture (H35 #320).
+    const captured: CapturedConnInfo = { registered: true, address: resolveClientAddress(ctx, readAddress(ctx, getConnInfo)) }
     ;(ctx as unknown as ConnInfoContext).set(CONN_INFO, captured)
     await next()
   }
@@ -228,10 +231,10 @@ export default class Request implements RequestInterface {
   }
 
   /**
-   * The client address of the socket `mountConnInfo`'s `getConnInfo` read when its middleware ran (docs/v1/http.md ›
-   * Request.ip()), or `undefined` when no adapter mounted one (an in-process `app.request()`, another runtime) or the
-   * socket is gone. It never reads `X-Forwarded-For` or `X-Real-IP`: behind a proxy, this is the proxy's address until
-   * the trusted-proxy setting ([#320](https://github.com/Laratypes/Laratype/issues/320)) names the proxies.
+   * The client address `mountConnInfo`'s middleware captured when it ran (docs/v1/http.md › Request.ip()), or
+   * `undefined` when no adapter mounted one (an in-process `app.request()`, another runtime) or the socket is gone. With
+   * the trusted-proxy setting on, the capture is the `X-Forwarded-For` client the setting's walk resolved; the header is
+   * read by that middleware, never here. It never reads `X-Forwarded-For` or `X-Real-IP` itself.
    */
   ip(): string | undefined {
     return clientIp((this as { [HONO_CONTEXT]?: Context })[HONO_CONTEXT])
