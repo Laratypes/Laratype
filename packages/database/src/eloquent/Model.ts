@@ -618,13 +618,14 @@ const cast = async (model: string, input: Record<string, any>, passwordField: st
 }
 
 /**
- * Whether a nested entity's credential value is safe to compare as a relation key: unset (a partially built row), or a
- * stored hash. `Hash.trusted()` is the facade's stored-hash predicate: the Hasher's `isHashed()` format, plus a 0.5
- * sha256 hash when `isHashed()` is the base implementation, so a loaded 0.5 user still resolves as a relation lookup.
- * A plaintext credential, and any non-string value, is not a stored one.
+ * Whether a nested entity's credential value is safe to compare as a relation key: unset or null (a partially built row,
+ * or a loaded row whose nullable credential column is NULL), or a stored hash. `Hash.trusted()` is the facade's
+ * stored-hash predicate: the Hasher's `isHashed()` format, plus a 0.5 sha256 hash when `isHashed()` is the base
+ * implementation, so a loaded 0.5 user still resolves as a relation lookup. A plaintext credential, and any other
+ * non-string value, is not a stored one.
  */
 const isStoredCredential = (value: unknown): boolean => {
-  if (value === undefined) return true;
+  if (value === undefined || value === null) return true;
   if (typeof value !== "string") return false;
   try {
     Hash.trusted(value);

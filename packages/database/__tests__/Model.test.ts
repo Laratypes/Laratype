@@ -193,6 +193,19 @@ describe('Model password cast', () => {
     expect(lookups).toEqual([{ author }])
   })
 
+  it('passes a nested loaded entity whose nullable credential is null', async () => {
+    const { User, lookups } = model()
+    class Author extends Model {
+      id!: number
+      email!: string
+      password!: string | null
+    }
+    // An OAuth-only user: the nullable password column is NULL, which TypeORM compares as IS NULL, not a plaintext
+    const author: any = Object.assign(new Author(), { id: 1, email: 'ada@example.com', password: null })
+    await expect(User.findOneBy({ author } as any)).resolves.toBeNull()
+    expect(lookups).toEqual([{ author }])
+  })
+
   it('refuses a nested entity built from input with a plaintext credential', async () => {
     const { User, lookups } = model()
     const author = User.create({ email: 'ada@example.com', password: 'plain' })
