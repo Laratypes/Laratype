@@ -617,6 +617,33 @@ const cast = async (model: string, input: Record<string, any>, passwordField: st
   return result;
 }
 
+/**
+ * Whether a nested entity's credential value is safe to compare as a relation key: unset (a partially built row), or a
+ * stored hash. `Hash.trusted()` is the facade's stored-hash predicate: the Hasher's `isHashed()` format, plus a 0.5
+ * sha256 hash when `isHashed()` is the base implementation, so a loaded 0.5 user still resolves as a relation lookup.
+ * A plaintext credential, and any non-string value, is not a stored one.
+ */
+const isStoredCredential = (value: unknown): boolean => {
+  if (value === undefined) return true;
+  if (typeof value !== "string") return false;
+  try {
+    Hash.trusted(value);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The Model class behind a nested entity, or `undefined` for a plain TypeORM `BaseEntity`. Read from the prototype so
+ * an own `constructor` property cannot hide it; `Model.passwordField` is that model's own credential column.
+ */
+const credentialFieldOf = (entity: BaseEntity): string | undefined => {
+  if (!(entity instanceof Model)) return undefined;
+  const model = Object.getPrototypeOf(entity)?.constructor as typeof Model | undefined;
+  return typeof model?.passwordField === "string" ? model.passwordField : undefined;
+};
+
 /** Whether a where object, an array of them, or a nested relation object names the credential column. */
 const carriesPassword = (where: unknown, passwordField: string, seen: WeakSet<object>): boolean => {
   if (where === null || typeof where !== "object") return false;
@@ -633,10 +660,17 @@ const carriesPassword = (where: unknown, passwordField: string, seen: WeakSet<ob
   for (const key in where) {
     if (key === passwordField) return true;
     const value = (where as Record<string, unknown>)[key];
-    // A nested loaded entity is a relation lookup by that row (Post.findOneBy({ author: user })): TypeORM compares the
-    // row's columns, the stored credential hash included, and the lookup is valid. Do not descend into it. An entity
-    // passed at the top level, or as an array element, still carries its own credential and is checked there.
-    if (value instanceof BaseEntity) continue;
+    // A nested entity is a relation lookup by that row (Post.findOneBy({ author: user })): TypeORM compares the
+    // row's columns, the stored credential hash included, and the lookup is valid. Check the nested model's own
+    // credential field, never the outer model's: a stored hash (or an unset one) passes, a plaintext value built
+    // from input does not. A plain TypeORM BaseEntity has no Model credential field and stays a leaf, as before.
+    if (value instanceof BaseEntity) {
+      const field = credentialFieldOf(value);
+      if (field !== undefined && !isStoredCredential((value as unknown as Record<string, unknown>)[field])) {
+        return true;
+      }
+      continue;
+    }
     if (carriesPassword(value, passwordField, seen)) return true;
   }
   return false;

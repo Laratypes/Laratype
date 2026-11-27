@@ -2,6 +2,7 @@
 // hash, only Hash.trusted() keeps a pre-hashed value, and findOneBy() refuses the credential column in every where form
 import 'reflect-metadata'
 import crypto from 'node:crypto'
+import { BaseEntity } from 'typeorm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Hash } from '@laratype/support'
 import Model from '../src/eloquent/Model'
@@ -20,6 +21,7 @@ const model = () => {
     static override readonly fillable = ['email', 'password']
   }
   (User as any).getRepository = () => ({
+    create: (data: Row) => Object.assign(new User(), data),
     save: async (data: Row | Row[]) => {
       saved.push(...(Array.isArray(data) ? data : [data]))
       return data
@@ -162,9 +164,73 @@ describe('Model password cast', () => {
     expect(lookups).toEqual([{ author }])
   })
 
+  it('passes a loaded 0.5 user whose credential is a sha256 hash', async () => {
+    const { User, lookups } = model()
+    class Author extends Model {
+      id!: number
+      email!: string
+      password!: string
+    }
+    // A 0.5 app's user row: an unsalted sha256 hash, which Hash.isHashed() itself does not accept
+    const author: any = Object.assign(new Author(), {
+      id: 1,
+      email: 'ada@example.com',
+      password: crypto.createHash('sha256').update('legacy').digest('hex'),
+    })
+    await expect(User.findOneBy({ author } as any)).resolves.toBeNull()
+    expect(lookups).toEqual([{ author }])
+  })
+
+  it('passes a nested entity whose credential is unset', async () => {
+    const { User, lookups } = model()
+    class Author extends Model {
+      id!: number
+      email!: string
+      password?: string
+    }
+    const author: any = Object.assign(new Author(), { id: 1, email: 'ada@example.com' })
+    await expect(User.findOneBy({ author } as any)).resolves.toBeNull()
+    expect(lookups).toEqual([{ author }])
+  })
+
+  it('refuses a nested entity built from input with a plaintext credential', async () => {
+    const { User, lookups } = model()
+    const author = User.create({ email: 'ada@example.com', password: 'plain' })
+    await expect(User.findOneBy({ author } as any)).rejects.toThrow('findOneBy() cannot look a user up by password')
+    expect(lookups).toEqual([])
+  })
+
+  it('checks a nested model by its own passwordField, not the outer model\'s', async () => {
+    const { User, lookups } = model()
+    class Author extends Model {
+      id!: number
+      email!: string
+      pass!: string
+      static override readonly passwordField = 'pass'
+    }
+    const plain: any = Object.assign(new Author(), { id: 1, email: 'ada@example.com', pass: 'plain' })
+    await expect(User.findOneBy({ author: plain } as any)).rejects.toThrow(
+      'findOneBy() cannot look a user up by password',
+    )
+    const loaded: any = Object.assign(new Author(), { id: 1, email: 'ada@example.com', pass: Hash.make('loaded') })
+    await expect(User.findOneBy({ author: loaded } as any)).resolves.toBeNull()
+    expect(lookups).toEqual([{ author: loaded }])
+  })
+
+  it('passes a nested plain TypeORM BaseEntity, which has no Model credential field', async () => {
+    const { User, lookups } = model()
+    class Audit extends BaseEntity {
+      id!: number
+      password!: string
+    }
+    const audit: any = Object.assign(new Audit(), { id: 1, password: 'plain' })
+    await expect(User.findOneBy({ audit } as any)).resolves.toBeNull()
+    expect(lookups).toEqual([{ audit }])
+  })
+
   it('still refuses a loaded entity passed as the top-level where', async () => {
     const { User, lookups } = model()
-    const loaded: any = Object.assign(new User(), { id: 1, email: 'ada@example.com', password: 'stored-hash' })
+    const loaded: any = Object.assign(new User(), { id: 1, email: 'ada@example.com', password: Hash.make('loaded') })
     await expect(User.findOneBy(loaded)).rejects.toThrow('findOneBy() cannot look a user up by password')
     expect(lookups).toEqual([])
   })
