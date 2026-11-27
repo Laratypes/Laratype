@@ -617,65 +617,117 @@ const cast = async (model: string, input: Record<string, any>, passwordField: st
   return result;
 }
 
-/**
- * Whether a nested entity's credential value is safe to compare as a relation key: unset or null (a partially built row,
- * or a loaded row whose nullable credential column is NULL), or a stored hash. `Hash.trusted()` is the facade's
- * stored-hash predicate: the Hasher's `isHashed()` format, plus a 0.5 sha256 hash when `isHashed()` is the base
- * implementation, so a loaded 0.5 user still resolves as a relation lookup. A plaintext credential, and any other
- * non-string value, is not a stored one.
- */
-const isStoredCredential = (value: unknown): boolean => {
-  if (value === undefined || value === null) return true;
-  if (typeof value !== "string") return false;
-  try {
-    Hash.trusted(value);
-    return true;
-  } catch {
-    return false;
-  }
+/** The diagnostic of a credential key in a findOneBy() where: a salted hash never matches, so the lookup is refused. */
+const passwordLookup =
+  "[@laratype/database] findOneBy() cannot look a user up by password: look the user up without it, then check the password with Hash.check()";
+
+/** A lookup that names a nested entity without a full primary key is refused before TypeORM can match any row. */
+const nestedEntityKeyOnly =
+  "[@laratype/database] findOneBy() takes a nested entity only by its primary key: save or load it first";
+
+/** Whether a value is a primary-key leaf: a string, a finite number or a bigint (never a boolean or an object). */
+const isKeyLeaf = (value: unknown): value is string | number | bigint =>
+  typeof value === "string"
+  || typeof value === "bigint"
+  || (typeof value === "number" && Number.isFinite(value));
+
+/** A plain object: an object literal or a null-prototype map, never an entity, a Date, a Buffer or a FindOperator. */
+const isPlainObject = (value: object): boolean => {
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+};
+
+/** The credential column of a metadata's target: a Model's own `passwordField`, otherwise the default. */
+const passwordFieldOf = (metadata: EntityMetadata): string => {
+  const target = metadata.target;
+  if (typeof target !== "function" || !(target === Model || target.prototype instanceof Model)) return "password";
+  const field = (target as typeof Model).passwordField;
+  return typeof field === "string" ? field : "password";
 };
 
 /**
- * The Model class behind a nested entity, or `undefined` for a plain TypeORM `BaseEntity`. Read from the prototype so
- * an own `constructor` property cannot hide it; `Model.passwordField` is that model's own credential column.
+ * A fresh id map for a nested entity, or `undefined` when its primary key is missing or partial. Every primary column
+ * must hold a primitive leaf; a null, undefined, NaN, Infinity, boolean, object or array makes the whole map unusable,
+ * so a partial filter can never be skipped by TypeORM and match any row.
  */
-const credentialFieldOf = (entity: BaseEntity): string | undefined => {
-  if (!(entity instanceof Model)) return undefined;
-  const model = Object.getPrototypeOf(entity)?.constructor as typeof Model | undefined;
-  return typeof model?.passwordField === "string" ? model.passwordField : undefined;
-};
-
-/** Whether a where object, an array of them, or a nested relation object names the credential column. */
-const carriesPassword = (where: unknown, passwordField: string, seen: WeakSet<object>): boolean => {
-  if (where === null || typeof where !== "object") return false;
-  if (seen.has(where)) return false;
-  seen.add(where);
-  // Any object with an own credential key is refused, a class instance included (the 0.5 top-level check did too)
-  if (Object.prototype.hasOwnProperty.call(where, passwordField)) return true;
-  if (Array.isArray(where)) {
-    return where.some((entry) => carriesPassword(entry, passwordField, seen));
+const entityIdMap = (metadata: EntityMetadata, entity: object): Record<string, unknown> | undefined => {
+  for (const column of metadata.primaryColumns) {
+    if (!isKeyLeaf(column.getEntityValue(entity))) return undefined;
   }
-  // A Date, a Buffer or a FindOperator is a value TypeORM reads no nested key from: keep it a leaf
-  if (where instanceof Date || Buffer.isBuffer(where) || where instanceof FindOperator) return false;
-  // Traverse a query container whatever its prototype: TypeORM's buildWhere() walks a class instance's fields too
-  for (const key in where) {
-    if (key === passwordField) return true;
-    const value = (where as Record<string, unknown>)[key];
-    // A nested entity is a relation lookup by that row (Post.findOneBy({ author: user })): TypeORM compares the
-    // row's columns, the stored credential hash included, and the lookup is valid. Check the nested model's own
-    // credential field, never the outer model's: a stored hash (or an unset one) passes, a plaintext value built
-    // from input does not. A plain TypeORM BaseEntity has no Model credential field and stays a leaf, as before.
-    if (value instanceof BaseEntity) {
-      const field = credentialFieldOf(value);
-      if (field !== undefined && !isStoredCredential((value as unknown as Record<string, unknown>)[field])) {
-        return true;
+  const id = metadata.getEntityIdMap(entity);
+  if (id === undefined) return undefined;
+  const copy = (map: object): Record<string, unknown> | undefined => {
+    const result: Record<string, unknown> = Object.create(null);
+    let leaves = 0;
+    for (const key of Object.keys(map)) {
+      const value = (map as Record<string, unknown>)[key];
+      if (value !== null && typeof value === "object") {
+        if (Array.isArray(value) || !isPlainObject(value)) return undefined;
+        const nested = copy(value);
+        if (nested === undefined) return undefined;
+        result[key] = nested;
+        leaves += 1;
+      } else if (isKeyLeaf(value)) {
+        result[key] = value;
+        leaves += 1;
+      } else {
+        return undefined;
       }
+    }
+    return leaves > 0 ? result : undefined;
+  };
+  return copy(id);
+};
+
+/**
+ * Rewrites a findOneBy() where into a new value before any query (docs/v1/database.md › Model): a nested entity becomes
+ * its primary-key map, so TypeORM compares the key instead of every column the entity carries, and a credential key in a
+ * plain where object is refused with the existing diagnostic. The caller's object is never mutated. A plain object
+ * recurses with its relation's target metadata, so a credential key is checked against the model that owns it, and a
+ * relation-valued entity that has no full primitive key is refused before TypeORM can match an arbitrary row.
+ */
+const rewriteWhere = (where: unknown, metadata: EntityMetadata, seen: WeakSet<object>): unknown => {
+  if (where === null || typeof where !== "object") return where;
+  if (seen.has(where)) return Object.create(null);
+  seen.add(where);
+  if (Array.isArray(where)) {
+    return where.map((entry) => rewriteWhere(entry, metadata, seen));
+  }
+  if (where instanceof FindOperator) return where;
+  const credentialField = passwordFieldOf(metadata);
+  // Any object with an own credential key is refused, a class instance included (the 0.5 top-level check did too)
+  if (Object.prototype.hasOwnProperty.call(where, credentialField)) {
+    throw new Error(passwordLookup);
+  }
+  const result: Record<string, unknown> = Object.create(null);
+  for (const key in where) {
+    if (key === credentialField) {
+      throw new Error(passwordLookup);
+    }
+    const value = (where as Record<string, unknown>)[key];
+    const relation = metadata.findRelationWithPropertyPath(key);
+    if (value instanceof FindOperator || value instanceof Date || Buffer.isBuffer(value)) {
+      result[key] = value;
       continue;
     }
-    if (carriesPassword(value, passwordField, seen)) return true;
+    if (relation !== undefined && value !== null && typeof value === "object" && !Array.isArray(value)) {
+      if (isPlainObject(value)) {
+        result[key] = rewriteWhere(value, relation.inverseEntityMetadata, seen);
+        continue;
+      }
+      const id = entityIdMap(relation.inverseEntityMetadata, value);
+      if (id === undefined) throw new Error(nestedEntityKeyOnly);
+      result[key] = id;
+      continue;
+    }
+    if (Array.isArray(value) || (value !== null && typeof value === "object" && isPlainObject(value))) {
+      result[key] = rewriteWhere(value, relation?.inverseEntityMetadata ?? metadata, seen);
+      continue;
+    }
+    result[key] = value;
   }
-  return false;
-}
+  return result;
+};
 
 const fillableGuard = (input: Record<string, any>, fillable: string[]) => {
   const result: Record<string, any> = {};
@@ -920,21 +972,18 @@ export default class Model extends BaseEntity {
   }
 
   /**
-   * Finds first entity that matches given conditions. A where object, an array of where objects or a nested relation
-   * object that names the credential column rejects: a salted hash never matches in a query.
+   * Finds first entity that matches given conditions. A nested entity becomes its primary-key map before the query, so
+   * TypeORM never compares the non-key columns of a loaded row or an unsaved one; an entity without a full primitive
+   * primary key rejects, and a where object that names the credential column rejects too.
    */
   static findOneBy<T extends BaseEntity>(this: ModelClass<T>, where: FindOptionsWhere<T>): any;
 
   // Not cast: a salted password hash never matches in a where clause; check it with Hash.check() after the lookup
   static async findOneBy(where: any): Promise<any> {
-    // A 0.5 caller's { email, password }, an array of conditions or a nested where would put a plain password in the
-    // SQL parameters and never match a hash
-    if (carriesPassword(where, this.passwordField, new WeakSet())) {
-      throw new Error(
-        "[@laratype/database] findOneBy() cannot look a user up by password: look the user up without it, then check the password with Hash.check()",
-      );
-    }
-    return super.findOneBy(where);
+    // A nested entity is matched by its key only: its other columns (a credential, a reset token) never reach the SQL,
+    // and a partial key cannot be skipped by TypeORM and match an arbitrary row
+    const rewritten = rewriteWhere(where, this.getRepository().metadata, new WeakSet());
+    return super.findOneBy(rewritten as FindOptionsWhere<BaseEntity>);
   }
 
   /**
