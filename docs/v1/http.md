@@ -31,7 +31,7 @@ Decision record: S1 [#84](https://github.com/Laratypes/Laratype/issues/84), [DEC
 | [Policies on routes: .can()](#policies-on-routes-can) | superseded by [Authorization from the contract](#authorization-from-the-contract) (merged @ eef408a8, PR [#416](https://github.com/Laratypes/Laratype/pull/416), [#122](https://github.com/Laratypes/Laratype/issues/122)): the `authorize` capability + `{ policy }` |
 | [Authorization from the contract](#authorization-from-the-contract) | merged @ eef408a8 (PR [#416](https://github.com/Laratypes/Laratype/pull/416), H8 [#122](https://github.com/Laratypes/Laratype/issues/122)) |
 | [Request.ip()](#requestip) | proposed: PR [#400](https://github.com/Laratypes/Laratype/pull/400) @ 5fba1d5d (H30 [#299](https://github.com/Laratypes/Laratype/issues/299)) |
-| [Trusted proxy for request.ip()](#trusted-proxy-for-requestip) | proposed: issue [#320](https://github.com/Laratypes/Laratype/issues/320) (H35) |
+| [Trusted proxy for request.ip()](#trusted-proxy-for-requestip) | proposed: issue [#320](https://github.com/Laratypes/Laratype/issues/320), approved 2026-11-27 (H35) |
 | [Rate limiting](#rate-limiting) | merged @ 9934cf2d (PR #305, H17); H30 text: PR [#400](https://github.com/Laratypes/Laratype/pull/400) @ 5fba1d5d; H34 [#319](https://github.com/Laratypes/Laratype/issues/319) follow-ups proposed: PR [#417](https://github.com/Laratypes/Laratype/pull/417) @ cf9994a2 |
 | [Resources](#resources) | merged (PR [#309](https://github.com/Laratypes/Laratype/pull/309), H9); refused keys and generic `when()` proposed: PR [#334](https://github.com/Laratypes/Laratype/pull/334) @ c93aebf |
 | [Interceptors](#interceptors) | merged @ 23ef6862 (PR [#415](https://github.com/Laratypes/Laratype/pull/415), H11 [#138](https://github.com/Laratypes/Laratype/issues/138)) |
@@ -1397,54 +1397,55 @@ Tests: [`packages/http/__tests__/support/bearerTokenAndIp.test.ts`](../../packag
 ## Trusted proxy for request.ip()
 
 ### Status
-proposed: issue [#320](https://github.com/Laratypes/Laratype/issues/320). No code yet: this section is the spec the issue asks to approve before `request.ip()` reads a header.
+proposed: issue [#320](https://github.com/Laratypes/Laratype/issues/320), spec approved by the user 2026-11-27.
 
 ### Public API
-No new export. `request.ip()` keeps `ip(): string | undefined` ([Request.ip()](#requestip)); the setting is an optional key in `app/config/http.ts`, read like [`bodyLimit`](#default-body-limit):
+No new export. `request.ip()` keeps `ip(): string | undefined` ([Request.ip()](#requestip)); the setting is `trustProxy` in `app/config/http.ts`, next to `bodyLimit`, default `false`:
 
 ```ts
 // app/config/http.ts
 import { defineConfig } from '@laratype/core'
 
 export default defineConfig({
-  trustProxy: ['127.0.0.1', '::1', '10.0.0.0/8'],   // absent or false: off
+  trustProxy: ['127.0.0.1', '::1', '10.0.0.0/8'],   // default false: off
 })
 ```
 
-`trustProxy` is `false` or a list of strings. Each entry is an IPv4 or IPv6 address, a CIDR range, or a preset:
+`trustProxy` is `false` or a list of strings. Each entry is an IPv4 or IPv6 address, a CIDR range, or one of the two presets:
 
 | Preset | Addresses it trusts |
 |---|---|
 | `loopback` | `127.0.0.1/8`, `::1/128` |
-| `linklocal` | `169.254.0.0/16`, `fe80::/10` |
 | `uniquelocal` | `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7` |
 
-`uniquelocal` is the private-address and ULA preset. There is no `private` alias.
+`uniquelocal` is the private-address and ULA preset. It covers RFC 1918 and ULA space, which often contains a NAT or SNAT hop that appends nothing (Spoofing below); trust it only when the addresses and the topology are known. There is no `private` alias and no `linklocal` preset: the link-local ranges (`169.254.0.0/16`, `fe80::/10`) remain available as explicit CIDRs.
 
 ### Invariants
 - **Off by default.** An absent key, `false` or `[]` leaves `request.ip()` exactly as [Request.ip()](#requestip): the socket peer, and no header is read. The setting only changes the answer after the socket peer matches the list.
 - **Only `X-Forwarded-For` is read.** `Forwarded` (RFC 7239), `X-Real-IP` and every other header are ignored, and `X-Forwarded-For` is read even when `Forwarded` is also present: the latter is never parsed, so there is no precedence rule to apply. RFC 7239's `for=` grammar (quoted strings, `for=`/`by=`, obfuscated identifiers) is not implemented.
-- **The peer decides.** The header is read only when the normalized socket peer (the `remote.address` `mountConnInfo` captured) matches the list. Otherwise it is ignored entirely, even when it carries addresses that are in the list: a client cannot opt itself into trust. With no socket address (no `mountConnInfo`, a unix socket or named pipe) there is no trust decision and `ip()` is `undefined`, as today; a header alone never produces an address.
-- **The list.** Entries are exact addresses (`203.0.113.5`, `2001:db8::1`), CIDR ranges (`203.0.113.0/24`, `2001:db8::/32`) or the three presets above. Hostnames and DNS lookup, `*`, `true`, ports, brackets and IPv6 zone IDs are not entries, and an IPv4 netmask (`10.0.0.0/255.0.0.0`) is not either: write CIDR. An absent key, `false` or `[]` is off silently. Any other value that is not an array of strings, or a list with one invalid entry, turns the whole setting off with one warning per process (Diagnostics): a typo never trusts a header, and a list is never partly applied.
-- **The walk is right to left.** The chain is the socket peer first (closest), then the `X-Forwarded-For` entries right to left, the rightmost entry being the hop the nearest proxy saw. Skip every address that matches the list; the first address that does not is the client. If every hop matches, the leftmost `X-Forwarded-For` entry is the client. This is "the rightmost address that is not a trusted proxy", with the socket counted as the rightmost address.
+- **The peer decides.** The header is read only when the strict-parsed socket peer (the `remote.address` `mountConnInfo` captured) matches the list. Otherwise it is ignored entirely, even when it carries addresses that are in the list: a client cannot opt itself into trust. With no socket address (no `mountConnInfo`, a unix socket or named pipe) there is no trust decision and `ip()` is `undefined`, as today; a header alone never produces an address.
+- **Strict addresses.** The setting reads every address — a list entry, a CIDR's address part, the socket peer and each `X-Forwarded-For` hop — with the socket's strict parser: four-part dotted decimal with no leading zero, and no octal, hex or short form (`0177.0.0.1`, `0x7f.1` and `127.1` are malformed), or an RFC 4291 IPv6 address. An IPv6 zone id is stripped first, as [Request.ip()](#requestip) does. Text is case-insensitive, and `UNKNOWN` in any case is malformed, not an address. A list entry that fails is an invalid list (below); a hop that fails is malformed (below).
+- **The list.** Entries are exact addresses (`203.0.113.5`, `2001:db8::1`), CIDR ranges (`203.0.113.0/24`, `2001:db8::/32`) or the two presets above. A CIDR prefix is 0-32 for IPv4 and 0-128 for IPv6; its address part uses the strict parser, so `0177.0.0.0/8` is invalid. Hostnames and DNS lookup, `*`, `true`, ports, brackets and IPv6 zone ids are not entries, and an IPv4 netmask (`10.0.0.0/255.0.0.0`) is not either: write CIDR. An absent key, `false` or `[]` is off silently. Any other value that is not an array of strings, or a list with one invalid entry, fails the boot at config load (Diagnostics): a typo never starts an app with trust it did not intend, and a list is never partly applied.
+- **Ports are stripped from two shapes only.** Before the strict check, a port is removed only from two shapes: a four-part dotted-decimal text with `:port` (`^\d{1,3}(\.\d{1,3}){3}:\d{1,5}$`; the four parts must then pass the strict parser, so `0177.0.0.1:443` is malformed) and a bracketed IPv6 with or without `:port` (`^\[<v6>\](:\d{1,5})?$`; `<v6>` must pass the strict IPv6 parser). The port is a decimal integer from 0 to 65535; a value outside that range, trailing text or a missing bracket makes the entry malformed. An unbracketed IPv6 is never split on its last colon: `2001:db8::1:443` is a valid address and is kept as is.
+- **Parsing.** The header is a comma-separated list. Spaces and tabs around an entry are trimmed; empty entries (`,,`, a leading, trailing or doubled comma) are skipped and are not hops. Repeated `X-Forwarded-For` lines are joined in order by the platform's header lookup, which is the same as one comma-separated list. After the port rule, an entry is parsed with the strict parser above and normalized like the socket: an IPv4-mapped IPv6 address is the IPv4 address it carries, and an IPv6 zone id is stripped. An entry that is still not an address is malformed (below).
+- **The walk is right to left.** The chain is the socket peer first (closest), then the `X-Forwarded-For` entries right to left, the rightmost entry being the hop the nearest proxy saw. Skip every address that matches the list; the first address that does not is the client when it is a strict address. If every hop matches, the leftmost `X-Forwarded-For` entry is the client. For a valid chain this is "the rightmost address that is not a trusted proxy", with the socket counted as the rightmost address; a malformed hop resolves as below.
 - **No header, or no client hop.** A trusted peer with an absent, empty or whitespace-only `X-Forwarded-For` has no client hop: `ip()` is the socket peer (the proxy's own address). Those requests share the proxy's throttle bucket, which is safer than an unthrottled route, and the proxy's configuration is wrong.
-- **A malformed hop is the end of the chain.** An entry that is not an address after normalization (below) is not trusted and is not skipped: the walk stops there and `ip()` is `undefined`. It never falls back to the proxy's address and never reads an address further left, which a client could have written. That is the difference from an empty header: empty means the proxy sent no hop, malformed means the chain's next hop cannot be identified.
+- **A malformed hop is the end of the chain.** An entry that is not a strict address after the port rule is not trusted and is not skipped: the walk stops there, and the answer is the trusted hop immediately to its right — the proxy that wrote the malformed entry. It is never `undefined`, and nothing to its left (which a client could have written) is read. Those requests share that proxy's bucket, like a trusted proxy that sent no header; the difference is which proxy's address is used. A trusted proxy that writes `ip:port` or `unknown` therefore keeps a limit instead of disabling it.
 - **The walk is bounded.** The socket peer and at most the 32 rightmost `X-Forwarded-For` entries are examined. If every one of them is trusted, the leftmost examined is the answer. Real chains are one to three proxies; the bound stops a forged long chain from selecting an arbitrary entry and bounds the per-request work. The runtime's own header-size limit bounds the text.
-- **Parsing.** The header is a comma-separated list. Spaces and tabs around an entry are trimmed; empty entries (`,,`, a leading, trailing or doubled comma) are skipped and are not hops. Repeated `X-Forwarded-For` lines are joined in order by the platform's header lookup, which is the same as one comma-separated list. An entry is read with the same normalization as the socket ([Request.ip()](#requestip) › Normalized): an IPv4-mapped IPv6 address is the IPv4 address it carries and an IPv6 zone ID is stripped. An entry with a port (`203.0.113.7:443`), brackets (`[2001:db8::1]`), `unknown`, another obfuscated identifier, or any other text that is not an address is malformed.
 - **IPv4-mapped matching.** The chain and the list are matched in the same address space. `::ffff:10.1.2.3` matches `10.0.0.0/8` and `::ffff:10.0.0.0/104`: a mapped IPv6 range of `/96` or longer is the IPv4 range `n − 96` (`/96` alone is every IPv4 address). A mapped prefix shorter than `/96` matches nothing: a mapped address is matched as its IPv4 address, and a native IPv6 address never matches a mapped range. A native IPv6 range never matches a plain IPv4 address.
-- **The answer is normalized.** The client address goes through the same normalization as the socket ([Request.ip()](#requestip) › Normalized), so `ip()` answers a bare IPv4 or IPv6 string or `undefined`, never a port, bracket, zone id or header text, and it never throws. Every rule of [Request.ip()](#requestip) still holds.
-- **Captured once.** The socket and the header are read once, synchronously, when `mountConnInfo`'s middleware runs (H30 round 4); `ip()`, `clientIp()` and the throttle read that capture. A later middleware that rewrites the request headers changes nothing, and a connection the client resets after the capture still has the address that was read. The setting is read from the config store at that moment; a bare Hono app with no configs loaded, or a test with no `ConfigLoadServiceProvider`, has it off.
-- **Consumers.** `request.ip()` and the throttle read the same resolved address (the throttle through the capture `mountConnInfo` stores), so H17's keys, the store's per-client capacity and the `/64` IPv6 bucket apply to the client (or the proxy's own address when it sent no hop) with no change of their own ([Rate limiting](#rate-limiting) › Key). Nothing else reads `ip()` today.
+- **The answer is canonical when the setting applies.** With the setting on, the address `ip()` returns — a hop or the socket fallback — is canonical: IPv4 dotted decimal, IPv6 lowercase and `::`-compressed (RFC 5952), a mapped IPv6 address as the IPv4 address it carries, no zone id, never a port, bracket or header text. With the setting off or the peer untrusted, [Request.ip()](#requestip) is unchanged (the socket address as the runtime wrote it). `ip()` never throws.
+- **Captured once.** The socket and the header are read once, synchronously, when `mountConnInfo`'s middleware runs (H30 round 4); `ip()`, `clientIp()` and the throttle read that capture. A later middleware that rewrites the request headers changes nothing, and a connection the client resets after the capture still has the address that was read. The list is validated once when the configs load, and an invalid list fails the boot; the capture uses the compiled list. A bare Hono app with no configs loaded, or a test with no `ConfigLoadServiceProvider`, has the setting off.
+- **Consumers.** `request.ip()` and the throttle read the same resolved address (the throttle through the capture `mountConnInfo` stores), so H17's keys, the store's per-client capacity and the `/64` IPv6 bucket apply to the client (or the proxy's own address when it sent no hop or a malformed one) with no change of their own ([Rate limiting](#rate-limiting) › Key). Nothing else reads `ip()` today.
 - **Nothing else becomes forwarded.** `X-Forwarded-Proto`, `X-Forwarded-Host`, `X-Forwarded-Port` and `Forwarded`'s `proto`/`host` are not read: `request.protocol()` and `request.url()` still come from the request URL, and `.domain()` still reads `Host` only ([Router v2](#router-v2) › Invariants). Scheme-aware URLs, secure cookies and forwarded hosts need their own issue.
-- **Spoofing.** A client can always send `X-Forwarded-For`; it is ignored unless the TCP peer is trusted, which is the whole protection. The proxy must append the peer it saw (and should strip any inbound `X-Forwarded-For`); a proxy that forwards a client's header verbatim without appending makes the rightmost entry client-controlled, and this setting cannot detect that. Trust the narrowest addresses or ranges that are really your proxies: a cloud or CDN range includes other tenants, and any host in it that can reach the app can claim any client address; `0.0.0.0/0` or `::/0` trusts every peer of that family. `loopback` on a shared host trusts every local process. `ip()` is observability and rate-limit input, never authentication.
+- **Spoofing.** A client can always send `X-Forwarded-For`; it is ignored unless the TCP peer is trusted, which is the whole protection. Trust only an L7 proxy that appends the peer it saw and strips any inbound `X-Forwarded-For`; a proxy that forwards a client's header verbatim without appending makes the rightmost entry client-controlled, and this setting cannot detect it. Never trust a range that contains a NAT or SNAT hop: it appends nothing, so the client's own header becomes the rightmost entry. Examples: the Docker bridge gateway with userland-proxy (`172.17.0.1`), kube-proxy SNAT with `externalTrafficPolicy: Cluster`, and cloud NAT. Any host in a trusted range that can reach the app directly can claim any client address. Trust the narrowest addresses or ranges that are really your proxies: `0.0.0.0/0` trusts every IPv4 peer, `::/0` every IPv6 peer, and `::ffff:0:0/96` every IPv4 peer as well; a cloud or CDN range includes other tenants. `loopback` on a shared host trusts every local process. `ip()` is observability and rate-limit input, never authentication.
 
 ### Diagnostics
-The setting never fails a request. An absent key, `false` or `[]` is off silently. Any other value that is not an array of strings, or a list with one invalid entry, is ignored and the setting stays off, with one warning per process:
+The list is validated once, when the configs load. An absent key, `false` or `[]` is off silently. Any other value that is not an array of strings fails the boot with the first error; a list with an invalid entry fails it with the second, naming the first invalid entry:
 
-- `[@laratype/http] http.trustProxy: expected false or an array of addresses, CIDR ranges or presets, got <typeof>; the setting is off`
-- `[@laratype/http] http.trustProxy: invalid entry "<entry>": expected an IPv4 or IPv6 address, a CIDR range, or loopback, linklocal or uniquelocal; the setting is off`
+- `[@laratype/http] http.trustProxy: expected false or an array of addresses, CIDR ranges or presets, got <typeof>`
+- `[@laratype/http] http.trustProxy: invalid entry "<entry>": expected an IPv4 or IPv6 address, a CIDR range, or loopback or uniquelocal`
 
-The whole list is ignored when one entry is invalid: trust never depends on which entries happened to parse. A malformed `X-Forwarded-For` entry is not an error either: the request is served with `ip() === undefined`, and the throttle's existing no-address warning (once per process) applies ([Rate limiting](#rate-limiting) › Diagnostics). When the setting is off or the peer is untrusted, nothing is logged.
+The boot does not continue with the setting off. A malformed `X-Forwarded-For` entry is request data, not a config error: the request is served with `ip()` as the trusted hop immediately to its right, and the throttle counts it in that proxy's bucket; the throttle's no-address warning does not apply. When the setting is off or the peer is untrusted, nothing is logged.
 
 ### Example
 ```ts
@@ -1464,9 +1465,17 @@ export default defineConfig({
 | `['10.0.0.0/8']` | `10.0.0.3` | `10.0.0.2, 10.0.0.1` | `10.0.0.1` |
 | `['10.0.0.0/8']` | `10.0.0.2` | (none) | `10.0.0.2` |
 | `['10.0.0.0/8']` | `203.0.113.9` | `203.0.113.7` | `203.0.113.9` |
-| `['10.0.0.0/8']` | `10.0.0.2` | `unknown` | `undefined` |
-| `['10.0.0.0/8']` | `10.0.0.2` | `203.0.113.7:443` | `undefined` |
+| `['10.0.0.0/8']` | `10.0.0.2` | `unknown` | `10.0.0.2` |
+| `['10.0.0.0/8']` | `10.0.0.2` | `UNKNOWN` | `10.0.0.2` |
+| `['10.0.0.0/8']` | `10.0.0.3` | `unknown, 10.0.0.2` | `10.0.0.2` |
+| `['10.0.0.0/8']` | `10.0.0.2` | `203.0.113.7:443` | `203.0.113.7` |
+| `['10.0.0.0/8']` | `10.0.0.2` | `203.0.113.7:99999` | `10.0.0.2` |
+| `['10.0.0.0/8']` | `10.0.0.2` | `[2001:db8::7]:443` | `2001:db8::7` |
+| `['10.0.0.0/8']` | `10.0.0.2` | `[2001:db8::7]` | `2001:db8::7` |
+| `['10.0.0.0/8']` | `10.0.0.2` | `2001:db8::1:443` | `2001:db8::1:443` |
 | `['10.0.0.0/8']` | `10.0.0.2` | `::ffff:203.0.113.7` | `203.0.113.7` |
+| `['10.0.0.0/8']` | `10.0.0.2` | `2001:DB8::1` | `2001:db8::1` |
+| `['10.0.0.0/8']` | `10.0.0.2` | `0177.0.0.1` | `10.0.0.2` |
 | `['::ffff:10.0.0.0/104']` | `::ffff:10.0.0.2` | `203.0.113.7` | `203.0.113.7` |
 | `['2001:db8::/32']` | `2001:db8::2` | `2001:db8:1::7` | `2001:db8:1::7` |
 
@@ -1479,10 +1488,6 @@ A controller reads it unchanged ([Request.ip()](#requestip) › Example): `{ ip:
 - No per-route, per-contract or per-provider lists: the setting is app-wide.
 - No second code path for reading the header: `ip()`, `clientIp()` and the throttle read the one capture.
 - No user-id throttle key: decided against in [Rate limiting](#rate-limiting).
-
-### Open questions
-- Config name and location (`trustProxy` in `app/config/http.ts` vs an argument of `mountConnInfo`): [#320](https://github.com/Laratypes/Laratype/issues/320)
-- Preset names (`uniquelocal` as is, or a `private` alias): [#320](https://github.com/Laratypes/Laratype/issues/320)
 
 ### Acceptance
 [#320 Done when](https://github.com/Laratypes/Laratype/issues/320)
