@@ -118,8 +118,8 @@ export default class PassportServiceProvider extends ServiceProvider {
       // The guard names come from the same app/config/auth.ts the app registers in `Register['guards']`
       const guard = auth.guard(guardName as GuardName);
       if(guard instanceof PassportGuard) {
-        // register() reads only use(); its public parameter stays PassportStatic, the module singleton's type, so every
-        // caller keeps its signature while the strategy goes to this app's instance
+        // PassportGuard.register() reads only use(); its public parameter stays PassportStatic, the module singleton's
+        // type, so every caller keeps its signature while the strategy goes to this app's instance
         guard.register(this.instance as unknown as passport.PassportStatic, storeManagement);
         this.registered.push(guardName);
       }
