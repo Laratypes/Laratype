@@ -44,7 +44,7 @@ export default class Passport {
     // This app's instance, not the module-global: two apps in one process keep their strategies apart (A7 #338)
     const instance = this.getPassport();
     return (res: Response, next: NextHandler) => {
-      // @ts-ignore
+      // @ts-expect-error passport's connect middleware takes express's req/res, not this package's Request/Response
       return instance.authenticate(strategy, options, callback)(expressRequest, res, next);
     }
   }
