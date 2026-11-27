@@ -5,12 +5,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
+import dotenv from 'dotenv'
 import jsonwebtoken from 'jsonwebtoken'
 import LocalStrategy from 'passport-local'
 import { config, Container, depsRegistry, Facade } from '@laratype/core'
 import { bootProviders, ConfigLoadServiceProvider, ContextApi, EnvLoadServiceProvider, HTTP_APP, Hash, InternalException, ModelBindingRegistry, ServiceProvider, setAppManifest, type AppManifest, type LaratypeConfig } from '@laratype/support'
 import { Controller, Middleware, RequestKernel, ResponseKernel, type Request } from '@laratype/http'
-import { AUTH_CONFIG, Auth, AuthGuard, AuthManager, AuthVerification, Passport, PassportGuard, PassportServiceProvider, PassportStrategy, TokenGuard } from '../src'
+import { AUTH_CONFIG, Auth, AuthGuard, AuthManager, AuthVerification, PASSPORT, Passport, PassportGuard, PassportServiceProvider, PassportStrategy, TokenGuard } from '../src'
 
 const passwordColumn = { propertyPath: 'password', isSelect: false }
 const repository = { metadata: { primaryColumns: [{ propertyName: 'id' }], findColumnWithPropertyName: (name: string) => (name === 'password' ? passwordColumn : undefined) } }
@@ -87,8 +88,8 @@ const authConfig = {
 
 const entry = (name: string, value: unknown) => ({ name, path: `app/${name}.ts`, load: async () => ({ default: value }) })
 
-const manifest = (withTokenModel = true): AppManifest => ({
-  configs: [entry('auth', authConfig)],
+const manifest = (withTokenModel = true, auth: LaratypeConfig.Auth = authConfig): AppManifest => ({
+  configs: [entry('auth', auth)],
   models: withTokenModel ? [entry('PersonalAccessToken', PersonalAccessToken)] : [],
   routes: [], commands: [], migrations: [], seeders: [], factories: [], modules: [], lang: [],
 })
@@ -138,8 +139,8 @@ class LoginController extends Controller {
   }
 }
 
-const boot = async (withTokenModel = true) => {
-  setAppManifest(manifest(withTokenModel))
+const boot = async (withTokenModel = true, auth: LaratypeConfig.Auth = authConfig) => {
+  setAppManifest(manifest(withTokenModel, auth))
   const container = new Container({ deps: depsRegistry })
   const app = new Hono()
   container.instance(HTTP_APP, app)
@@ -219,6 +220,34 @@ describe('PassportServiceProvider', () => {
     }
   })
 
+  it('loads the env file once, in EnvLoadServiceProvider.register(), before every register()', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'laratype-auth-env-'))
+    writeFileSync(join(dir, '.env'), 'A7_AUTH_ENV=loaded\n')
+    vi.spyOn(process, 'cwd').mockReturnValue(dir)
+    const load = vi.spyOn(dotenv, 'config')
+    try {
+      // A provider later in the list still sees the value: EnvLoadServiceProvider.register() runs first, and
+      // bootProviders() awaits each register() before the next one (D4)
+      let seen: string | undefined
+      class Probe extends ServiceProvider {
+        register() { seen = process.env.A7_AUTH_ENV }
+      }
+      setAppManifest(manifest())
+      const container = new Container({ deps: depsRegistry })
+      await bootProviders(container, [EnvLoadServiceProvider, Probe, PassportServiceProvider])
+      expect(seen).toBe('loaded')
+      // PassportServiceProvider.register() no longer loads it a second time (A7 #338)
+      expect(load).toHaveBeenCalledOnce()
+    }
+    finally {
+      delete process.env.A7_AUTH_ENV
+      delete (globalThis as any).__laratype_env_file
+      delete (globalThis as any).__laratype_configs
+      delete (globalThis as any).__laratype_config
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it("binds app/config/auth.ts before K1's config store fills config('auth')", async () => {
     setAppManifest({ ...manifest(), configs: [entry('auth', authConfig), entry('config', { name: 'app' })] })
     try {
@@ -236,29 +265,103 @@ describe('PassportServiceProvider', () => {
     }
   })
 
-  it('registers the strategy of each passport guard under its name', async () => {
-    const use = vi.spyOn(Passport.passport, 'use')
-    await boot()
-    expect(use.mock.calls.map(([name]) => name)).toEqual(['web', 'admin'])
+  /** The app's passport instance, with the private `_strategy()` the assertions read. */
+  const passportOf = (container: Container) => container.make(PASSPORT) as unknown as {
+    _strategy(name: string): unknown
+    unuse(name: string): unknown
+  }
+
+  it('registers the strategy of each passport guard under its name on the app instance', async () => {
+    const { container } = await boot()
+    const instance = passportOf(container)
+    expect(instance._strategy('web')).toBeDefined()
+    expect(instance._strategy('admin')).toBeDefined()
+    // A guard without a strategy is a TokenGuard: passport has nothing under its name
+    expect(instance._strategy('api')).toBeUndefined()
+    // The module-global stays empty: strategies no longer leak out of the app (A7 #338)
+    expect(Passport.passport._strategy('web')).toBeUndefined()
   })
 
-  it('unregisters the strategies this boot added in down()', async () => {
-    const unuse = vi.spyOn(Passport.passport, 'unuse')
+  it('unregisters the strategies this boot added from its own instance in down()', async () => {
     setAppManifest(manifest())
     const container = new Container({ deps: depsRegistry })
     container.instance(HTTP_APP, new Hono())
     const cleanups = await bootProviders(container, [PassportServiceProvider])
+    const instance = passportOf(container)
+    const unuse = vi.spyOn(instance, 'unuse')
 
     await Promise.all(cleanups.map((down) => down()))
 
-    // A dev restart or a second test boot starts from passport's defaults, not the previous credentials
+    // A dev restart or a second test boot starts from this app's defaults, not the previous credentials
     expect(unuse.mock.calls.map(([name]) => name)).toEqual(['web', 'admin'])
-    expect(Passport.passport._strategy('web')).toBeUndefined()
-    expect(Passport.passport._strategy('admin')).toBeUndefined()
+    expect(instance._strategy('web')).toBeUndefined()
+    expect(instance._strategy('admin')).toBeUndefined()
 
     // down() clears its list, so calling the cleanup again unregisters nothing
     await Promise.all(cleanups.map((down) => down()))
     expect(unuse).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps two apps in one process apart, with a guard removed from one config absent there', async () => {
+    const first = await boot()
+    // The same guard name with another provider, and no admin: the earlier boot must not decide this app's strategies
+    const second = await boot(true, {
+      default: { guard: 'web' },
+      guards: { web: { ...local, provider: Admin, verification: 'jwt' } },
+    })
+    const firstPassport = passportOf(first.container)
+    const secondPassport = passportOf(second.container)
+
+    expect(firstPassport).not.toBe(secondPassport)
+    expect(firstPassport._strategy('web')).toBeDefined()
+    expect(secondPassport._strategy('web')).toBeDefined()
+    expect(firstPassport._strategy('web')).not.toBe(secondPassport._strategy('web'))
+    // admin was removed from the second app's config: its instance never got it, and the first's kept it
+    expect(firstPassport._strategy('admin')).toBeDefined()
+    expect(secondPassport._strategy('admin')).toBeUndefined()
+
+    // Each app logs in through its own "web" strategy: if the second boot replaced it, the first app's User login
+    // would look the user up in Admin
+    make(User, 1, 'ada@example.com')
+    make(Admin, 2, 'root@example.com')
+    const userLogin = await post(first.app, '/login', { email: 'ada@example.com', password: 'secret' })
+    expect((await userLogin.json()).user).toMatchObject({ id: 1, email: 'ada@example.com' })
+    const adminLogin = await post(second.app, '/login', { email: 'root@example.com', password: 'secret' })
+    expect((await adminLogin.json()).user).toMatchObject({ id: 2, email: 'root@example.com' })
+  })
+
+  it('boots the same app twice: the second boot gets its own instance, and the first down() leaves it alone', async () => {
+    setAppManifest(manifest())
+    const container = new Container({ deps: depsRegistry })
+    container.instance(HTTP_APP, new Hono())
+    const firstCleanups = await bootProviders(container, [PassportServiceProvider])
+    const first = passportOf(container)
+    const secondCleanups = await bootProviders(container, [PassportServiceProvider])
+    const second = passportOf(container)
+
+    expect(second).not.toBe(first)
+    expect(second._strategy('web')).toBeDefined()
+
+    // A dev restart runs the previous boot's down(): it removes that boot's strategies only
+    await Promise.all(firstCleanups.map((down) => down()))
+    expect(first._strategy('web')).toBeUndefined()
+    expect(second._strategy('web')).toBeDefined()
+    expect(second._strategy('admin')).toBeDefined()
+
+    await Promise.all(secondCleanups.map((down) => down()))
+    expect(second._strategy('web')).toBeUndefined()
+  })
+
+  it('registers only own guards: a key inherited through the guards prototype is not a guard', async () => {
+    // AuthManager.guard() already treats an inherited key as undefined; the boot loop must not fail on it
+    const guards = Object.assign(
+      Object.create({ inherited: { ...local, provider: User, verification: 'jwt' } }),
+      { web: { ...local, provider: User, verification: 'jwt' } },
+    ) as LaratypeConfig.Auth['guards']
+    const { container } = await boot(true, { default: { guard: 'web' }, guards })
+    const instance = passportOf(container)
+    expect(instance._strategy('web')).toBeDefined()
+    expect(instance._strategy('inherited')).toBeUndefined()
   })
 
   it('fails the boot without app/config/auth.ts', async () => {
