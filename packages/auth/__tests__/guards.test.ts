@@ -106,6 +106,13 @@ class AdminLocalAuthentication extends Middleware {
   }
 }
 
+class CallbackAuthentication extends Middleware {
+  async handle(_: Request, res: any, next: any) {
+    // passport's (strategy, callback) form: the second argument is the callback, not options
+    return (await Passport.authenticate('web', (user: any) => ({ callbackUser: user?.email })))(res, next)
+  }
+}
+
 // The controllers of examples/basic: LoginController, AdminLoginController, UserController.me
 class LoginController extends Controller {
   async login() {
@@ -150,6 +157,7 @@ const boot = async (withTokenModel = true, auth: LaratypeConfig.Auth = authConfi
   container.instance(ModelBindingRegistry, registry)
   await bootProviders(container, [RequestKernel, PassportServiceProvider, ResponseKernel])
   app.post('/login', RequestKernel.handle({ method: 'post', path: '/login', controller: [LoginController, 'login'], middleware: [LocalAuthentication] }))
+  app.post('/login/callback', RequestKernel.handle({ method: 'post', path: '/login/callback', controller: [LoginController, 'login'], middleware: [CallbackAuthentication] }))
   app.post('/login/manual', RequestKernel.handle({ method: 'post', path: '/login/manual', controller: [LoginController, 'manualLogin'] }))
   app.post('/admin/login', RequestKernel.handle({ method: 'post', path: '/admin/login', controller: [LoginController, 'adminLogin'], middleware: [AdminLocalAuthentication] }))
   app.post('/admin/login/again', RequestKernel.handle({ method: 'post', path: '/admin/login/again', controller: [LoginController, 'adminRelogin'], middleware: [AdminLocalAuthentication] }))
@@ -732,6 +740,15 @@ describe('auth flows of examples/basic', () => {
     expect(response.status).toBe(200)
     expect((await response.json()).user).toMatchObject({ id: ada.id, email: ada.email })
     expect(PersonalAccessToken.rows[0].save).toHaveBeenCalledOnce()
+  })
+
+  it('runs a strategy through the (name, callback) form of Passport.authenticate()', async () => {
+    const { app } = await boot()
+    make(User, 1, 'ada@example.com')
+    // The second argument is the callback, not options: Passport.authenticate() normalizes it before the app instance
+    // runs the strategy (A7 #338)
+    const login = await post(app, '/login/callback', { email: 'ada@example.com', password: 'secret' })
+    expect(await login.json()).toEqual({ callbackUser: 'ada@example.com' })
   })
 
   it('answers the strategy challenge for wrong credentials', async () => {
