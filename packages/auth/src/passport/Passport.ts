@@ -38,14 +38,23 @@ export default class Passport {
     return newRequest;
   }
 
-  static authenticate: passport.Authenticator['authorize'] = async (strategy, options, callback?) => {
+  static authenticate: passport.Authenticator['authorize'] = async (
+    strategy: string | string[] | passport.Strategy,
+    options?: passport.AuthenticateOptions | passport.AuthenticateCallback | ((...args: any[]) => any),
+    callback?: passport.AuthenticateCallback | ((...args: any[]) => any),
+  ) => {
+    // passport's authenticate() takes a callback in the options slot: normalize it here, so the app instance gets both
+    // forms exactly as the module-global did (A7 #338 changed the instance, not the arguments)
+    if (typeof options === 'function') {
+      callback = options;
+      options = {};
+    }
     const currentRequest = ContextApi.getRequest();
     const expressRequest = this.getHttpRequest(currentRequest);
     // This app's instance, not the module-global: two apps in one process keep their strategies apart (A7 #338)
     const instance = this.getPassport();
     return (res: Response, next: NextHandler) => {
-      // @ts-expect-error passport's connect middleware takes express's req/res, not this package's Request/Response
-      return instance.authenticate(strategy, options, callback)(expressRequest, res, next);
+      return instance.authenticate(strategy, options ?? {}, callback)(expressRequest, res, next);
     }
   }
 }
