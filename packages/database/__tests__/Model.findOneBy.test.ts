@@ -526,6 +526,37 @@ describe('Model.findOneBy() nested entities (A8 round 2)', () => {
     await expect(PkPost.findOneBy(nestedWhere(16000) as never)).rejects.toThrow(capped)
   })
 
+  it('reduces a relation array entity to its primary key', async () => {
+    const post = Object.assign(new PkPost(), { id: 1, title: 'g' })
+    await expect(PkComment.findOneBy({ post: [post] } as never)).resolves.toBeNull()
+    expect(lastWhere('PkComment')).toEqual({ post: [{ id: 1 }] })
+  })
+
+  it('never lets a relation array entity contribute a non-key column', async () => {
+    const user = Object.assign(new PkUser(), { id: 1, resetToken: 'g' })
+    await expect(PkPost.findOneBy({ author: [user] } as never)).resolves.toBeNull()
+    expect(lastWhere('PkPost')).toEqual({ author: [{ id: 1 }] })
+    expect(JSON.stringify(lastWhere('PkPost'))).not.toContain('resetToken')
+  })
+
+  it('resolves a loaded relation array entity by its key, not by its credential', async () => {
+    const loaded = Object.assign(new PkUser(), { id: 1, password: Hash.make('loaded') })
+    await expect(PkPost.findOneBy({ author: [loaded] } as never)).resolves.toBeNull()
+    expect(lastWhere('PkPost')).toEqual({ author: [{ id: 1 }] })
+  })
+
+  it('refuses a relation array entity without a full primary key', async () => {
+    const post = Object.assign(new PkPost(), { title: 'g' })
+    await expect(PkComment.findOneBy({ post: [post] } as never)).rejects.toThrow(keyMessage)
+    expect(lookups).toEqual([])
+  })
+
+  it('reduces a mixed relation array to a key per element', async () => {
+    const user = Object.assign(new PkUser(), { id: 1, resetToken: 'g' })
+    await expect(PkPost.findOneBy({ author: [user, { id: 2 }] } as never)).resolves.toBeNull()
+    expect(lastWhere('PkPost')).toEqual({ author: [{ id: 1 }, { id: 2 }] })
+  })
+
   it('keeps every use of a shared where object, in an array and at two keys', async () => {
     const c = { author: { id: 7 } }
     await expect(PkPost.findOneBy([c, c] as never)).resolves.toBeNull()

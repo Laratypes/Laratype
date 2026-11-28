@@ -748,8 +748,20 @@ const rewriteWhere = (where: unknown, metadata: EntityMetadata, seen: WeakSet<ob
         continue;
       }
       if (relation !== undefined && Array.isArray(value)) {
-        // TypeORM builds an OR over a relation array and skips a null/undefined key, so every branch must set one
-        const rewritten = rewriteWhere(value, relation.inverseEntityMetadata, seen, depth + 1) as unknown[];
+        // TypeORM builds an OR over a relation array and skips a null/undefined key, so every branch must set one.
+        // An entity element is reduced to its primary key, never walked as a where (its other columns must not filter).
+        const rewritten = value.map((element) => {
+          if (element instanceof FindOperator) return element;
+          if (element !== null && typeof element === "object" && !isPlainObject(element)) {
+            const id = entityIdMap(relation.inverseEntityMetadata, element);
+            if (id === undefined) throw new Error(nestedEntityKeyOnly);
+            return id;
+          }
+          if (element !== null && typeof element === "object") {
+            return rewriteWhere(element, relation.inverseEntityMetadata, seen, depth + 2);
+          }
+          return element;
+        });
         if (rewritten.length === 0 || rewritten.some((entry) => !hasSetCondition(entry))) {
           throw new Error(nestedEntityKeyOnly);
         }
