@@ -4,7 +4,7 @@
 import 'reflect-metadata'
 import crypto from 'node:crypto'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { BaseEntity, DataSource, EntitySchema, Equal } from 'typeorm'
+import { BaseEntity, DataSource, EntitySchema, Equal, Not } from 'typeorm'
 import { Hash, Hasher } from '@laratype/support'
 import Model from '../src/eloquent/Model'
 
@@ -494,10 +494,38 @@ describe('Model.findOneBy() nested entities (A8 round 2)', () => {
     expect(lastWhere('PkPost')).toEqual([{ author: { id: 7 } }])
   })
 
-  it('terminates a cyclic plain where object', async () => {
+  it('keeps every use of a shared where object, in an array and at two keys', async () => {
+    const c = { author: { id: 7 } }
+    await expect(PkPost.findOneBy([c, c] as never)).resolves.toBeNull()
+    expect(lastWhere('PkPost')).toEqual([c, c])
+
+    const shared = { id: 7 }
+    await expect(PkPost.findOneBy({ a: shared, b: shared } as never)).resolves.toBeNull()
+    expect(lastWhere('PkPost')).toEqual({ a: shared, b: shared })
+  })
+
+  it('throws on a real cyclic where object instead of returning an empty branch', async () => {
     const cyclic: Record<string, unknown> = { id: 1 }
     cyclic.self = cyclic
-    await expect(PkPost.findOneBy(cyclic as never)).resolves.toBeNull()
-    expect(lastWhere('PkPost')).toEqual({ id: 1, self: {} })
+    await expect(PkPost.findOneBy(cyclic as never)).rejects.toThrow(
+      '[@laratype/database] findOneBy() cannot rewrite a cyclic where: a where object cannot contain itself',
+    )
+    expect(lookups).toEqual([])
+  })
+
+  it('refuses a relation where object whose leaves TypeORM would all skip', async () => {
+    for (const where of [{ author: { id: null } }, { author: { id: undefined } }, { author: {} }]) {
+      await expect(PkPost.findOneBy(where as never)).rejects.toThrow(keyMessage)
+    }
+    await expect(PkComment.findOneBy({ post: { author: { id: null } } } as never)).rejects.toThrow(keyMessage)
+    expect(lookups).toEqual([])
+
+    await expect(PkPost.findOneBy({ author: { id: 7 } } as never)).resolves.toBeNull()
+    expect(lastWhere('PkPost')).toEqual({ author: { id: 7 } })
+
+    const notEqual = Not(7)
+    await expect(PkPost.findOneBy({ author: { id: notEqual } } as never)).resolves.toBeNull()
+    const where = lastWhere('PkPost') as { author: { id: unknown } }
+    expect(where.author.id).toBe(notEqual)
   })
 })

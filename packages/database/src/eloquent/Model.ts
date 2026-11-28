@@ -679,54 +679,76 @@ const entityIdMap = (metadata: EntityMetadata, entity: object): Record<string, u
   return copy(id);
 };
 
+/** Whether a rewritten relation where has a leaf TypeORM will not skip: null and undefined are skipped, a FindOperator is set. */
+const hasSetCondition = (where: unknown): boolean => {
+  if (where === null || where === undefined) return false;
+  if (Array.isArray(where)) return where.some(hasSetCondition);
+  if (typeof where !== "object") return true;
+  if (!isPlainObject(where)) return true;
+  return Object.keys(where).some((key) => hasSetCondition((where as Record<string, unknown>)[key]));
+};
+
 /**
  * Rewrites a findOneBy() where into a new value before any query (docs/v1/database.md › Model): a nested entity becomes
  * its primary-key map, so TypeORM compares the key instead of every column the entity carries, and a credential key in a
  * plain where object is refused with the existing diagnostic. The caller's object is never mutated. A plain object
  * recurses with its relation's target metadata, so a credential key is checked against the model that owns it, and a
- * relation-valued entity that has no full primitive key is refused before TypeORM can match an arbitrary row.
+ * relation-valued entity that has no full primitive key is refused before TypeORM can match an arbitrary row. The
+ * `seen` set holds only the ancestors of the current object: a shared sub-object is rewritten for each use, while a real
+ * cycle throws instead of becoming an empty where that would match any row.
  */
 const rewriteWhere = (where: unknown, metadata: EntityMetadata, seen: WeakSet<object>): unknown => {
   if (where === null || typeof where !== "object") return where;
-  if (seen.has(where)) return Object.create(null);
+  if (seen.has(where)) {
+    throw new Error(
+      "[@laratype/database] findOneBy() cannot rewrite a cyclic where: a where object cannot contain itself",
+    );
+  }
   seen.add(where);
-  if (Array.isArray(where)) {
-    return where.map((entry) => rewriteWhere(entry, metadata, seen));
-  }
-  if (where instanceof FindOperator) return where;
-  const credentialField = passwordFieldOf(metadata);
-  // Any object with an own credential key is refused, a class instance included (the 0.5 top-level check did too)
-  if (Object.prototype.hasOwnProperty.call(where, credentialField)) {
-    throw new Error(passwordLookup);
-  }
-  const result: Record<string, unknown> = Object.create(null);
-  for (const key in where) {
-    if (key === credentialField) {
+  try {
+    if (Array.isArray(where)) {
+      return where.map((entry) => rewriteWhere(entry, metadata, seen));
+    }
+    if (where instanceof FindOperator) return where;
+    const credentialField = passwordFieldOf(metadata);
+    // Any object with an own credential key is refused, a class instance included (the 0.5 top-level check did too)
+    if (Object.prototype.hasOwnProperty.call(where, credentialField)) {
       throw new Error(passwordLookup);
     }
-    const value = (where as Record<string, unknown>)[key];
-    const relation = metadata.findRelationWithPropertyPath(key);
-    if (value instanceof FindOperator || value instanceof Date || Buffer.isBuffer(value)) {
-      result[key] = value;
-      continue;
-    }
-    if (relation !== undefined && value !== null && typeof value === "object" && !Array.isArray(value)) {
-      if (isPlainObject(value)) {
-        result[key] = rewriteWhere(value, relation.inverseEntityMetadata, seen);
+    const result: Record<string, unknown> = Object.create(null);
+    for (const key in where) {
+      if (key === credentialField) {
+        throw new Error(passwordLookup);
+      }
+      const value = (where as Record<string, unknown>)[key];
+      const relation = metadata.findRelationWithPropertyPath(key);
+      if (value instanceof FindOperator || value instanceof Date || Buffer.isBuffer(value)) {
+        result[key] = value;
         continue;
       }
-      const id = entityIdMap(relation.inverseEntityMetadata, value);
-      if (id === undefined) throw new Error(nestedEntityKeyOnly);
-      result[key] = id;
-      continue;
+      if (relation !== undefined && value !== null && typeof value === "object" && !Array.isArray(value)) {
+        if (isPlainObject(value)) {
+          const rewritten = rewriteWhere(value, relation.inverseEntityMetadata, seen);
+          // TypeORM skips every null and undefined key, so an empty relation filter would match any row
+          if (!hasSetCondition(rewritten)) throw new Error(nestedEntityKeyOnly);
+          result[key] = rewritten;
+          continue;
+        }
+        const id = entityIdMap(relation.inverseEntityMetadata, value);
+        if (id === undefined) throw new Error(nestedEntityKeyOnly);
+        result[key] = id;
+        continue;
+      }
+      if (Array.isArray(value) || (value !== null && typeof value === "object" && isPlainObject(value))) {
+        result[key] = rewriteWhere(value, relation?.inverseEntityMetadata ?? metadata, seen);
+        continue;
+      }
+      result[key] = value;
     }
-    if (Array.isArray(value) || (value !== null && typeof value === "object" && isPlainObject(value))) {
-      result[key] = rewriteWhere(value, relation?.inverseEntityMetadata ?? metadata, seen);
-      continue;
-    }
-    result[key] = value;
+    return result;
+  } finally {
+    seen.delete(where);
   }
-  return result;
 };
 
 const fillableGuard = (input: Record<string, any>, fillable: string[]) => {
