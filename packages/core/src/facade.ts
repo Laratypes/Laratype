@@ -2,7 +2,7 @@ import { Container, DiError } from './container'
 import type { Token } from './container'
 import { depsRegistry } from './registry'
 import { escapeName } from './names'
-import { isProduction } from './runtime'
+import { isProduction, isTestRun } from './runtime'
 
 /** Facade application state, on `globalThis` under `Symbol.for` like the deps registry, so two copies of `@laratype/core` agree. */
 const STATE = Symbol.for('laratype.di.facade')
@@ -14,14 +14,18 @@ interface FacadeState {
 
 const state = (): FacadeState => ((globalThis as { [STATE]?: FacadeState })[STATE] ??= {})
 
-/** Dev warning, once per process: facades use the shared fallback because no app container is set. */
-const FALLBACK_WARNED = Symbol.for('laratype.di.fallbackWarned')
+/**
+ * Dev warning, once per app container: facades use the shared fallback because no app container is set.
+ * @internal Exported for the tests only; not part of the package entry.
+ */
+export const FALLBACK_WARNED: unique symbol = Symbol.for('laratype.di.fallbackWarned')
 
 /** Dev warning, once per process: an app container replaced the shared fallback with unrestored fakes. */
 const FAKES_DROPPED = Symbol.for('laratype.di.fakesDropped')
 
 const warnFallback = (): void => {
-  if (isProduction()) return
+  // Silence in tests without setting the once flag, so a later dev run in the same process still warns
+  if (isProduction() || isTestRun()) return
   const store = globalThis as { [FALLBACK_WARNED]?: true }
   if (store[FALLBACK_WARNED]) return
   store[FALLBACK_WARNED] = true
@@ -102,7 +106,8 @@ class FallbackContainer extends Container {
 
 /**
  * The app container: the one `setFacadeApplication()` set, else one autowire-only container shared by every facade and
- * by `ContextApi.getContainer()` / http's `Request.container()`. Creating the fallback warns once per process in dev.
+ * by `ContextApi.getContainer()` / http's `Request.container()`. Creating the fallback warns once in dev, until an app
+ * container is set.
  */
 export function appContainer(): Container {
   const current = state()
@@ -138,8 +143,9 @@ export abstract class Facade {
   /**
    * Set the container facades resolve from (the kernel sets the app container); `undefined` unsets it.
    * The fallback is dropped; when it still serves active fakes, one dev warning names them and says to make the fake
-   * after the boot or restore it before the boot. The new container is committed without being read, so a proxy whose
-   * `get` throws is fine.
+   * after the boot or restore it before the boot. A defined app also resets the fallback warning's once flag, so the
+   * next fallback (after a `sauf dev` restart) warns again; `undefined` alone does not. The new container is committed
+   * without being read, so a proxy whose `get` throws is fine.
    */
   static setFacadeApplication(app: Container | undefined): void {
     const current = state()
@@ -147,6 +153,8 @@ export abstract class Facade {
     const dropped = app && fallback ? fallback.activeTokens() : []
     current.app = app || undefined
     current.fallback = undefined
+    // A defined app container starts a new app (a `sauf dev` restart included): the fallback after it warns again
+    if (app) delete (globalThis as { [FALLBACK_WARNED]?: true })[FALLBACK_WARNED]
     if (dropped.length > 0) warnDroppedFakes(dropped)
   }
 
