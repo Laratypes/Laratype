@@ -228,6 +228,41 @@ describe('PassportServiceProvider', () => {
     }
   })
 
+  it('loads the env file itself when a provider list puts PassportServiceProvider first', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'laratype-auth-env-'))
+    writeFileSync(join(dir, '.env'), 'A7_AUTH_ENV_ORDER=loaded\n')
+    vi.spyOn(process, 'cwd').mockReturnValue(dir)
+    const load = vi.spyOn(dotenv, 'config')
+    try {
+      let seen: string | undefined
+      setAppManifest({
+        ...manifest(),
+        configs: [{
+          name: 'auth',
+          path: 'app/config/auth.ts',
+          load: async () => {
+            seen = process.env.A7_AUTH_ENV_ORDER
+            return { default: authConfig }
+          },
+        }],
+      })
+      const container = new Container({ deps: depsRegistry })
+      // The reverse of the kernel's order: PassportServiceProvider reads app/config/auth.ts before EnvLoadServiceProvider
+      // registers, so it must load the env file itself (A7 #338 round 1)
+      await bootProviders(container, [PassportServiceProvider, EnvLoadServiceProvider])
+      expect(seen).toBe('loaded')
+      // ... and EnvLoadServiceProvider's register() is the idempotent second call
+      expect(load).toHaveBeenCalledOnce()
+    }
+    finally {
+      delete process.env.A7_AUTH_ENV_ORDER
+      delete (globalThis as any).__laratype_env_file
+      delete (globalThis as any).__laratype_configs
+      delete (globalThis as any).__laratype_config
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('loads the env file once, in EnvLoadServiceProvider.register(), before every register()', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'laratype-auth-env-'))
     writeFileSync(join(dir, '.env'), 'A7_AUTH_ENV=loaded\n')
@@ -388,6 +423,63 @@ describe('PassportServiceProvider', () => {
     }
     await bootProviders(container, [PassportServiceProvider, Probe])
     expect(seen).toEqual([authConfig, container.make(AuthManager)])
+  })
+})
+
+describe('module-global strategies (A7 #338 round 1)', () => {
+  afterEach(() => {
+    // The module-global is shared by every boot in the process: leave no 0.5 strategy behind
+    for (const name of ['github', 'web']) Passport.passport.unuse(name)
+  })
+
+  it('runs a strategy registered only on the module-global', async () => {
+    class GithubStrategy {
+      authenticate(this: any) { this.success({ id: 42, provider: 'github' }) }
+    }
+    class GlobalAuthentication extends Middleware {
+      async handle(_: Request, res: any, next: any) {
+        return (await Passport.authenticate('github', {}))(res, next)
+      }
+    }
+    // A 0.5-style provider registers its strategy directly on the global export
+    Passport.passport.use('github', new GithubStrategy() as any)
+    const { app } = await boot()
+    app.get('/global', RequestKernel.handle({ method: 'get', path: '/global', controller: [LoginController, 'me'], middleware: [GlobalAuthentication] }))
+
+    const response = await app.request('/global')
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ user: { id: 42, provider: 'github' } })
+  })
+
+  it('runs the app guard strategy over a same-named module-global one', async () => {
+    const globalRan = vi.fn()
+    class GlobalWeb {
+      authenticate(this: any) { globalRan(); this.success({ id: 99 }) }
+    }
+    Passport.passport.use('web', new GlobalWeb() as any)
+    const { app } = await boot()
+    make(User, 1, 'ada@example.com')
+
+    const login = await post(app, '/login', { email: 'ada@example.com', password: 'secret' })
+    expect((await login.json()).user).toMatchObject({ id: 1, email: 'ada@example.com' })
+    // The app instance has "web": the module-global's same-named strategy never runs
+    expect(globalRan).not.toHaveBeenCalled()
+  })
+
+  it('runs a Strategy object passed directly on the app instance', async () => {
+    class DirectStrategy {
+      name = 'direct'
+      authenticate(this: any) { this.success({ id: 7 }) }
+    }
+    class DirectAuthentication extends Middleware {
+      async handle(_: Request, res: any, next: any) {
+        return (await Passport.authenticate(new DirectStrategy() as any, {}))(res, next)
+      }
+    }
+    const { app } = await boot()
+    app.get('/direct', RequestKernel.handle({ method: 'get', path: '/direct', controller: [LoginController, 'me'], middleware: [DirectAuthentication] }))
+
+    expect(await (await app.request('/direct')).json()).toEqual({ user: { id: 7 } })
   })
 })
 

@@ -1,80 +1,12 @@
 import passport from "passport";
 import type { Model } from "@laratype/database";
-//@ts-ignore
-// import authenticate from "passport/lib/middleware/authenticate";
-import { ServiceProvider, type LaratypeConfig as Config, type RedirectStatusCode, manifestEntry, loadDefault } from "@laratype/support";
-import { randomUUID } from "crypto";
-import { type NextHandler, redirect, type Request, type Response } from "@laratype/http";
+import { ServiceProvider, type LaratypeConfig as Config, manifestEntry, loadDefault, loadEnvOnce } from "@laratype/support";
 import AuthManager from "../guard/AuthManager";
 import PassportGuard from "../guard/PassportGuard";
 import { AUTH_CONFIG } from "../guard/tokens";
 import type { GuardName } from "../Register";
-import { setAuthenticatedUser } from "../support/guardContext";
 import { PASSPORT, type PassportInstance } from "./tokens";
-
-class StoreManagement {
-  public store(req: Request, ctx: any, appState: any, meta: any, cb: (err: any, id: string) => void) {
-    cb(null, randomUUID());
-  }
-}
-
-const storeManagement = new StoreManagement();
-
-const authenticate = (
-  passport: any,
-  name: string | string[], _options?: any, _callback?: (...args: any[]) => any
-) => {
-  let callback = _callback;
-  let options = _options || {};
-  if (typeof _options === 'function') {
-    callback = _options;
-    options = {};
-  }
-  return (req: Request, res: Response, next: NextHandler) => {
-    return new Promise((resolve) => {
-      const strategy = passport._strategy(name);
-      // Auth.user()/login() then sign for the guard that succeeded, not the default one (A6 #335)
-      const login = (user: unknown) => setAuthenticatedUser(user, typeof name === 'string' ? name : undefined);
-
-      strategy.success = function (user: any, info: any) {
-        login(user);
-        if (callback) {
-          return resolve(callback(user, info));
-        }
-        resolve(next(req));
-      }
-
-      strategy.error = function (err: any) {
-        if (callback) {
-          return resolve(callback(err));
-        }
-
-        resolve(next(err));
-      }
-
-      strategy.fail = function(challenge: any, status: any) {
-        if (typeof challenge == 'number') {
-          status = challenge;
-          challenge = undefined;
-        }
-        resolve({ challenge: challenge, status: status });
-      };
-
-      strategy.redirect = function(url: string, status: RedirectStatusCode) {
-        resolve(redirect(url, status));
-      };
-
-      strategy.authenticate(req, options);
-
-    })
-  }
-};
-
-const initialize = (passport: any, options: any) => {
-  passport._sm = new StoreManagement();
-
-  return (...args: any) => passport;
-}
+import { authenticate, initialize, storeManagement } from "./middleware";
 
 
 export default class PassportServiceProvider extends ServiceProvider {
@@ -99,7 +31,9 @@ export default class PassportServiceProvider extends ServiceProvider {
 
     // Every register() runs before any boot() (K1 #152's ConfigLoadServiceProvider included), so config('auth') is not
     // loaded yet: the config comes from the manifest, and K1 loads the same module later for config('auth').
-    // EnvLoadServiceProvider.register() has loaded the env file already: it is first in the kernel's provider list.
+    // EnvLoadServiceProvider.register() usually loaded the env file already (it is first in the kernel's list), but a
+    // list that puts this provider first still gets it: loadEnvOnce() is a no-op after the boot's first load (A7 #338).
+    loadEnvOnce(this.app);
     const authConfig = await loadDefault<Config.Auth>(authEntry);
 
     const personalModel = manifestEntry('models', 'PersonalAccessToken');
@@ -125,6 +59,7 @@ export default class PassportServiceProvider extends ServiceProvider {
       }
     }
 
+    // Passport.authenticate() calls the adapter directly; this keeps `container.make(PASSPORT).authenticate()` working too
     this.instance.framework({
       initialize,
       authenticate,
