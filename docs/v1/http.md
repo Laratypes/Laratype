@@ -1838,13 +1838,17 @@ None yet: the texts land with the code (planned → [#321](https://github.com/La
 ### Open questions
 1. May `r.prefix()` / `r.group()` nest, and do nested prefixes concatenate (and to what depth)? → [#321](https://github.com/Laratypes/Laratype/issues/321)
 2. In what order do a group's middleware, a route's own `r.middleware(...)` and a nested group's middleware run? → [#321](https://github.com/Laratypes/Laratype/issues/321)
-3. Is a prefix absolute, or relative to the mount or to the tree's `api.base`? → [#321](https://github.com/Laratypes/Laratype/issues/321)
-4. May a prefix hold a path param such as `/:tenant`, and does the ad-hoc handler see it? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+3. Is a prefix absolute, or relative to the mount or to the tree's `api.base`, and do the checks compare ad-hoc and contract paths on the same base? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+4. May a prefix hold a path param such as `/:tenant`, does the ad-hoc handler see it, and what happens when a prefix param and a route param share a name? → [#321](https://github.com/Laratypes/Laratype/issues/321)
 5. Does `.name()` inside a group get a name prefix, and how does `route()` read a group's names? → [#321](https://github.com/Laratypes/Laratype/issues/321)
 6. May a `r.contract()` or `r.scope()` item go inside a prefix/group, or is it refused? → [#321](https://github.com/Laratypes/Laratype/issues/321)
 7. Which builder methods does the callback get (for example `.middleware()`, `.bind()` and `.interceptor()`)? → [#321](https://github.com/Laratypes/Laratype/issues/321)
 8. Is `middleware` required in `r.group()`, may `prefix` be omitted, and is an empty callback allowed? → [#321](https://github.com/Laratypes/Laratype/issues/321)
 9. Do the diagnostics name the written path or the full prefixed path? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+10. How are a prefix and a route path joined (a trailing `/` on the prefix, `//`, an empty or `/` prefix, no leading `/`), and do the same-route and overlap checks see exactly the path Hono registers? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+11. May a prefix hold route syntax beyond a plain param (an optional param, a regex param that can match `/`, a wildcard), and how do the checks treat it? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+12. When an ad-hoc route's full path falls under a scope folder's URL, does it get that scope's middleware and policy, or is it refused or warned? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+13. Is a group's middleware always merged with a route's own `r.middleware(...)`, and how does de-duplication treat the same middleware with different arguments? → [#321](https://github.com/Laratypes/Laratype/issues/321)
 
 ### Acceptance
 [#321 Done when](https://github.com/Laratypes/Laratype/issues/321)
