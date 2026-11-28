@@ -242,6 +242,13 @@ const lastWhere = (entity: string): unknown => {
   return lookup?.where
 }
 
+/** A plain where nested `levels` containers deep (the root counts as one). */
+const nestedWhere = (levels: number): Record<string, unknown> => {
+  let where: Record<string, unknown> = { id: 1 }
+  for (let depth = 1; depth < levels; depth += 1) where = { a: where }
+  return where
+}
+
 beforeAll(async () => {
   dataSource = new DataSource({
     type: 'mysql',
@@ -492,6 +499,31 @@ describe('Model.findOneBy() nested entities (A8 round 2)', () => {
     await expect(PkPost.findOneBy(list as never)).resolves.toBeNull()
     expect(list[0]!.author).toBe(author)
     expect(lastWhere('PkPost')).toEqual([{ author: { id: 7 } }])
+  })
+
+  it('refuses an empty relation array and an array element with no set condition', async () => {
+    for (const author of [[], [{ id: null }], [{ id: 1 }, { id: null }], [{}]]) {
+      await expect(PkPost.findOneBy({ author } as never)).rejects.toThrow(keyMessage)
+    }
+    expect(lookups).toEqual([])
+  })
+
+  it('keeps a relation array whose elements all have a set condition', async () => {
+    await expect(PkPost.findOneBy({ author: [{ id: 1 }, { id: 2 }] } as never)).resolves.toBeNull()
+    expect(lastWhere('PkPost')).toEqual({ author: [{ id: 1 }, { id: 2 }] })
+
+    const notEqual = Not(1)
+    await expect(PkPost.findOneBy({ author: [{ id: notEqual }] } as never)).resolves.toBeNull()
+    const where = lastWhere('PkPost') as { author: Array<{ id: unknown }> }
+    expect(where.author[0]!.id).toBe(notEqual)
+  })
+
+  it('caps the where at 32 nested containers and refuses a deeper one', async () => {
+    await expect(PkPost.findOneBy(nestedWhere(32) as never)).resolves.toBeNull()
+    const capped = '[@laratype/database] findOneBy() cannot rewrite a where nested deeper than 32 levels'
+    await expect(PkPost.findOneBy(nestedWhere(33) as never)).rejects.toThrow(capped)
+    // The cap is checked before deep recursion, so 16,000 levels cannot overflow the stack
+    await expect(PkPost.findOneBy(nestedWhere(16000) as never)).rejects.toThrow(capped)
   })
 
   it('keeps every use of a shared where object, in an array and at two keys', async () => {

@@ -625,6 +625,12 @@ const passwordLookup =
 const nestedEntityKeyOnly =
   "[@laratype/database] findOneBy() takes a nested entity only by its primary key: save or load it first";
 
+/** The deepest where container chain the rewrite accepts; beyond it the query is refused, never a stack overflow. */
+const MAX_WHERE_DEPTH = 32;
+
+const whereTooDeep =
+  `[@laratype/database] findOneBy() cannot rewrite a where nested deeper than ${MAX_WHERE_DEPTH} levels`;
+
 /** Whether a value is a primary-key leaf: a string, a finite number or a bigint (never a boolean or an object). */
 const isKeyLeaf = (value: unknown): value is string | number | bigint =>
   typeof value === "string"
@@ -695,10 +701,12 @@ const hasSetCondition = (where: unknown): boolean => {
  * recurses with its relation's target metadata, so a credential key is checked against the model that owns it, and a
  * relation-valued entity that has no full primitive key is refused before TypeORM can match an arbitrary row. The
  * `seen` set holds only the ancestors of the current object: a shared sub-object is rewritten for each use, while a real
- * cycle throws instead of becoming an empty where that would match any row.
+ * cycle throws instead of becoming an empty where that would match any row. The `depth` counts containers (the root where
+ * is 1); a deeper chain is refused, so a hostile nested object can neither overflow the stack nor keep the walk quadratic.
  */
-const rewriteWhere = (where: unknown, metadata: EntityMetadata, seen: WeakSet<object>): unknown => {
+const rewriteWhere = (where: unknown, metadata: EntityMetadata, seen: WeakSet<object>, depth: number): unknown => {
   if (where === null || typeof where !== "object") return where;
+  if (depth > MAX_WHERE_DEPTH) throw new Error(whereTooDeep);
   if (seen.has(where)) {
     throw new Error(
       "[@laratype/database] findOneBy() cannot rewrite a cyclic where: a where object cannot contain itself",
@@ -707,7 +715,7 @@ const rewriteWhere = (where: unknown, metadata: EntityMetadata, seen: WeakSet<ob
   seen.add(where);
   try {
     if (Array.isArray(where)) {
-      return where.map((entry) => rewriteWhere(entry, metadata, seen));
+      return where.map((entry) => rewriteWhere(entry, metadata, seen, depth + 1));
     }
     if (where instanceof FindOperator) return where;
     const credentialField = passwordFieldOf(metadata);
@@ -728,7 +736,7 @@ const rewriteWhere = (where: unknown, metadata: EntityMetadata, seen: WeakSet<ob
       }
       if (relation !== undefined && value !== null && typeof value === "object" && !Array.isArray(value)) {
         if (isPlainObject(value)) {
-          const rewritten = rewriteWhere(value, relation.inverseEntityMetadata, seen);
+          const rewritten = rewriteWhere(value, relation.inverseEntityMetadata, seen, depth + 1);
           // TypeORM skips every null and undefined key, so an empty relation filter would match any row
           if (!hasSetCondition(rewritten)) throw new Error(nestedEntityKeyOnly);
           result[key] = rewritten;
@@ -739,8 +747,17 @@ const rewriteWhere = (where: unknown, metadata: EntityMetadata, seen: WeakSet<ob
         result[key] = id;
         continue;
       }
+      if (relation !== undefined && Array.isArray(value)) {
+        // TypeORM builds an OR over a relation array and skips a null/undefined key, so every branch must set one
+        const rewritten = rewriteWhere(value, relation.inverseEntityMetadata, seen, depth + 1) as unknown[];
+        if (rewritten.length === 0 || rewritten.some((entry) => !hasSetCondition(entry))) {
+          throw new Error(nestedEntityKeyOnly);
+        }
+        result[key] = rewritten;
+        continue;
+      }
       if (Array.isArray(value) || (value !== null && typeof value === "object" && isPlainObject(value))) {
-        result[key] = rewriteWhere(value, relation?.inverseEntityMetadata ?? metadata, seen);
+        result[key] = rewriteWhere(value, relation?.inverseEntityMetadata ?? metadata, seen, depth + 1);
         continue;
       }
       result[key] = value;
@@ -1004,7 +1021,7 @@ export default class Model extends BaseEntity {
   static async findOneBy(where: any): Promise<any> {
     // A nested entity is matched by its key only: its other columns (a credential, a reset token) never reach the SQL,
     // and a partial key cannot be skipped by TypeORM and match an arbitrary row
-    const rewritten = rewriteWhere(where, this.getRepository().metadata, new WeakSet());
+    const rewritten = rewriteWhere(where, this.getRepository().metadata, new WeakSet(), 1);
     return super.findOneBy(rewritten as FindOptionsWhere<BaseEntity>);
   }
 
