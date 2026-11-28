@@ -6,11 +6,11 @@ import { Hono } from 'hono'
 import dotenv from 'dotenv'
 import * as z from 'zod/v4'
 import { config, Container, defineEnv, Facade } from '@laratype/core'
-import { bootProviders, ConfigLoadServiceProvider, EnvLoadServiceProvider, EnvValidationError, HTTP_APP, ServiceProvider, setAppManifest } from '@laratype/support'
+import { bootProviders, ConfigLoadServiceProvider, EnvLoadServiceProvider, EnvValidationError, HTTP_APP, loadEnvOnce, ServiceProvider, setAppManifest } from '@laratype/support'
 import { entryWithValue as entry, manifestWith as manifest } from './fixtures/manifest'
 
 const SECRET = 'sk_live_9f8e7d6c5b4a'
-const VARS = ['K1_APP_KEY', 'K1_DB_PORT', 'K4_ENV_NO_MANIFEST', 'K4_ENV_REGISTER'] as const
+const VARS = ['K1_APP_KEY', 'K1_DB_PORT', 'K4_ENV_NO_MANIFEST', 'K4_ENV_REGISTER', 'K4_ENV_ONCE'] as const
 
 const env = defineEnv(z.object({
   K1_APP_KEY: z.string().min(32),
@@ -124,6 +124,22 @@ describe('env validation at boot (K1 #152)', () => {
     // Once: boot() validates the loaded values, it does not load the file again
     expect(load).toHaveBeenCalledOnce()
     expect(globalThis.__laratype_env_file).toBe(join(dir, '.env'))
+  })
+
+  it('loadEnvOnce() loads once per app container, and again on a new container', async () => {
+    const dir = projectWithEnv('K4_ENV_ONCE=loaded\n')
+    delete process.env.K4_ENV_ONCE
+    const load = vi.spyOn(dotenv, 'config')
+    const app = new Container()
+    loadEnvOnce(app)
+    loadEnvOnce(app)
+    expect(process.env.K4_ENV_ONCE).toBe('loaded')
+    expect(load).toHaveBeenCalledOnce()
+    expect(globalThis.__laratype_env_file).toBe(join(dir, '.env'))
+
+    // A new app container (a dev restart) loads again, so a changed `.env` is re-read (A7 #338 round 1)
+    loadEnvOnce(new Container())
+    expect(load).toHaveBeenCalledTimes(2)
   })
 
   it('boots with no env file: nothing loads, and that is not an error (K4)', async () => {
