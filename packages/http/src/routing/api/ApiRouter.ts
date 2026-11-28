@@ -422,7 +422,7 @@ const plan = (api: unknown, entries: readonly TreeEntry[], items: readonly ApiRo
     });
   });
   checkBindingKeys(routes, byName, contracts, scopes);
-  checkAdHocPaths(routes, adHoc);
+  checkSameRoutes(routes, adHoc);
   return { routes, adHoc };
 };
 
@@ -580,31 +580,298 @@ const checkBindingKeys = (
 /**
  * The paths a route matches, with param names dropped: `/users/:user/posts/:id{[0-9]+}` → `/users/:/posts/:{[0-9]+}`
  * (a trailing slash counts, for Hono's strict routing). Hono serves a last optional param (`/posts/:id?`) as two
- * routes, `/posts` and `/posts/:`.
+ * routes, `/posts` and `/posts/:`; its `checkOptionalParameter` expands only a path that ends with the `?`, so
+ * `/posts/:id?/` is one route with a param named `id?` and a trailing slash.
  */
 const routeShapes = (path: string): string[] => {
   const parts = segments(path).map((segment) => segment.replace(/^:[^{?]*/, ":"));
   const shape = (list: string[]) => `/${list.join("/")}${path.length > 1 && path.endsWith("/") ? "/" : ""}`;
   const last = parts.at(-1);
-  if (last?.startsWith(":") && last.endsWith("?")) return [shape(parts.slice(0, -1)), shape([...parts.slice(0, -1), last.slice(0, -1)])];
+  if (last?.startsWith(":") && last.endsWith("?") && path.endsWith("?")) {
+    return [shape(parts.slice(0, -1)), shape([...parts.slice(0, -1), last.slice(0, -1)])];
+  }
   return [shape(parts)];
 };
 
+/** A `routeShapes` shape split into its segments; the trailing slash is a flag, not an empty segment. */
+interface RouteShape {
+  readonly segments: readonly string[];
+  readonly trailingSlash: boolean;
+}
+
+const splitShape = (shape: string): RouteShape => {
+  const trailingSlash = shape.length > 1 && shape.endsWith("/");
+  const body = shape === "/" ? "" : shape.slice(1, trailingSlash ? -1 : undefined);
+  return { segments: body === "" ? [] : body.split("/"), trailingSlash };
+};
+
+/** A segment of a shape that `routeShapes` kept as a param: `:id`, `:user` and `:id{[0-9]+}` all match one segment. */
+const isParamSegment = (segment: string) => segment.startsWith(":");
+
 /**
- * Hono answers with the first of two routes with the same method and path, so a second one would never run: an
- * ad-hoc route may not repeat a contract route or another ad-hoc route of the group (`/items/:id` repeats `/items/:item`).
+ * Whether two shapes of one method can answer the same requests (H37 #322): the same number of segments and, pair by
+ * pair, the same literal or a param on at least one side. A param's regex never makes it disjoint: `:id{[0-9]+}` and
+ * `:id` overlap here, as the rule does not try to prove two patterns apart.
  */
-const checkAdHocPaths = (routes: readonly RouteEntry[], adHoc: readonly AdHocRouteEntry[]) => {
-  const served = new Map<string, string>();
-  const serve = (method: string, path: string, name: string) => {
-    // The first one wins, as in Hono: it is the route that answers
-    for (const shape of routeShapes(path)) if (!served.has(`${method} ${shape}`)) served.set(`${method} ${shape}`, name);
+const shapesOverlap = (left: string, right: string): boolean => {
+  const a = splitShape(left);
+  const b = splitShape(right);
+  return (
+    a.trailingSlash === b.trailingSlash &&
+    a.segments.length === b.segments.length &&
+    a.segments.every((segment, index) => {
+      const other = b.segments[index]!;
+      return segment === other || isParamSegment(segment) || isParamSegment(other);
+    })
+  );
+};
+
+/**
+ * The path segments, keeping a `/` inside a regex pattern (`:file{.+/.+}`) in its segment, as the contract types do.
+ * With `keepEmpty`, empty segments and a trailing `/` stay (`/a//b` → `["a", "", "b"]`), as Hono serves them; without
+ * it they are dropped, as the route ranking and `routeShapes` read a path. The root path has no segment either way.
+ */
+const splitPathSegments = (path: string, keepEmpty: boolean): string[] => {
+  if (path === "/" || path === "") return [];
+  const parts: string[] = [];
+  let depth = 0;
+  let current = "";
+  for (const char of path) {
+    if (char === "/" && depth === 0) {
+      parts.push(current);
+      current = "";
+      continue;
+    }
+    if (char === "{") depth++;
+    else if (char === "}") depth = Math.max(0, depth - 1);
+    current += char;
+  }
+  parts.push(current);
+  // The leading "/" is the first empty part, not a segment
+  return parts.slice(path.startsWith("/") ? 1 : 0).filter((segment) => keepEmpty || segment !== "");
+};
+
+/** The segments of a path as Hono reads them: empty segments kept (`/a//b` is served apart from `/a/b`). */
+const pathSegments = (path: string): string[] => splitPathSegments(path, true);
+
+/** Whether the path has an empty segment (`/a//b`, `//a`), which `routeShapes` drops; a trailing slash is not one. */
+const hasEmptySegment = (path: string): boolean => {
+  const parts = pathSegments(path);
+  return parts.some((segment, index) => segment === "" && (index < parts.length - 1 || !path.endsWith("/")));
+};
+
+/** The regex of a `:name{regex}` segment, or `undefined` for a plain param or a literal. */
+const paramPattern = (segment: string): string | undefined => {
+  if (!segment.startsWith(":")) return undefined;
+  const open = segment.indexOf("{");
+  return open === -1 ? undefined : segment.slice(open + 1, segment.lastIndexOf("}"));
+};
+
+/**
+ * Whether Hono serves the path's last token as a wildcard that matches any remainder, `/` included: `*` last, or a
+ * literal segment that ends with it (`/files/*`, `/assets/foo*`). A `*` elsewhere matches one segment (`[^/]+`).
+ */
+const isTailWildcard = (token: string, last: boolean) => last && token.endsWith("*");
+
+/** Whether one token can match a different number of segments: a tail wildcard, or a regex param that can match `/`. */
+const spansTokens = (token: string, last: boolean): boolean => {
+  if (isTailWildcard(token, last)) return true;
+  const pattern = paramPattern(token);
+  return pattern !== undefined && spansSegments(pattern);
+};
+
+/**
+ * The registrations Hono builds for a path that ends with `?`: each optional param (`:id?`) drops it and every segment
+ * after it, then Hono registers the full path with that param required (`/posts/:id?` → `/posts`, `/posts/:id`). A `?`
+ * anywhere else stays in the param name, as Hono reads it.
+ */
+const pathRegistrations = (path: string): string[][] => {
+  const parts = pathSegments(path);
+  if (!path.endsWith("?") || !path.includes(":")) return [parts];
+  const out: string[][] = [];
+  const required: string[] = [];
+  for (const segment of parts) {
+    if (segment.startsWith(":") && segment.endsWith("?")) {
+      out.push([...required]);
+      required.push(segment.slice(0, -1));
+      out.push([...required]);
+    } else {
+      required.push(segment);
+    }
+  }
+  // As Hono's checkOptionalParameter dedupes its registrations: two optionals in a row add the middle one twice
+  const seen = new Set<string>();
+  return out.length
+    ? out.filter((registration) => {
+        const key = JSON.stringify(registration);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
+    : [parts];
+};
+
+/**
+ * One Hono registration as a shape: param names dropped and a mid-path `?` read as a param, while a constrained pattern
+ * stays (`:id{[0-9]+}` → `:{[0-9]+}`), so two params are the same shape only without a pattern. The trailing slash and
+ * an empty segment stay.
+ */
+const registrationShape = (registration: readonly string[]): string =>
+  `/${registration.map((segment) => segment.replace(/^:[^{]*/, ":")).join("/")}`;
+
+/** The shapes Hono registers for a path, for an exact same-route check. */
+const registrationShapes = (path: string): string[] => pathRegistrations(path).map(registrationShape);
+
+/** A token that matches exactly its own text: no param and no wildcard. An empty segment is a literal. */
+const isLiteralToken = (token: string) => !token.startsWith(":") && !token.includes("*");
+
+/**
+ * Whether a param's regex can match an empty segment (`:x{.*}`, `:x{a*}`): Hono's TrieRouter serves those to `//`. An
+ * invalid pattern is refused at mount, so the check reads it as able to match anything rather than trust it.
+ */
+const paramMatchesEmpty = (token: string): boolean => {
+  const pattern = paramPattern(token);
+  if (pattern === undefined) return false;
+  try {
+    return new RegExp(pattern).test("");
+  } catch {
+    return true;
+  }
+};
+
+/** Whether two single-segment tokens can be the same segment: a param or a `*` matches any non-empty literal. */
+const tokensMatch = (left: string, right: string): boolean => {
+  if (left === right) return true;
+  if (left === "") return paramMatchesEmpty(right);
+  if (right === "") return paramMatchesEmpty(left);
+  return !isLiteralToken(left) || !isLiteralToken(right);
+};
+
+/** Whether every token from `from` on can match an empty text: only a tail wildcard or a spanning param can. */
+const restMatchesEmpty = (tokens: readonly string[], from: number): boolean => {
+  for (let index = from; index < tokens.length; index++) {
+    if (!spansTokens(tokens[index]!, index === tokens.length - 1)) return false;
+  }
+  return true;
+};
+
+/**
+ * Whether two registrations can answer the same request path. A literal matches only itself, a param or a `*` any
+ * non-empty segment, and a tail wildcard or a regex that can match `/` absorbs any number of segments, none included;
+ * an empty segment matches only an empty one. This over-approximates: a regex is never proved disjoint, so it can
+ * answer true for two routes Hono keeps apart, and it reads the spans `spansSegments` recognizes.
+ */
+const registrationsOverlap = (left: readonly string[], right: readonly string[]): boolean => {
+  const memo = new Map<string, boolean>();
+  const overlap = (i: number, j: number): boolean => {
+    const key = `${i}:${j}`;
+    const known = memo.get(key);
+    if (known !== undefined) return known;
+    const a = left[i];
+    const b = right[j];
+    let result: boolean;
+    if (a === undefined && b === undefined) result = true;
+    else if (a === undefined) result = restMatchesEmpty(right, j);
+    else if (b === undefined) result = restMatchesEmpty(left, i);
+    else if (spansTokens(a, i === left.length - 1) || spansTokens(b, j === right.length - 1)) {
+      // The span matches nothing here, or it absorbs the other side's token and keeps going
+      result = overlap(i + 1, j) || overlap(i, j + 1);
+    } else result = tokensMatch(a, b) && overlap(i + 1, j + 1);
+    memo.set(key, result);
+    return result;
   };
-  for (const route of routes) serve(route.method, route.path, route.name);
+  return overlap(0, 0);
+};
+
+/**
+ * Whether a path needs the token walk on top of `routeShapes`: a wildcard, a regex param that can match `/`, an
+ * optional param, or an empty segment (`routeShapes` drops it, Hono serves it apart).
+ */
+const needsTokenWalk = (path: string): boolean => {
+  const parts = pathSegments(path);
+  return parts.some(
+    (segment, index) =>
+      segment === "" || segment.includes("*") || segment.endsWith("?") || spansTokens(segment, index === parts.length - 1),
+  );
+};
+
+/**
+ * The overlap rule of H37 #322: the shapes rule, then the cases `routeShapes` cannot count. Deliberately conservative:
+ * a false positive costs the developer a path change, and a miss would let an ad-hoc route answer a request that a
+ * contract route's scope middleware, policies or auth should see.
+ */
+const pathsOverlap = (left: string, leftShapes: readonly string[], right: string, rightShapes: readonly string[]): boolean => {
+  // routeShapes drops an empty segment: /a//b would read as /a/b, so those paths go through the token walk alone
+  if (
+    !hasEmptySegment(left) &&
+    !hasEmptySegment(right) &&
+    leftShapes.some((shape) => rightShapes.some((other) => shapesOverlap(shape, other)))
+  ) {
+    return true;
+  }
+  if (!needsTokenWalk(left) && !needsTokenWalk(right)) return false;
+  return pathRegistrations(left).some((registration) =>
+    pathRegistrations(right).some((other) => registrationsOverlap(registration, other)),
+  );
+};
+
+/** `r.get('/health')`: an ad-hoc route as the check's messages name it. */
+const adHocLabel = (route: AdHocRouteEntry) => `r.${route.method}('${route.path}')`;
+
+/** `users.show (GET /api/users/:id)`: a contract route as the check's messages name it. */
+const contractLabel = (route: RouteEntry) => `${route.name} (${route.method.toUpperCase()} ${route.path})`;
+
+/**
+ * Hono answers with the first of two routes that match the same requests, so a second one would never run, and a route
+ * it shadows loses its scope middleware, policies and auth. One check runs over every route of the group (H37 #322):
+ * two contract routes with the same method and a Hono registration of the same shape are refused (an exact repeat, not
+ * a mere overlap), and an ad-hoc route may not repeat or overlap a contract route or another ad-hoc route.
+ */
+const checkSameRoutes = (routes: readonly RouteEntry[], adHoc: readonly AdHocRouteEntry[]) => {
+  const contracts = routes.map((route) => ({
+    route,
+    shapes: routeShapes(route.path),
+    registrations: registrationShapes(route.path),
+  }));
+  // The first one wins, as in Hono: it is the route that answers
+  const served = new Map<string, RouteEntry>();
+  for (const { route, registrations } of contracts) {
+    for (const shape of registrations) {
+      const key = `${route.method} ${shape}`;
+      const first = served.get(key);
+      if (first !== undefined) fail(`${contractLabel(first)} and ${contractLabel(route)} are the same route`);
+      served.set(key, route);
+    }
+  }
+
+  const earlier: { readonly route: AdHocRouteEntry; readonly shapes: readonly string[]; readonly registrations: readonly string[] }[] = [];
   for (const route of adHoc) {
-    const other = routeShapes(route.path).map((shape) => served.get(`${route.method} ${shape}`)).find((name) => name !== undefined);
-    if (other !== undefined) fail(`r.${route.method}('${route.path}') is the same route as ${other}`);
-    serve(route.method, route.path, `another r.${route.method}('${route.path}')`);
+    const shapes = routeShapes(route.path);
+    const registrations = registrationShapes(route.path);
+    const repeatedContract = contracts.find(
+      ({ route: contract, registrations: contractRegistrations }) =>
+        contract.method === route.method && registrations.some((shape) => contractRegistrations.includes(shape)),
+    );
+    if (repeatedContract !== undefined) fail(`${adHocLabel(route)} is the same route as ${repeatedContract.route.name}`);
+    const repeatedAdHoc = earlier.find(
+      ({ route: other, registrations: otherRegistrations }) =>
+        other.method === route.method && registrations.some((shape) => otherRegistrations.includes(shape)),
+    );
+    if (repeatedAdHoc !== undefined) fail(`${adHocLabel(route)} is the same route as another ${adHocLabel(repeatedAdHoc.route)}`);
+    const overlappingContract = contracts.find(
+      ({ route: contract, shapes: contractShapes }) =>
+        contract.method === route.method && pathsOverlap(route.path, shapes, contract.path, contractShapes),
+    );
+    if (overlappingContract !== undefined) {
+      fail(`${adHocLabel(route)} can match the same requests as ${contractLabel(overlappingContract.route)}`);
+    }
+    const overlappingAdHoc = earlier.find(
+      ({ route: other, shapes: otherShapes }) => other.method === route.method && pathsOverlap(route.path, shapes, other.path, otherShapes),
+    );
+    if (overlappingAdHoc !== undefined) {
+      fail(`${adHocLabel(route)} can match the same requests as another ${adHocLabel(overlappingAdHoc.route)}`);
+    }
+    earlier.push({ route, shapes, registrations });
   }
 };
 
@@ -741,29 +1008,12 @@ const spansSegments = (pattern: string) => /(^|[^\\])\.|\/|\[\^|\\[SWD]/.test(pa
  */
 const segmentRank = (segment: string) => {
   if (!segment.startsWith(":")) return segment.includes("*") ? 2 : 0;
-  const open = segment.indexOf("{");
-  if (open === -1) return 1;
-  return spansSegments(segment.slice(open + 1, segment.lastIndexOf("}"))) ? 1.5 : 0.5;
+  const pattern = paramPattern(segment);
+  return pattern === undefined ? 1 : spansSegments(pattern) ? 1.5 : 0.5;
 };
 
-/** The path segments, keeping a `/` inside a regex pattern (`:file{.+/.+}`) in its segment, as the contract types do. */
-const segments = (path: string): string[] => {
-  const out: string[] = [];
-  let depth = 0;
-  let current = "";
-  for (const char of path) {
-    if (char === "/" && depth === 0) {
-      if (current) out.push(current);
-      current = "";
-      continue;
-    }
-    if (char === "{") depth++;
-    else if (char === "}") depth = Math.max(0, depth - 1);
-    current += char;
-  }
-  if (current) out.push(current);
-  return out;
-};
+/** The path segments as the route ranking and `routeShapes` read them: a `/` inside a pattern stays in its segment. */
+const segments = (path: string): string[] => splitPathSegments(path, false);
 
 /**
  * The routes sorted so a static segment comes before a param or a wildcard at the same position, comparing the

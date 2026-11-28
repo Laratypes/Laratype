@@ -101,10 +101,17 @@ describe('ad-hoc routes', () => {
     expect(Object.isFrozen(audited)).toBe(true)
   })
 
-  it('registers ad-hoc and contract routes by specificity', async () => {
-    const { app } = mount(Route.api(appApi, (r) => [r.contract(users, UserController), r.get('/api/users/me', () => ({ me: true }))]))
-    expect(await (await app.request('/api/users/me')).json()).toEqual({ me: true })
+  it('keeps an ad-hoc route of another shape and the contract route reachable', async () => {
+    const { app } = mount(
+      Route.api(appApi, (r) => [
+        r.contract(users, UserController),
+        r.post('/api/users/me', () => ({ me: 'posted' })),
+        r.get('/api/users/:id/export', (_req, { id }) => ({ export: id })),
+      ]),
+    )
     expect(await (await app.request('/api/users/7')).json()).toEqual({ id: '7' })
+    expect(await (await app.request('/api/users/me', { method: 'POST' })).json()).toEqual({ me: 'posted' })
+    expect(await (await app.request('/api/users/7/export')).json()).toEqual({ export: '7' })
   })
 
   it('.domain() applies to ad-hoc routes', async () => {
@@ -139,18 +146,195 @@ describe('ad-hoc routes', () => {
     expect(() => Route.api(appApi, (r) => [r.contract(users, UserController), r.get('/health', () => 'a'), r.get('/health/:check?', () => 'b')])).toThrow(
       "[@laratype/http] Route.api: r.get('/health/:check?') is the same route as another r.get('/health')",
     )
-    // Another method, pattern or trailing slash on the same path is another route
-    expect(() => Route.api(appApi, (r) => [r.contract(users, UserController), r.get('/api/users/:id{[0-9]+}', () => 'a')])).not.toThrow()
+    // Another method or a trailing slash on the same path is another route; a pattern does not make one (H37 #322)
     expect(() => Route.api(appApi, (r) => [r.contract(users, UserController), r.get('/items', () => 'a'), r.get('/items/', () => 'b')])).not.toThrow()
     expect(() => Route.api(appApi, (r) => [r.contract(users, UserController), r.get('/health', () => 'a'), r.post('/health', () => 'b')])).not.toThrow()
   })
 
-  it('rejects a path without a leading "/" and a missing handler', () => {
+  it('rejects a path without a leading "/", a non-string path and a missing handler', () => {
     expect(() => Route.api(appApi, (r) => [r.contract(users, UserController), r.get('health' as '/health', () => 'ok')])).toThrow(
       "[@laratype/http] Route.api: r.get('health'): the path must start with \"/\"",
     )
+    expect(() => Route.api(appApi, (r) => [r.contract(users, UserController), r.get(42 as never, () => 'ok')])).toThrow(
+      "[@laratype/http] Route.api: r.get('42'): the path must start with \"/\"",
+    )
     expect(() => Route.api(appApi, (r) => [r.contract(users, UserController), r.post('/echo', undefined as never)])).toThrow(
       "[@laratype/http] Route.api: r.post('/echo') needs a handler function",
+    )
+  })
+})
+
+// H37 #322: a more specific ad-hoc route would answer a contract route's requests without its scope middleware,
+// policies and auth, and two contract routes with the same method and shape shadow each other with no error.
+describe('the same-route check (H37 #322)', () => {
+  // One controller for every fixture: these tests never call a handler, and fewer parameters is assignable
+  class OkController extends Controller {
+    index() { return { ok: true } }
+    show() { return { ok: true } }
+    flat() { return { ok: true } }
+    lit() { return { ok: true } }
+    raw() { return { ok: true } }
+    store() { return { ok: true } }
+  }
+  const me = defineContract()({ index: endpoint.get('/me').response(anything) })
+  const meApi = defineApi({ 'users.me': { contract: me, path: '/api/users', scopes: [] } })
+
+  it('rejects an ad-hoc param with a constraint that can answer the contract param', () => {
+    expect(() => Route.api(appApi, (r) => [r.contract(users, UserController), r.get('/api/users/:id{[0-9]+}', () => 'shadowed')])).toThrow(
+      "[@laratype/http] Route.api: r.get('/api/users/:id{[0-9]+}') can match the same requests as users.show (GET /api/users/:id)",
+    )
+  })
+
+  it('rejects a literal ad-hoc route that shadows the contract param, whichever is registered first', () => {
+    const message = "[@laratype/http] Route.api: r.get('/api/users/me') can match the same requests as users.show (GET /api/users/:id)"
+    expect(() => Route.api(appApi, (r) => [r.contract(users, UserController), r.get('/api/users/me', () => 'shadowed')])).toThrow(message)
+    expect(() => Route.api(appApi, (r) => [r.get('/api/users/me', () => 'shadowed'), r.contract(users, UserController)])).toThrow(message)
+  })
+
+  it('rejects an ad-hoc param that can answer a contract literal', () => {
+    expect(() => Route.api(meApi, (r) => [r.contract(me, OkController), r.get('/api/users/:x', () => 'shadowed')])).toThrow(
+      "[@laratype/http] Route.api: r.get('/api/users/:x') can match the same requests as users.me.index (GET /api/users/me)",
+    )
+  })
+
+  it('checks a last optional ad-hoc param in both of its registrations', () => {
+    // /api/users/:x? is served as /api/users and /api/users/:x: the /api/users/:x form repeats users.show
+    expect(() => Route.api(appApi, (r) => [r.contract(users, UserController), r.get('/api/users/:x?', () => 'shadowed')])).toThrow(
+      "[@laratype/http] Route.api: r.get('/api/users/:x?') is the same route as users.show",
+    )
+    // The /api/users form repeats a contract route without a param
+    const home = defineContract()({ index: endpoint.get('/').response(anything) })
+    const homeApi = defineApi({ home: { contract: home, path: '/api/users', scopes: [] } })
+    expect(() => Route.api(homeApi, (r) => [r.contract(home, OkController), r.get('/api/users/:x?', () => 'shadowed')])).toThrow(
+      "[@laratype/http] Route.api: r.get('/api/users/:x?') is the same route as home.index",
+    )
+  })
+
+  it('follows Hono strict routing for a trailing slash', () => {
+    expect(() => Route.api(appApi, (r) => [r.contract(users, UserController), r.get('/api/users/:id/', () => 'slash')])).not.toThrow()
+    expect(() =>
+      Route.api(appApi, (r) => [r.contract(users, UserController), r.get('/items/', () => 'a'), r.get('/items/', () => 'b')]),
+    ).toThrow("[@laratype/http] Route.api: r.get('/items/') is the same route as another r.get('/items/')")
+    // Hono expands an optional param only when the path ends with it: /items/:id?/ is not /items/
+    expect(() =>
+      Route.api(appApi, (r) => [r.contract(users, UserController), r.get('/items/:id?/', () => 'a'), r.get('/items/', () => 'b')]),
+    ).not.toThrow()
+  })
+
+  it('accepts ad-hoc routes that cannot answer a contract route', () => {
+    // A different segment count, a different literal, a different method, and a constrained param that cannot span
+    expect(() => Route.api(appApi, (r) => [r.contract(users, UserController), r.get('/api/users', () => 'list')])).not.toThrow()
+    expect(() => Route.api(appApi, (r) => [r.contract(users, UserController), r.get('/api/people/:id', () => 'x')])).not.toThrow()
+    expect(() => Route.api(appApi, (r) => [r.contract(users, UserController), r.post('/api/users/:id', () => 'x')])).not.toThrow()
+    expect(() =>
+      Route.api(appApi, (r) => [r.contract(users, UserController), r.get('/api/users/:id{[0-9]+}/export', () => 'x')]),
+    ).not.toThrow()
+  })
+
+  it('rejects two contract routes with the same method and shape', () => {
+    const one = defineContract()({ show: endpoint.get('/:id').response(anything) })
+    const two = defineContract()({ show: endpoint.get('/:user').response(anything) })
+    const tree = defineApi({
+      one: { contract: one, path: '/api/users', scopes: [] },
+      two: { contract: two, path: '/api/users', scopes: [] },
+    })
+    expect(() => Route.api(tree, (r) => [r.contract(one, OkController), r.contract(two, OkController)])).toThrow(
+      '[@laratype/http] Route.api: one.show (GET /api/users/:id) and two.show (GET /api/users/:user) are the same route',
+    )
+  })
+
+  it('rejects an ad-hoc route that overlaps an earlier ad-hoc route', () => {
+    expect(() =>
+      Route.api(appApi, (r) => [
+        r.contract(users, UserController),
+        r.get('/health/:id', () => 'a'),
+        r.get('/health/:check{[0-9]+}', () => 'b'),
+      ]),
+    ).toThrow("[@laratype/http] Route.api: r.get('/health/:check{[0-9]+}') can match the same requests as another r.get('/health/:id')")
+  })
+
+  it('does not refuse two contract routes with the same shape but different methods', () => {
+    const get = defineContract()({ show: endpoint.get('/:id').response(anything) })
+    const post = defineContract()({ store: endpoint.post('/:id').response(anything) })
+    const tree = defineApi({
+      g: { contract: get, path: '/api/things', scopes: [] },
+      p: { contract: post, path: '/api/things', scopes: [] },
+    })
+    expect(() => Route.api(tree, (r) => [r.contract(get, OkController), r.contract(post, OkController)])).not.toThrow()
+  })
+
+  it('does not refuse two contract routes that only overlap', () => {
+    // A literal next to a param is a contract design matter, a follow-up of H37 #322: only an exact repeat is refused
+    const tree = defineApi({
+      users: { contract: users, path: '/api/users', scopes: [] },
+      me: { contract: me, path: '/api/users', scopes: [] },
+    })
+    expect(() => Route.api(tree, (r) => [r.contract(users, UserController), r.contract(me, OkController)])).not.toThrow()
+  })
+
+  it('rejects a wildcard that can answer a contract route', () => {
+    // Without the check, /api/* answers /api/users/:id requests: a tail wildcard matches the rest, `/` included
+    expect(() => Route.api(appApi, (r) => [r.contract(users, UserController), r.get('/api/*', () => 'shadowed')])).toThrow(
+      "[@laratype/http] Route.api: r.get('/api/*') can match the same requests as users.show (GET /api/users/:id)",
+    )
+    // A `*` that is not the last token is Hono's [^/]+, so it matches the contract's static segment
+    const a = defineContract()({ flat: endpoint.get('/b').response(anything), lit: endpoint.get('/x/b').response(anything) })
+    const aApi = defineApi({ a: { contract: a, path: '/a', scopes: [] } })
+    expect(() => Route.api(aApi, (r) => [r.contract(a, OkController), r.get('/a/*/b', () => 'shadowed')])).toThrow(
+      "[@laratype/http] Route.api: r.get('/a/*/b') can match the same requests as a.lit (GET /a/x/b)",
+    )
+  })
+
+  it('rejects a regex param that can span segments', () => {
+    // A `:path{.+}` ad-hoc route reaches a longer contract route; a spanning param elsewhere does not conflict
+    const files = defineContract()({ raw: endpoint.get('/:id/raw').response(anything) })
+    const filesApi = defineApi({ files: { contract: files, path: '/api/files', scopes: [] } })
+    expect(() => Route.api(filesApi, (r) => [r.contract(files, OkController), r.get('/api/files/:path{.+}', () => 'shadowed')])).toThrow(
+      "[@laratype/http] Route.api: r.get('/api/files/:path{.+}') can match the same requests as files.raw (GET /api/files/:id/raw)",
+    )
+    expect(() => Route.api(appApi, (r) => [r.contract(users, UserController), r.get('/health/:path{.+}', () => 'x')])).not.toThrow()
+  })
+
+  it('reads an empty segment as Hono does', () => {
+    // Hono serves /a//b and /a/b separately: an empty segment is not dropped from the registration
+    const flat = defineContract()({ flat: endpoint.get('/b').response(anything) })
+    const flatApi = defineApi({ a: { contract: flat, path: '/a', scopes: [] } })
+    expect(() => Route.api(flatApi, (r) => [r.contract(flat, OkController), r.get('/a//b', () => 'shadowed')])).not.toThrow()
+    // A param pattern Hono lets match an empty segment (`:x{.*}`, `:x{a*}`) really does answer /a//b
+    const span = defineContract()({ show: endpoint.get('/:x{.*}/b').response(anything) })
+    const spanApi = defineApi({ s: { contract: span, path: '/a', scopes: [] } })
+    expect(() => Route.api(spanApi, (r) => [r.contract(span, OkController), r.get('/a//b', () => 'shadowed')])).toThrow(
+      "[@laratype/http] Route.api: r.get('/a//b') can match the same requests as s.show (GET /a/:x{.*}/b)",
+    )
+    const empty = defineContract()({ show: endpoint.get('/:x{a*}/b').response(anything) })
+    const emptyApi = defineApi({ e: { contract: empty, path: '/a', scopes: [] } })
+    expect(() => Route.api(emptyApi, (r) => [r.contract(empty, OkController), r.get('/a//b', () => 'shadowed')])).toThrow(
+      "[@laratype/http] Route.api: r.get('/a//b') can match the same requests as e.show (GET /a/:x{a*}/b)",
+    )
+    // An ad-hoc pattern Hono cannot compile is read as able to match the empty segment (the route fails at mount)
+    expect(() =>
+      Route.api(appApi, (r) => [r.contract(users, UserController), r.get('/a//b', () => 'a'), r.get('/a/:x{[}/b', () => 'b')]),
+    ).toThrow("[@laratype/http] Route.api: r.get('/a/:x{[}/b') can match the same requests as another r.get('/a//b')")
+  })
+
+  it('reads a non-last ? as part of the param name, as Hono does', () => {
+    // Hono expands only a path that ends with "?", so /a/:x?/b is a one-segment param named "x?" and matches /a/b
+    const y = defineContract()({ show: endpoint.get('/:y/b').response(anything) })
+    const yApi = defineApi({ y: { contract: y, path: '/a', scopes: [] } })
+    expect(() => Route.api(yApi, (r) => [r.contract(y, OkController), r.get('/a/:x?/b', () => 'shadowed')])).toThrow(
+      "[@laratype/http] Route.api: r.get('/a/:x?/b') is the same route as y.show",
+    )
+  })
+
+  it('rejects two contract routes that Hono registers with the same shape, multiple optionals included', () => {
+    const optional = defineContract()({ index: endpoint.get('/:a?/:b?').response(anything) })
+    const root = defineContract()({ index: endpoint.get('/').response(anything) })
+    const tree = defineApi({
+      opt: { contract: optional, path: '/api', scopes: [] },
+      root: { contract: root, path: '/api', scopes: [] },
+    })
+    expect(() => Route.api(tree, (r) => [r.contract(optional, OkController), r.contract(root, OkController)])).toThrow(
+      '[@laratype/http] Route.api: opt.index (GET /api/:a?/:b?) and root.index (GET /api) are the same route',
     )
   })
 })
