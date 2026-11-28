@@ -19,7 +19,7 @@ Typed configuration files, `config()` with dot-path inference, and an environmen
 | Section | Status |
 |---|---|
 | [Config files and config()](#config-files-and-config) | merged ([#405](https://github.com/Laratypes/Laratype/pull/405) @ 77abca22); a reserved key below an `unknown` level proposed: PR [#430](https://github.com/Laratypes/Laratype/pull/430) @ df353f31 |
-| [Environment validation](#environment-validation) | merged ([#405](https://github.com/Laratypes/Laratype/pull/405) @ 77abca22); the env file order and the shared guard proposed: PR [#430](https://github.com/Laratypes/Laratype/pull/430) @ df353f31; the env file loaded once per app boot (`loadEnvOnce()`, also from `PassportServiceProvider`) proposed: PR <leader fills> @ 0a14c76e (A7 [#338](https://github.com/Laratypes/Laratype/issues/338)) |
+| [Environment validation](#environment-validation) | merged ([#405](https://github.com/Laratypes/Laratype/pull/405) @ 77abca22); the env file order and the shared guard proposed: PR [#430](https://github.com/Laratypes/Laratype/pull/430) @ df353f31; the env file loaded once per app boot (`loadEnvOnce()`, also from `PassportServiceProvider`) proposed: PR <leader fills> @ c3c2915d (A7 [#338](https://github.com/Laratypes/Laratype/issues/338)) |
 
 ---
 
@@ -81,10 +81,10 @@ export const setConfigs: (configs: Readonly<Record<string, unknown>>) => void
 ## Environment validation
 
 ### Status
-merged ([PR #405](https://github.com/Laratypes/Laratype/pull/405) @ 77abca22) for K1 [#152](https://github.com/Laratypes/Laratype/issues/152); the env file order and the shared `isStandardSchema` guard are proposed: PR [#430](https://github.com/Laratypes/Laratype/pull/430) @ df353f31 (K4 [#314](https://github.com/Laratypes/Laratype/issues/314)); loading the env file once per app boot (`loadEnvOnce()`, also from `PassportServiceProvider`, before every provider's `register()`) is proposed: PR <leader fills> @ 0a14c76e (A7 [#338](https://github.com/Laratypes/Laratype/issues/338)).
+merged ([PR #405](https://github.com/Laratypes/Laratype/pull/405) @ 77abca22) for K1 [#152](https://github.com/Laratypes/Laratype/issues/152); the env file order and the shared `isStandardSchema` guard are proposed: PR [#430](https://github.com/Laratypes/Laratype/pull/430) @ df353f31 (K4 [#314](https://github.com/Laratypes/Laratype/issues/314)); loading the env file once per app boot (`loadEnvOnce()`, also from `PassportServiceProvider`, before every provider's `register()`) is proposed: PR <leader fills> @ c3c2915d (A7 [#338](https://github.com/Laratypes/Laratype/issues/338)).
 
 ### Public API
-[`core/src/env.ts` @ 0a14c76e](https://github.com/Laratypes/Laratype/blob/0a14c76e322d1237be04094b79ea48511356b9b0/packages/core/src/env.ts), [`support/src/environ/validateEnv.ts` @ 0a14c76e](https://github.com/Laratypes/Laratype/blob/0a14c76e322d1237be04094b79ea48511356b9b0/packages/support/src/environ/validateEnv.ts), [`support/src/environ/EnvLoadServiceProvider.ts` @ 0a14c76e](https://github.com/Laratypes/Laratype/blob/0a14c76e322d1237be04094b79ea48511356b9b0/packages/support/src/environ/EnvLoadServiceProvider.ts)
+[`core/src/env.ts` @ c3c2915d](https://github.com/Laratypes/Laratype/blob/c3c2915d4eaa436c5e3948a6b37d19cdfdaa0f1e/packages/core/src/env.ts), [`support/src/environ/validateEnv.ts` @ c3c2915d](https://github.com/Laratypes/Laratype/blob/c3c2915d4eaa436c5e3948a6b37d19cdfdaa0f1e/packages/support/src/environ/validateEnv.ts), [`support/src/environ/EnvLoadServiceProvider.ts` @ c3c2915d](https://github.com/Laratypes/Laratype/blob/c3c2915d4eaa436c5e3948a6b37d19cdfdaa0f1e/packages/support/src/environ/EnvLoadServiceProvider.ts)
 
 ```ts
 // @laratype/core
