@@ -516,6 +516,15 @@ describe('passport middleware (A7 #338 round 2)', () => {
     },
   ) as Promise<{ result: any, nextCalls: unknown[] }>
 
+  /** Fails after `ms` instead of hanging the suite when a request never settles. */
+  const within = <T>(promise: Promise<T>, ms = 1000) => new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`did not settle within ${ms} ms`)), ms)
+    promise.then(
+      (value) => { clearTimeout(timer); resolve(value) },
+      (error) => { clearTimeout(timer); reject(error) },
+    )
+  })
+
   it('gives each overlapping request its own strategy callbacks', async () => {
     const { container } = await boot()
     const strategy = new (class DelayedStrategy {
@@ -655,6 +664,56 @@ describe('passport middleware (A7 #338 round 2)', () => {
     }
     finally {
       Passport.passport.unuse('global-layer')
+    }
+  })
+
+  it('routes an async strategy rejection to next(err) without an unhandled rejection', async () => {
+    const { container } = await boot()
+    ;(container.make(PASSPORT) as any).use('async-reject', {
+      async authenticate() { await null; throw new Error('async boom') },
+    })
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      const { nextCalls } = await within(run(container, 'async-reject'))
+      expect(nextCalls).toHaveLength(1)
+      expect(nextCalls[0]).toBeInstanceOf(Error)
+      expect((nextCalls[0] as Error).message).toBe('async boom')
+      // A turn for any rejection the adapter failed to observe
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(unhandled).toEqual([])
+    }
+    finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
+
+  it('hands an async strategy rejection to the callback when one is given', async () => {
+    const { container } = await boot()
+    ;(container.make(PASSPORT) as any).use('async-reject-callback', {
+      async authenticate() { await null; throw new Error('async callback boom') },
+    })
+    const callback = vi.fn()
+    await within(run(container, 'async-reject-callback', {}, callback))
+    expect(callback).toHaveBeenCalledWith(expect.objectContaining({ message: 'async callback boom' }))
+  })
+
+  it('routes a throw in an async success action to next(err) instead of hanging', async () => {
+    const { container } = await boot()
+    ;(container.make(PASSPORT) as any).use('async-success', {
+      async authenticate(this: any) { await null; this.success({ id: 9 }) },
+    })
+    // The success action throws from login/setAuthenticatedUser, after the layer already decided
+    const setUser = vi.spyOn(ContextApi, 'setUser').mockImplementation(() => { throw new Error('login boom') })
+    try {
+      const { nextCalls } = await within(run(container, 'async-success'))
+      expect(nextCalls).toHaveLength(1)
+      expect(nextCalls[0]).toBeInstanceOf(Error)
+      expect((nextCalls[0] as Error).message).toBe('login boom')
+    }
+    finally {
+      setUser.mockRestore()
     }
   })
 })

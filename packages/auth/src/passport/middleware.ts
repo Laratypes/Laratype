@@ -24,7 +24,8 @@ type StrategyLookup = (name: string) => any;
  *
  * Every request runs its own strategy object (`Object.create` of the registered one), so overlapping requests never
  * overwrite each other's `success`/`fail`/`error`/`redirect`/`pass` callbacks. Each layer settles once, a synchronous
- * throw reaches `next(err)` (or the callback), and `pass()` continues without logging a user in (A7 #338 round 2).
+ * throw or an async strategy's rejection reaches `next(err)` (or the callback), and `pass()` continues without logging
+ * a user in (A7 #338 round 2).
  */
 export const authenticate = (
   passport: any,
@@ -50,13 +51,23 @@ export const authenticate = (
         settled = true;
         resolve(value);
       };
-      // The error path (`next(err)` or the callback), shared by an unknown name and a synchronous throw
+      // The error path (`next(err)` or the callback), shared by an unknown name, a throw and an async rejection. It
+      // never throws itself: a settled request is left alone, and a throwing `next`/callback still lets it settle.
       const reject = (error: any) => {
         if (settled) return;
         if (callback) {
-          try { return finish(callback(error)); } catch (thrown) { return finish(next(thrown as any)); }
+          try {
+            return finish(callback(error));
+          } catch (thrown) {
+            if (settled) return;
+            try { return finish(next(thrown as any)); } catch { return finish(undefined); }
+          }
         }
-        finish(next(error));
+        try {
+          return finish(next(error));
+        } catch {
+          return finish(undefined);
+        }
       };
       let lastFailure: { challenge?: any; status?: any } = {};
 
@@ -87,18 +98,23 @@ export const authenticate = (
         const decide = (action: () => void) => {
           if (decided || settled) return;
           decided = true;
-          action();
+          try {
+            action();
+          } catch (error) {
+            // The request settles through the error path; when it already settled, reject() leaves it alone
+            reject(error);
+          }
         };
         // Auth.user()/login() then sign for the guard that succeeded, not the default one (A6 #335)
         const login = (user: unknown) => setAuthenticatedUser(user, typeof layer === 'string' ? layer : undefined);
 
         strategy.success = (user: any, info: any) => decide(() => {
           login(user);
-          if (!callback) {
-            finish(next(req));
+          if (callback) {
+            finish(callback(user, info));
             return;
           }
-          try { finish(callback(user, info)); } catch (error) { finish(next(error as any)); }
+          finish(next(req));
         });
 
         strategy.fail = (challenge: any, status: any) => decide(() => {
@@ -111,11 +127,11 @@ export const authenticate = (
         });
 
         strategy.error = (error: any) => decide(() => {
-          if (!callback) {
-            finish(next(error));
+          if (callback) {
+            finish(callback(error));
             return;
           }
-          try { finish(callback(error)); } catch (thrown) { finish(next(thrown as any)); }
+          finish(next(error));
         });
 
         strategy.redirect = (url: string, status: RedirectStatusCode) => decide(() => finish(redirect(url, status)));
@@ -124,7 +140,9 @@ export const authenticate = (
         strategy.pass = () => decide(() => finish(next(req)));
 
         try {
-          strategy.authenticate(req, options);
+          const result = strategy.authenticate(req, options);
+          // An async strategy's rejection takes the same error path as a throw: leaving it unobserved hangs the request
+          if (result && typeof result.then === 'function') result.then(undefined, reject);
         } catch (error) {
           // A synchronous throw must fail the request, never hang it (A7 #338 round 2)
           reject(error);
