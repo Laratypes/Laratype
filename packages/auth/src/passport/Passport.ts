@@ -34,23 +34,16 @@ export default class Passport {
   }
 
   /**
-   * The instance one `authenticate()` call runs on (A7 #338 round 1): the app's own when it has the strategy under
-   * that name, so a guard strategy always wins over a same-named module-global one and two apps keep their guards
-   * apart. For a name the app lacks, the module-global when a 0.5 app registered it there. A `Strategy` object uses its
-   * `name` for that choice; a name list needs every name on one instance (the app's wins when it has them all). A name
-   * on neither instance stays on the app's instance, whose error names the missing strategy.
+   * The instance one strategy name resolves on (A7 #338 round 1): the app's own when it has the strategy, so a guard
+   * strategy always wins over a same-named module-global one and two apps keep their guards apart; the module-global
+   * when only it has the name (a 0.5 strategy); else the app's, where an unknown name fails the request. A name list
+   * resolves each name on its own instance (A7 #338 round 2).
    */
-  private static instanceFor(strategy: string | string[] | passport.Strategy): passport.Authenticator {
+  private static instanceFor(name: string): passport.Authenticator {
     const app = this.appPassport();
     if (!app) return this.passport;
-    const names = typeof strategy === 'string'
-      ? [strategy]
-      : Array.isArray(strategy)
-        ? strategy
-        : strategy.name ? [strategy.name] : [];
-    if (names.length === 0) return app;
-    if (names.every((name) => this.hasStrategy(app, name))) return app;
-    if (names.every((name) => this.hasStrategy(this.passport, name))) return this.passport;
+    if (this.hasStrategy(app, name)) return app;
+    if (this.hasStrategy(this.passport, name)) return this.passport;
     return app;
   }
 
@@ -83,12 +76,13 @@ export default class Passport {
     }
     const currentRequest = ContextApi.getRequest();
     const expressRequest = this.getHttpRequest(currentRequest);
-    // The app's instance for a guard strategy, the module-global for a 0.5 strategy the app does not have: guard
-    // strategies stay per app (A7 #338 round 1). The adapter runs on the chosen instance, so the module-global's own
-    // framework is never replaced.
-    const instance = this.instanceFor(strategy);
+    // Each name runs on the instance that has it — the app's for a guard strategy, the module-global for a 0.5 strategy
+    // the app lacks (A7 #338 round 1) — and a name list is tried in order by the adapter (round 2). The adapter runs on
+    // the chosen instance, so the module-global's own framework is never replaced.
+    const instance = this.getPassport();
+    const lookup = (name: string) => this.instanceFor(name);
     return (res: Response, next: NextHandler) => {
-      return authenticate(instance, strategy, options ?? {}, callback)(expressRequest, res, next);
+      return authenticate(instance, strategy, options ?? {}, callback, lookup)(expressRequest, res, next);
     }
   }
 }

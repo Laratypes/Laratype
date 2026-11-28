@@ -2,4 +2,4 @@
 "@laratype/auth": patch
 ---
 
-A7 #338 round 1: Passport.authenticate() falls back per strategy name to the module-global passport (a 0.5 strategy registered with passport.use()), while every guard strategy stays on the app's own PASSPORT instance and wins over a same-named global one.
+A7 #338 round 1: Passport.authenticate() falls back per strategy name to the module-global passport (a 0.5 strategy registered with passport.use()), while every guard strategy stays on the app's own PASSPORT instance and wins over a same-named global one. Each request runs its own strategy object (A7 #338 round 2), so overlapping requests never share passport's success/fail callbacks, and a name list is tried in order (passport's rule).

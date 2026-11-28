@@ -471,15 +471,191 @@ describe('module-global strategies (A7 #338 round 1)', () => {
       name = 'direct'
       authenticate(this: any) { this.success({ id: 7 }) }
     }
+    const direct = new DirectStrategy()
     class DirectAuthentication extends Middleware {
       async handle(_: Request, res: any, next: any) {
-        return (await Passport.authenticate(new DirectStrategy() as any, {}))(res, next)
+        return (await Passport.authenticate(direct as any, {}))(res, next)
       }
     }
     const { app } = await boot()
     app.get('/direct', RequestKernel.handle({ method: 'get', path: '/direct', controller: [LoginController, 'me'], middleware: [DirectAuthentication] }))
 
     expect(await (await app.request('/direct')).json()).toEqual({ user: { id: 7 } })
+    // A direct Strategy object gets a per-request child too, never the callbacks themselves
+    expect(Object.prototype.hasOwnProperty.call(direct, 'success')).toBe(false)
+  })
+})
+
+describe('passport middleware (A7 #338 round 2)', () => {
+  /** The parts of a Hono request `Passport.authenticate()` reads (`getHttpRequest()`). */
+  const requestOf = (body: Record<string, unknown>) => ({
+    method: () => 'POST',
+    headers: () => ({}),
+    query: () => ({}),
+    all: () => body,
+    protocol: () => 'http:',
+  }) as unknown as Request
+
+  /** Runs one `Passport.authenticate()` call in its own request store, the way a request does. */
+  const run = (
+    container: Container,
+    strategy: string | string[] | any,
+    body: Record<string, unknown> = {},
+    options: any = {},
+  ) => ContextApi.run(
+    { request: requestOf(body), user: undefined, modelBindings: {}, container } as any,
+    async () => {
+      const nextCalls: unknown[] = []
+      const next = (value?: unknown) => {
+        nextCalls.push(value)
+        return { user: ContextApi.getUser(), next: value }
+      }
+      const middleware = await Passport.authenticate(strategy, options)
+      const result = await (middleware as any)({} as any, next)
+      return { result, nextCalls }
+    },
+  ) as Promise<{ result: any, nextCalls: unknown[] }>
+
+  it('gives each overlapping request its own strategy callbacks', async () => {
+    const { container } = await boot()
+    const strategy = new (class DelayedStrategy {
+      name = 'delayed'
+      validDelay = 50
+      badDelay = 100
+      authenticate(this: any, req: any) {
+        const { email, password } = req.body
+        const valid = password === 'secret'
+        setTimeout(() => {
+          if (valid) this.success({ email })
+          else this.fail({ message: 'bad credentials' })
+        }, valid ? this.validDelay : this.badDelay)
+      }
+    })()
+    ;(container.make(PASSPORT) as any).use('delayed', strategy)
+
+    // The security probe's shape: a valid request and a bad one in flight together, in both settlement orders
+    const probe = async (validDelay: number, badDelay: number) => {
+      strategy.validDelay = validDelay
+      strategy.badDelay = badDelay
+      const [victim, attacker] = await Promise.all([
+        run(container, 'delayed', { email: 'victim@example.com', password: 'secret' }),
+        run(container, 'delayed', { email: 'attacker@example.com', password: 'wrong' }),
+      ])
+      // Each handler sees its own user; the failing request never reaches the handler
+      expect(victim.result.user).toMatchObject({ email: 'victim@example.com' })
+      expect(attacker.result).toEqual({ challenge: { message: 'bad credentials' } })
+      expect(attacker.nextCalls).toEqual([])
+    }
+    await probe(50, 100)
+    await probe(100, 50)
+
+    // The registered instance never got a request's callbacks
+    expect(Object.prototype.hasOwnProperty.call(strategy, 'success')).toBe(false)
+  })
+
+  it('settles once when a strategy calls back more than once', async () => {
+    const { container } = await boot()
+    ;(container.make(PASSPORT) as any).use('twice', {
+      authenticate(this: any) {
+        this.success({ id: 1 })
+        this.success({ id: 2 })
+        this.fail({ message: 'late' })
+        this.pass()
+      },
+    })
+    const { result, nextCalls } = await run(container, 'twice')
+    expect(result.user).toMatchObject({ id: 1 })
+    expect(nextCalls).toHaveLength(1)
+  })
+
+  it('passes without logging a user in', async () => {
+    const { container } = await boot()
+    ;(container.make(PASSPORT) as any).use('passing', { authenticate(this: any) { this.pass() } })
+    const { result, nextCalls } = await run(container, 'passing')
+    expect(nextCalls).toHaveLength(1)
+    expect(result.user).toBeUndefined()
+  })
+
+  it('fails a synchronous strategy throw instead of hanging', async () => {
+    const { container } = await boot()
+    ;(container.make(PASSPORT) as any).use('throwing', {
+      authenticate() { throw new Error('strategy boom') },
+    })
+    const { nextCalls } = await run(container, 'throwing')
+    expect(nextCalls).toHaveLength(1)
+    expect(nextCalls[0]).toBeInstanceOf(Error)
+    expect((nextCalls[0] as Error).message).toBe('strategy boom')
+  })
+
+  it('fails when the user callback throws instead of hanging', async () => {
+    const { container } = await boot()
+    ;(container.make(PASSPORT) as any).use('immediate', { authenticate(this: any) { this.success({ id: 3 }) } })
+    const { nextCalls } = await run(container, 'immediate', {}, () => { throw new Error('callback boom') })
+    expect(nextCalls).toHaveLength(1)
+    expect(nextCalls[0]).toBeInstanceOf(Error)
+    expect((nextCalls[0] as Error).message).toBe('callback boom')
+  })
+
+  it("fails an unknown strategy name with passport's error, not a TypeError", async () => {
+    const { container } = await boot()
+    const { nextCalls } = await run(container, 'missing')
+    expect(nextCalls).toHaveLength(1)
+    expect(nextCalls[0]).toBeInstanceOf(Error)
+    expect((nextCalls[0] as Error).message).toBe('Unknown authentication strategy "missing"')
+  })
+
+  it('hands an unknown strategy name to the callback when one is given', async () => {
+    const { container } = await boot()
+    const callback = vi.fn()
+    await run(container, 'missing', {}, callback)
+    expect(callback).toHaveBeenCalledWith(expect.objectContaining({ message: 'Unknown authentication strategy "missing"' }))
+  })
+
+  it('tries a name list in order, stops at success/error/redirect and uses the last failure', async () => {
+    const { container } = await boot()
+    const instance = container.make(PASSPORT) as any
+    instance.use('first', { authenticate(this: any) { this.fail({ message: 'first failed' }) } })
+    instance.use('second', { authenticate(this: any) { this.success({ id: 2 }) } })
+    instance.use('third', { authenticate(this: any) { this.fail({ message: 'third failed' }) } })
+    instance.use('errored', { authenticate(this: any) { this.error(new Error('second layer error')) } })
+    instance.use('redirected', { authenticate(this: any) { this.redirect('/login', 302) } })
+
+    // The first name fails, the second succeeds: the chain stops at the success
+    const success = await run(container, ['first', 'second'])
+    expect(success.result.user).toMatchObject({ id: 2 })
+    expect(success.nextCalls).toHaveLength(1)
+
+    // Every name fails: the last failure is the answer, and next() never runs
+    const failed = await run(container, ['first', 'third'])
+    expect(failed.result).toEqual({ challenge: { message: 'third failed' } })
+    expect(failed.nextCalls).toEqual([])
+
+    // An error stops the chain before a later name would succeed
+    const errored = await run(container, ['first', 'errored', 'second'])
+    expect(errored.nextCalls).toHaveLength(1)
+    expect((errored.nextCalls[0] as Error).message).toBe('second layer error')
+
+    // A redirect stops it too
+    const redirected = await run(container, ['first', 'redirected', 'second'])
+    expect(redirected.nextCalls).toEqual([])
+  })
+
+  it('resolves each name of a list on the instance that has it', async () => {
+    const { container } = await boot()
+    ;(Passport.passport as any).use('global-layer', {
+      authenticate(this: any) { this.fail({ message: 'global failed' }) },
+    })
+    try {
+      ;(container.make(PASSPORT) as any).use('app-layer', {
+        authenticate(this: any) { this.success({ id: 5 }) },
+      })
+      // Names on different instances run in one chain: each resolves on its own instance (round 1's per-name rule)
+      const { result } = await run(container, ['global-layer', 'app-layer'])
+      expect(result.user).toMatchObject({ id: 5 })
+    }
+    finally {
+      Passport.passport.unuse('global-layer')
+    }
   })
 })
 
