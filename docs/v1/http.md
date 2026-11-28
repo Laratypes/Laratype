@@ -322,7 +322,7 @@ The tree comes from `$api` ([contract.md › Contract folder tree](./contract.md
 - **Contract or tree node.** `r.contract()` takes the contract or its tree node (`r.contract(appApi.users.posts, PostController)`). At compile time a contract is matched by its exact type and a tree node by its tree name; at runtime both are matched by value. Two contracts of the tree with identical types (`posts.ts` and `comments.ts` in one folder, both `{ index: endpoint.get('/').response(Dto) }`) can't be told apart by type, so mounting either by its contract is a compile error that asks for the tree node; mounted by their nodes, a missing or duplicate one is a compile error again.
 - **Registration order.** Hono matches in registration order, so `mount()` registers the routes by specificity, not in tree order: comparing the path segments left to right, a static segment comes before a param constrained to one segment (`:id{[0-9]+}`), that one before a plain param (`:slug`), a plain param before a regex param that can match `/` (`:path{.+}`: an unescaped `.`, a `/`, a negated class `[^...]`, or `\S`, `\W`, `\D`), and that one before a wildcard (a stable sort, so equal routes keep their tree order). A parent's param route therefore never shadows a child's static one: with `users.ts` `{ show: '/:user' }` and `users/me.ts` `{ index: '/' }`, `GET /api/users/me` reaches `users.me.index`. With `files.ts` `{ show: '/:path{.+}' }` and `files/[id]/raw.ts`, `GET /api/files/42/raw` reaches the raw route; with `/:slug` and `/:id{[0-9]+}` at the same position, `GET /api/posts/42` reaches the id route and `/api/posts/abc` the slug one. `routes` and the returned entries keep the tree order.
   - Known limitation: the sort is per `Route.api`. Other `Route.api` groups and 0.5 `defineRouteGroup` routes register in the order the providers mount them, so a param route of one group can still shadow a static route of another: mount order matters across groups.
-- **URLs from the tree.** A contract route's path is the full path from `apiRoutes()` (the folder tree plus the endpoint path), so contract routes take no prefix. Ad-hoc routes take their path as written, and `r.prefix()` / `r.group()` add a prefix for them ([Ad-hoc routes](#ad-hoc-routes); planned → [#321](https://github.com/Laratypes/Laratype/issues/321), [Prefixes and groups](#prefixes-and-groups-on-ad-hoc-routes)), and the 0.5 `defineRouteGroup` routes keep working next to `Route.api`.
+- **URLs from the tree.** A contract route's path is the full path from `apiRoutes()` (the folder tree plus the endpoint path), so contract routes take no prefix. Ad-hoc routes take their path as written; `r.prefix()` / `r.group()` add a prefix for them (planned → [#321](https://github.com/Laratypes/Laratype/issues/321), [Prefixes and groups](#prefixes-and-groups-on-ad-hoc-routes)). The 0.5 `defineRouteGroup` routes keep working next to `Route.api`.
 - **Handlers.** Each endpoint runs the controller method named after its key. Handlers must be class (prototype) methods of the controller or of a class between it and the base `Controller`: an arrow-function class field, `constructor`, an `Object.prototype` method or a base `Controller` method is not a handler, and is reported like a missing method. A controller without that method, or an `undefined` controller (usually a circular import), is a runtime error in `Route.api`. The compile check of the controller is the [Route proof at r.contract()](#route-proof-at-rcontract) (H2b [#105](https://github.com/Laratypes/Laratype/issues/105)).
 - **Scopes.** `r.scope('<folder>', { policy })` names a scope folder of the tree, written as the `dir` of the entry's `{ scope, dir }` (root-relative, `""` for the root; [contract.md › defineApi and route names](./contract.md#defineapi-and-route-names)). A folder that is not a scope of the tree is an error at the argument and at runtime. A scope with `authorize` and no `r.scope()` is a compile error and a runtime error, and so is a scope mounted twice.
 - **Status.** A contract route answers with its endpoint's status (`.response(schema[, status])` or `.status(n)`; 200 with a response schema, 204 with no body without one, and a 205 from `.status(205)` has no body either, see [Response from the contract](#response-from-the-contract)), passed to the 0.5 kernel as `RouteParams.status`, never one guessed from the method name. A `Response` the handler returns with its own status still wins. A 0.5 status decorator on the handler that disagrees with the endpoint's status is a runtime error in `Route.api`; an equal one is fine.
@@ -1813,7 +1813,7 @@ Tests: [`packages/http/__tests__/routing/adHocRoutes.test.ts`](../../packages/ht
 
 ### Non-goals
 - No names in OpenAPI or typegen: `.name()` only feeds `route()` and `sauf route:list` (H13 [#162](https://github.com/Laratypes/Laratype/issues/162)).
-- No `r.prefix()` or `r.group()` in this PR: planned → [#321](https://github.com/Laratypes/Laratype/issues/321) ([Prefixes and groups](#prefixes-and-groups-on-ad-hoc-routes)).
+- Not implemented yet: planned → [#321](https://github.com/Laratypes/Laratype/issues/321) ([Prefixes and groups](#prefixes-and-groups-on-ad-hoc-routes)).
 - No response or input validation: an ad-hoc route has no schema.
 
 ### Open questions
@@ -1827,131 +1827,24 @@ Tests: [`packages/http/__tests__/routing/adHocRoutes.test.ts`](../../packages/ht
 ## Prefixes and groups on ad-hoc routes
 
 ### Status
-planned → [#321](https://github.com/Laratypes/Laratype/issues/321). No PR yet: nothing in this section is package code, and the section is non-binding, as [docs/v1/README.md](./README.md#file-format) asks of a planned section. The 0.5 `defineRouteGroup` is not reused: it keeps mounting its own routes next to `Route.api` (see Non-goals).
+planned → [#321](https://github.com/Laratypes/Laratype/issues/321). No PR yet; a planned section carries no signatures and only a short design note ([docs/v1/README.md](./README.md#file-format)).
 
 ### Design (non-binding)
-No code yet. The proposal is two builder methods; the types below are the shape #321's implementation would have, and it may refine their names. The base is [`packages/http/src/routing/api/types.ts`](https://github.com/Laratypes/Laratype/blob/fd6945817092f47f7af620409c1354f97e17a3b5/packages/http/src/routing/api/types.ts), whose ad-hoc types are in [Ad-hoc routes](#ad-hoc-routes).
-
-**Signatures**
-
-```ts
-type AdHocPath = `/${string}`;   // a prefix, as an ad-hoc path: starts with "/" and is served as written
-
-/** The full path: @laratype/contract's joinPath, one "/" between the two and one trailing "/" of the prefix dropped. */
-type PrefixPath<Pre extends string, Path extends string> = JoinPath<Pre extends `${infer Head}/` ? Head : Pre, Path>;
-
-/** What a callback returns: ad-hoc routes and nested prefix()/group() calls. r.contract()/r.scope() are not members. */
-type AdHocGroupItem = MountedRoute<AdHocMethod, string, unknown, string | undefined> | MountedAdHocGroup;
-
-interface MountedAdHocGroup<P extends string = string, R extends readonly AdHocGroupItem[] = readonly AdHocGroupItem[]> {
-  readonly kind: "group";
-  readonly prefix: P;                              // the prefix passed to this call; joining drops one trailing "/"
-  readonly middleware: readonly MiddlewareItem[];  // 0.5 classes and typed middleware, in order (Open questions 2)
-  readonly routes: R;                              // the callback's items, read by RouteName / RouteParamsOf
-}
-
-/** The Route.api item union gains the group, so a top-level call is an item and plan() expands it. */
-type ApiRouteItem = MountedContract<object> | MountedScope | MountedRoute<any, any, any, any> | MountedAdHocGroup;
-
-interface AdHocGroupOptions<const P extends AdHocPath, const W extends readonly MiddlewareItem[]> {
-  readonly prefix: P;
-  readonly middleware: W;                          // every ad-hoc route in the callback gets it
-}
-
-/** The `r` of a callback: the ad-hoc methods and nested calls only. */
-interface AdHocGroupRouteBuilder<Pre extends string> {
-  get: AdHocGroupMethod<"get", Pre>;
-  post: AdHocGroupMethod<"post", Pre>;
-  put: AdHocGroupMethod<"put", Pre>;
-  patch: AdHocGroupMethod<"patch", Pre>;
-  delete: AdHocGroupMethod<"delete", Pre>;
-  prefix<const P extends AdHocPath, const R extends readonly AdHocGroupItem[]>(
-    prefix: P,
-    routes: (r: AdHocGroupRouteBuilder<PrefixPath<Pre, P>>) => R,
-  ): MountedAdHocGroup<PrefixPath<Pre, P>, R>;
-  group<const P extends AdHocPath, const W extends readonly MiddlewareItem[], const R extends readonly AdHocGroupItem[]>(
-    options: AdHocGroupOptions<P, W>,
-    routes: (r: AdHocGroupRouteBuilder<PrefixPath<Pre, P>>) => R,
-  ): MountedAdHocGroup<PrefixPath<Pre, P>, R>;
-}
-
-type AdHocGroupMethod<M extends AdHocMethod, Pre extends string> = <const Path extends AdHocPath, R>(
-  path: Path,
-  handler: (req: Request, params: PathParams<PrefixPath<Pre, Path>>) => R | Promise<R>,
-) => MountedRoute<M, PrefixPath<Pre, Path>, R>;
-
-interface ApiRouteBuilder<A, M extends readonly MiddlewareItem[] = [], B extends Record<string, Binder> = {}, I extends readonly AnyInterceptor[] = [], Off extends boolean = false> {
-  // ... the members above are unchanged
-  // On a builder with an interceptor both are never, as r.get() is (see Invariants)
-  prefix<const P extends AdHocPath, const R extends readonly AdHocGroupItem[]>(
-    prefix: P,
-    routes: (r: AdHocGroupRouteBuilder<NoInfer<P>>) => R,   // P comes from the argument, not the callback
-  ): MountedAdHocGroup<P, R>;
-  group<const P extends AdHocPath, const W extends readonly MiddlewareItem[], const R extends readonly AdHocGroupItem[]>(
-    options: AdHocGroupOptions<P, W>,
-    routes: (r: AdHocGroupRouteBuilder<NoInfer<P>>) => R,   // P comes from options, not the callback
-  ): MountedAdHocGroup<P, R>;
-}
-```
-
-`Request`, `MountedRoute`, `AdHocMethod`, `MiddlewareItem`, `PathParams` and `JoinPath` are the types above and in [contract.md](./contract.md).
-
-### Invariants
-- **Builder methods, not 0.5 groups.** `r.prefix(prefix, callback)` and `r.group({ prefix, middleware }, callback)` are methods of the `Route.api` builder ([Router v2](#router-v2)). The 0.5 `defineRouteGroup` is not reused for them, and a contract route still takes its full path from the tree and no prefix. As `.get()` is, both are `never` on a builder with an interceptor: an ad-hoc route has no endpoint, so an interceptor has nothing to check ([Interceptors](#interceptors)).
-- **What a callback may return.** Ad-hoc routes (`r.get()`, ...) and `r.prefix()` / `r.group()` calls (the signature allows a nested call; the runtime rules are Open questions 1). A `r.contract()` or `r.scope()` item is not part of `AdHocGroupItem`: the callback's return value is a type error, and `Route.api` refuses it at boot with a diagnostic (Open questions 6). The callback builder has the ad-hoc methods and nested calls only: `middleware()`, `withoutMiddleware()`, `bind()`, `interceptor()`, `contract()` and `scope()` are not on it (Open questions 7).
-- **The full path after the prefix is checked.** The prefix is joined to the written path before any check, so H12's same-route check (`checkAdHocPaths`) compares the full path with every contract route of the group and the other ad-hoc routes. The overlap rule of [#322](https://github.com/Laratypes/Laratype/issues/322) reads the same full path. The registry entry, `sauf route:list` and `route()` use the full path too.
-- **How the prefix is joined.** @laratype/contract's `joinPath` is the one rule: one `/` between the prefix and the path, and one trailing `/` of the prefix is dropped. `/admin` + `/users` = `/admin/users`, `/admin/` + `/users` = `/admin/users`, `/admin` + `/` = `/admin`, `/` + `/users` = `/users`. The path stays as written (it starts with `/`, [Ad-hoc routes](#ad-hoc-routes) › Path as written), and nothing else is normalized: a `//` inside either side is kept as written.
-- **The prefix itself.** It is a string starting with `/`, like the path: a type error and a runtime error otherwise. `''` is refused (it does not start with `/`); `/` is the identity, so a middleware-only group writes `prefix: '/'`. Nothing else about the prefix is validated by the proposal.
-- **A param in the prefix.** Whether `/:tenant` is allowed, and whether the handler sees it as a path param, is Open questions 4. The signature types `params` from the full path, which is the shape if the answer is yes.
-- **Middleware.** The builder's `r.middleware(...)` stack at the `r.prefix()` / `r.group()` call is the outer context, as it is before `.get()`: every route in the callback gets it. `r.group({ middleware })` gives every ad-hoc route in the callback its middleware, and a nested group adds its own. Whether the callback builder also has `.middleware()` for a route's own stack, and the order (outer to inner and de-duplicated at the first position as the scope rule, or call order and duplicates run twice), are Open questions 2 and 7.
-- **Names.** `.name()` on a route inside a group keeps naming it for `route()` and `sauf route:list`: the group value carries `routes`, so `RouteName` and `RouteParamsOf` read the names and full paths through it, and `route()` builds the full prefixed path. Whether the name itself gets a group prefix (Laravel's `as`) is Open questions 5.
-- **A group is not a route.** It is a mount-time composition: `ApiRoutes.adHoc` holds the ad-hoc routes only, with their full paths, in callback order (a group's items in their place). A group is in no registry entry, OpenAPI or typegen, as an ad-hoc route is not.
+`r.prefix(path, (r) => [...])` and `r.group({ prefix, middleware }, (r) => [...])` are builder methods of `Route.api(appApi, (r) => [...])`: they put ad-hoc routes mounted from the callback under a prefix, and `group` gives each of them its middleware. H12's same-route check and the overlap rule of [#322](https://github.com/Laratypes/Laratype/issues/322) run on the full path after the prefix. Contract routes take no prefix: their path comes from the tree. The 0.5 `defineRouteGroup` is not reused for ad-hoc routes.
 
 ### Diagnostics
-Type errors, in the shape of [Ad-hoc routes](#ad-hoc-routes) › Diagnostics:
-- a prefix without a leading `/`: `` TS2345: Argument of type '"admin"' is not assignable to parameter of type '`/${string}`'. ``, for `r.prefix('admin', ...)` and for `prefix` in `r.group({ prefix: 'admin', middleware: [] }, ...)`.
-- a `r.contract()` or `r.scope()` item returned by a callback: the array is not assignable to `readonly AdHocGroupItem[]`; the exact message comes with the implementation.
-
-A path without a leading `/` and a missing handler keep H12's type and runtime texts inside a callback: the prefix changes neither check.
-
-Runtime `Error`s, prefixed `[@laratype/http] Route.api: ` (proposed texts; no code yet):
-- `r.prefix('<prefix>'): the prefix must start with "/"`
-- `r.group({ prefix: '<prefix>' }): the prefix must start with "/"`
-- `r.prefix('<prefix>') needs a callback` and `r.group({ prefix: '<prefix>' }) needs a callback` (not a function)
-- `r.group(): options must be an object with a "prefix"` (a missing or non-object options; whether `middleware` may be omitted is Open questions 7)
-- `r.prefix('<prefix>'): contract routes take no prefix (mount r.contract() outside the callback)`, and the same for a `r.scope()` item
-- the H12 same-route messages, with the full path: `r.get('<full path>') is the same route as <route name>` (Open questions 7 asks whether the text shows the written or the full path)
-
-### Example
-A fenced example only: no file is added under [`docs/v1/examples/http/`](./examples/http/), so the examples type-check does not cover it.
-
-```ts
-export const apiRoutes = Route.api(appApi, (r) => [
-  r.contract(users, UserController),
-  r.prefix('/admin', (r) => [
-    r.get('/health', () => 'ok'),                                   // GET /admin/health
-    r.get('/users/:id', (req, { id }) => ({ id })),                 // GET /admin/users/:id
-  ]),
-  r.middleware(Auth).group({ prefix: '/reports', middleware: [Audit] }, (r) => [
-    r.get('/daily', () => 'daily'),                                 // GET /reports/daily
-  ]),
-])
-```
-
-### Non-goals
-- No 0.5 prefix on an ad-hoc route: the 0.5 `defineRouteGroup` keeps its routes, and an ad-hoc route takes only `r.prefix()` / `r.group()`.
-- No prefix for a contract route: its path comes from the tree ([Router v2](#router-v2)).
-- No `Route.prefix(...)` or `Route.group(...)` static method: the planned API is the builder's `r.prefix()` / `r.group()`.
-- No group entry in `ApiRoutes.routes` / `ApiRoutes.adHoc`, OpenAPI or typegen.
+None yet: the texts land with the code (planned → [#321](https://github.com/Laratypes/Laratype/issues/321)).
 
 ### Open questions
-- **Nesting.** May `r.prefix()` / `r.group()` nest, do nested prefixes concatenate, and is there a depth limit? Options: yes, concatenating outer to inner (the URL is the concatenation, so a module owns a sub-tree; every rule below then needs the full chain, and a depth limit would bound the path and the type); or one level only (a nested call is a type and boot error, so the prefix is one string and the rules stay flat, but a deep area repeats its prefix on every route); or nesting without a limit (simplest rule, but a generated chain can grow the path and TS instantiation depth). → [#321](https://github.com/Laratypes/Laratype/issues/321)
-- **Middleware order.** How do the group's middleware, a route's own `r.middleware(...)` (if a callback builder allows one) and a nested group's middleware order? Options: outer to inner, the builder's stack, the outer group's, the inner group's, then the route's own, with duplicates removed at the first position (the Router v2 › Middleware scope rule: one rule for scopes and groups, but a route-level middleware that must run before a group's cannot and has to move to the outer builder); the route's own first, then the groups outer to inner (the route's call order, but a nested group cannot run before the route's own, and it splits from the scope rule); or no de-duplication (simplest composition, but a middleware mounted twice runs twice, unlike a scope). → [#321](https://github.com/Laratypes/Laratype/issues/321)
-- **The scope's prefix.** How does an ad-hoc prefix compose with a prefix the app or a scope already applies (the `Route.api` mount path, `apiRoutes()` folders), and is a prefix relative to the mount? Options: absolute, like the ad-hoc path today (the prefix is the start of the full URL, so it composes with a Hono mount and adds no plumbing, but every prefix repeats `api.base` and can drift from the tree's base); relative to `api.base` (`/admin` becomes `/api/admin`, which matches the contract tree's base but needs `api.base` threaded into `Route.api`, and ad-hoc routes are outside the tree so a scope's folder still is not their prefix); relative to the mount (the Hono mount path is not known at `Route.api` time, so it needs a new mount option and a group mounted twice would get two prefixes). → [#321](https://github.com/Laratypes/Laratype/issues/321)
-- **A param in the prefix.** Is `/:tenant` allowed, and does a handler see it as a path param? Options: allowed (the prefix is the start of the full path, so it is an ordinary param, typed in `params` and read by `route()`; but two groups with `/:tenant` and `/:org` can collide, and the same-route check sees a `/:` shape); or refused, a static prefix only (a group is a lexical namespace, safe to concatenate, but a multi-tenant area needs the param on every route, which defeats the group). → [#321](https://github.com/Laratypes/Laratype/issues/321)
-- **Names.** Does `.name()` inside a group get a name prefix (Laravel's `as`)? Options: a group `as` option prefixes the names (`admin.health`; a rename moves the names, but the proposal names only `prefix` and `middleware`, so this adds an option, and `RouteName` / `route()` must compose it); or no prefix (H13's one global namespace and "one name, one route" stay unchanged, but two groups must choose different names and a group cannot namespace its routes). → [#321](https://github.com/Laratypes/Laratype/issues/321)
-- **Contract or scope inside a group.** Refuse it, or allow it with the prefix ignored? Options: refuse at boot with a diagnostic (the lean: contract routes take their URL from the tree, so the prefix cannot apply, and the item type excludes them; but a module that mounts both kinds needs two callbacks or arrays); or allow it with the prefix ignored (one callback lists every route of an area, but `prefix` means two things and #322's overlap check needs the contract route's real, unprefixed path). → [#321](https://github.com/Laratypes/Laratype/issues/321), [#322](https://github.com/Laratypes/Laratype/issues/322)
-- **Other points.** Is `middleware` required in `r.group()`, and can `prefix` be omitted for a middleware-only group (`prefix: '/'` can stand in)? Does a group with an empty callback mount anything? Do the diagnostics name the written path or the full path (the H12 messages read `route.path`, which becomes the full path)? Are `r.middleware()` / `bind()` / `interceptor()` inside a callback refused, as the signature says, or allowed to accumulate? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+1. May `r.prefix()` / `r.group()` nest, and do nested prefixes concatenate (and to what depth)? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+2. In what order do a group's middleware, a route's own `r.middleware(...)` and a nested group's middleware run? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+3. Is a prefix absolute, or relative to the mount or to the tree's `api.base`? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+4. May a prefix hold a path param such as `/:tenant`, and does the ad-hoc handler see it? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+5. Does `.name()` inside a group get a name prefix, and how does `route()` read a group's names? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+6. May a `r.contract()` or `r.scope()` item go inside a prefix/group, or is it refused? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+7. Which builder methods does the callback get (for example `.middleware()`, `.bind()` and `.interceptor()`)? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+8. Is `middleware` required in `r.group()`, may `prefix` be omitted, and is an empty callback allowed? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+9. Do the diagnostics name the written path or the full prefixed path? → [#321](https://github.com/Laratypes/Laratype/issues/321)
 
 ### Acceptance
 [#321 Done when](https://github.com/Laratypes/Laratype/issues/321)
