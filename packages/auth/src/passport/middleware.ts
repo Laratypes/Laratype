@@ -10,14 +10,14 @@ class StoreManagement {
   }
 }
 
+/** The store every strategy this adapter builds receives; `initialize()` also installs one as `passport._sm`. */
 export const storeManagement = new StoreManagement();
 
 /**
  * The Hono adapter of `passport.authenticate()` (A7 #338). `Passport.authenticate()` calls it for the app's instance and
  * for the module-global a 0.5 strategy lives on, so both run the same middleware without either instance's framework
  * being replaced. A registered name is looked up on `passport`; a `Strategy` object runs as it is (passport's own rule).
- */
-export const authenticate = (
+ */export const authenticate = (
   passport: any,
   name: string | string[] | Strategy, _options?: any, _callback?: (...args: any[]) => any
 ) => {
@@ -67,6 +67,7 @@ export const authenticate = (
   }
 };
 
+/** passport's `initialize()` middleware: puts a fresh store on `passport._sm` and answers the instance. */
 export const initialize = (passport: any, options: any) => {
   passport._sm = new StoreManagement();
 
