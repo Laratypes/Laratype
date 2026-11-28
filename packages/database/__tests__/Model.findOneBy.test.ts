@@ -77,6 +77,16 @@ class PkNode extends Model {
   declare parent: PkNode | null
 }
 
+class PkAudit {
+  declare label: string
+  declare author: PkUser
+}
+
+class PkAuditedPost extends Model {
+  declare id: number
+  declare audit: PkAudit
+}
+
 const userSchema = new EntitySchema({
   name: 'PkUser',
   target: PkUser,
@@ -223,6 +233,31 @@ const nodeSchema = new EntitySchema({
   },
 })
 
+const auditSchema = new EntitySchema({
+  name: 'PkAudit',
+  columns: {
+    label: { type: String, nullable: true },
+  },
+  relations: {
+    author: {
+      type: 'many-to-one',
+      target: 'PkUser',
+      joinColumn: { name: 'auditAuthorId', referencedColumnName: 'id' },
+    },
+  },
+})
+
+const auditedPostSchema = new EntitySchema({
+  name: 'PkAuditedPost',
+  target: PkAuditedPost,
+  columns: {
+    id: { type: Number, primary: true },
+  },
+  embeddeds: {
+    audit: { schema: auditSchema, prefix: 'audit' },
+  },
+})
+
 const passwordMessage = 'findOneBy() cannot look a user up by password'
 const keyMessage =
   '[@laratype/database] findOneBy() takes a nested entity only by its primary key: save or load it first'
@@ -268,6 +303,7 @@ beforeAll(async () => {
       foreignAuthorSchema,
       foreignPostSchema,
       nodeSchema,
+      auditedPostSchema,
     ],
     synchronize: false,
   })
@@ -286,6 +322,7 @@ beforeAll(async () => {
     ForeignAuthor,
     PkForeignPost,
     PkNode,
+    PkAuditedPost,
   ] as const
   for (const entity of entities) {
     const target = entity as unknown as { new (): object; readonly name: string; getRepository: () => unknown }
@@ -449,6 +486,46 @@ describe('Model.findOneBy() nested entities (A8 round 2)', () => {
     await expect(PkPost.findOneBy(new Criteria() as never)).rejects.toThrow(passwordMessage)
     await expect(PkUser.findOneBy([new Where()] as never)).rejects.toThrow(passwordMessage)
     expect(lookups).toEqual([])
+  })
+
+  it('walks a class-instance container on a non-relation key', async () => {
+    class CredentialWhere {
+      email = 'ada@example.com'
+      password = 'secret'
+    }
+    await expect(PkUser.findOneBy({ credentials: new CredentialWhere() } as never)).rejects.toThrow(passwordMessage)
+
+    class QueryContainer {
+      id = 7
+    }
+    await expect(PkUser.findOneBy({ credentials: new QueryContainer() } as never)).resolves.toBeNull()
+    expect(lastWhere('PkUser')).toEqual({ credentials: { id: 7 } })
+  })
+
+  it('walks a class-instance embedded value', async () => {
+    class CredentialAudit {
+      password = 'secret'
+    }
+    await expect(PkAuditedPost.findOneBy({ audit: new CredentialAudit() } as never)).rejects.toThrow(passwordMessage)
+
+    const user = Object.assign(new PkUser(), { id: 1 })
+    class AuditContainer {
+      author = user
+    }
+    await expect(PkAuditedPost.findOneBy({ audit: new AuditContainer() } as never)).resolves.toBeNull()
+    expect(lastWhere('PkAuditedPost')).toEqual({ audit: { author: { id: 1 } } })
+  })
+
+  it('reduces a relation inside an embedded to its primary key', async () => {
+    const user = Object.assign(new PkUser(), { id: 1, resetToken: 'g' })
+    await expect(PkAuditedPost.findOneBy({ audit: { author: user } } as never)).resolves.toBeNull()
+    expect(lastWhere('PkAuditedPost')).toEqual({ audit: { author: { id: 1 } } })
+    expect(JSON.stringify(lastWhere('PkAuditedPost'))).not.toContain('resetToken')
+  })
+
+  it('refuses an embedded relation entity without a full primary key', async () => {
+    const user = Object.assign(new PkUser(), { resetToken: 'g' })
+    await expect(PkAuditedPost.findOneBy({ audit: { author: user } } as never)).rejects.toThrow(keyMessage)
   })
 
   it('refuses a JSON __proto__ credential container and a non-enumerable credential key', async () => {

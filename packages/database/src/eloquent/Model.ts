@@ -704,7 +704,13 @@ const hasSetCondition = (where: unknown): boolean => {
  * cycle throws instead of becoming an empty where that would match any row. The `depth` counts containers (the root where
  * is 1); a deeper chain is refused, so a hostile nested object can neither overflow the stack nor keep the walk quadratic.
  */
-const rewriteWhere = (where: unknown, metadata: EntityMetadata, seen: WeakSet<object>, depth: number): unknown => {
+const rewriteWhere = (
+  where: unknown,
+  metadata: EntityMetadata,
+  seen: WeakSet<object>,
+  depth: number,
+  prefix: string,
+): unknown => {
   if (where === null || typeof where !== "object") return where;
   if (depth > MAX_WHERE_DEPTH) throw new Error(whereTooDeep);
   if (seen.has(where)) {
@@ -715,7 +721,7 @@ const rewriteWhere = (where: unknown, metadata: EntityMetadata, seen: WeakSet<ob
   seen.add(where);
   try {
     if (Array.isArray(where)) {
-      return where.map((entry) => rewriteWhere(entry, metadata, seen, depth + 1));
+      return where.map((entry) => rewriteWhere(entry, metadata, seen, depth + 1, prefix));
     }
     if (where instanceof FindOperator) return where;
     const credentialField = passwordFieldOf(metadata);
@@ -729,14 +735,16 @@ const rewriteWhere = (where: unknown, metadata: EntityMetadata, seen: WeakSet<ob
         throw new Error(passwordLookup);
       }
       const value = (where as Record<string, unknown>)[key];
-      const relation = metadata.findRelationWithPropertyPath(key);
+      const path = prefix === "" ? key : `${prefix}.${key}`;
+      const relation = metadata.findRelationWithPropertyPath(path);
+      const embedded = metadata.findEmbeddedWithPropertyPath(path);
       if (value instanceof FindOperator || value instanceof Date || Buffer.isBuffer(value)) {
         result[key] = value;
         continue;
       }
       if (relation !== undefined && value !== null && typeof value === "object" && !Array.isArray(value)) {
         if (isPlainObject(value)) {
-          const rewritten = rewriteWhere(value, relation.inverseEntityMetadata, seen, depth + 1);
+          const rewritten = rewriteWhere(value, relation.inverseEntityMetadata, seen, depth + 1, "");
           // TypeORM skips every null and undefined key, so an empty relation filter would match any row
           if (!hasSetCondition(rewritten)) throw new Error(nestedEntityKeyOnly);
           result[key] = rewritten;
@@ -758,7 +766,7 @@ const rewriteWhere = (where: unknown, metadata: EntityMetadata, seen: WeakSet<ob
             return id;
           }
           if (element !== null && typeof element === "object") {
-            return rewriteWhere(element, relation.inverseEntityMetadata, seen, depth + 2);
+            return rewriteWhere(element, relation.inverseEntityMetadata, seen, depth + 2, "");
           }
           return element;
         });
@@ -768,8 +776,29 @@ const rewriteWhere = (where: unknown, metadata: EntityMetadata, seen: WeakSet<ob
         result[key] = rewritten;
         continue;
       }
-      if (Array.isArray(value) || (value !== null && typeof value === "object" && isPlainObject(value))) {
-        result[key] = rewriteWhere(value, relation?.inverseEntityMetadata ?? metadata, seen, depth + 1);
+      if (embedded !== undefined) {
+        if (Array.isArray(value)) {
+          result[key] = value.map((entry) =>
+            entry !== null && typeof entry === "object" && !(entry instanceof FindOperator) && !(entry instanceof Date)
+              && !Buffer.isBuffer(entry)
+              ? rewriteWhere(entry, metadata, seen, depth + 2, path)
+              : entry,
+          );
+          continue;
+        }
+        if (value !== null && typeof value === "object") {
+          result[key] = rewriteWhere(value, metadata, seen, depth + 1, path);
+          continue;
+        }
+      }
+      if (Array.isArray(value)) {
+        result[key] = rewriteWhere(value, metadata, seen, depth + 1, "");
+        continue;
+      }
+      // A class-instance container is walked whatever its prototype; a nested BaseEntity keeps master's pass-through
+      // on a key TypeORM does not compare as a container (a relation or an embedded is handled above).
+      if (value !== null && typeof value === "object" && !(value instanceof BaseEntity)) {
+        result[key] = rewriteWhere(value, metadata, seen, depth + 1, "");
         continue;
       }
       result[key] = value;
@@ -1033,7 +1062,7 @@ export default class Model extends BaseEntity {
   static async findOneBy(where: any): Promise<any> {
     // A nested entity is matched by its key only: its other columns (a credential, a reset token) never reach the SQL,
     // and a partial key cannot be skipped by TypeORM and match an arbitrary row
-    const rewritten = rewriteWhere(where, this.getRepository().metadata, new WeakSet(), 1);
+    const rewritten = rewriteWhere(where, this.getRepository().metadata, new WeakSet(), 1, "");
     return super.findOneBy(rewritten as FindOptionsWhere<BaseEntity>);
   }
 
