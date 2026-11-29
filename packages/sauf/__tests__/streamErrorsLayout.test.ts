@@ -164,8 +164,9 @@ describe("guardStreamErrors adapter layout check", () => {
     expect(outgoing.destroy).toHaveBeenCalledTimes(1);
   });
 
-  it("passes its layout probe on the real @hono/node-server 2.1.7 Response class", async () => {
+  it("passes its layout probe on the installed @hono/node-server Response class", async () => {
     const guardStreamErrors = await loadGuard();
+    // Whatever @hono/node-server version the lock resolves installs its class here
     getRequestListener(() => new Native("ok"));
     expect(globalThis.Response).not.toBe(Native);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -173,6 +174,8 @@ describe("guardStreamErrors adapter layout check", () => {
     const outgoing = Object.assign(new EventEmitter(), { destroyed: false, destroy: vi.fn() });
 
     const fetchCallback = guardStreamErrors(() => new Native(failingOnItsOwn()), report);
+    // A changed layout must fail here, not fall back silently: the probe would warn once and leave the guard off
+    expect(warn).not.toHaveBeenCalled();
     const res = await fetchCallback(new NativeRequest("http://localhost/"), { outgoing } as never);
 
     expect(warn).not.toHaveBeenCalled();

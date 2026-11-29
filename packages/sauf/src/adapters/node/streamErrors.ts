@@ -70,8 +70,8 @@ const adapterLayoutIsKnown = (): boolean => {
   }
   let cache: ResponseCache | undefined;
   try {
-    // @hono/node-server 2.x caches `body == null` as `[status, null, headers]` without building a native Response,
-    // so a bodyless probe is `[200, null, undefined]` on the expected layout
+    // The layout of the locked @hono/node-server 2.x: it caches `body == null` as `[status, null, headers]` without
+    // building a native Response, so a bodyless probe is `[200, null, undefined]` on the expected layout
     cache = readCache(new AdapterResponse(null));
   }
   catch {
