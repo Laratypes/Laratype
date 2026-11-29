@@ -1,7 +1,7 @@
 ---
 area: http
 packages: ["@laratype/http"]
-issues: [84, 104, 105, 106, 107, 108, 112, 117, 118, 121, 122, 123, 138, 139, 157, 162, 163, 164, 184, 229, 269, 288, 299, 336, 341, 342]
+issues: [84, 104, 105, 106, 107, 108, 112, 117, 118, 121, 122, 123, 138, 139, 157, 162, 163, 164, 184, 229, 269, 288, 299, 336, 341, 342, 382]
 verified-against: Laratype@d70daa7 (+ spike PR #197 @ 4c558fd)
 last-verified: 2026-10-09
 ---
@@ -546,7 +546,7 @@ global middleware → throttle (429, mount) → auth guard (contract auth, 401)
 proposed: PR [#381](https://github.com/Laratypes/Laratype/pull/381) @ [554d82f](https://github.com/Laratypes/Laratype/commit/554d82f) (H44 [#341](https://github.com/Laratypes/Laratype/issues/341)). B30 [#410](https://github.com/Laratypes/Laratype/issues/410) takes the form media type from the same union classifier the parse uses and refuses a multi-valued `Content-Type` and a form media type name outside the leading media type before both, at [4109aef3](https://github.com/Laratypes/Laratype/commit/4109aef3). H31 [#308](https://github.com/Laratypes/Laratype/issues/308) takes the JSON type from the leading media type only, so the cap and the parse agree, at [dce2f385](https://github.com/Laratypes/Laratype/commit/dce2f385f3dbf9416e9f1ca6b25fa0d12451461e) (PR [#429](https://github.com/Laratypes/Laratype/pull/429)). A per-route raise above the app default is planned → [#382](https://github.com/Laratypes/Laratype/issues/382) ([Per-route raise](#per-route-raise)).
 
 ### Public API
-No new export. The caps live in `app/config/http.ts`, a config file like any other (K1 [#152](https://github.com/Laratypes/Laratype/issues/152)); code: [`request/bodyLimit.ts` @ 4109aef3](https://github.com/Laratypes/Laratype/blob/4109aef3b475ffe9ee518ab6156a29f4cdf71b46/packages/http/src/request/bodyLimit.ts).
+No new export in this section; the `HttpConfig` / `HttpBodyLimitConfig` types for `http.bodyLimit` are proposed in H35 PR [#450](https://github.com/Laratypes/Laratype/pull/450). The caps live in `app/config/http.ts`, a config file like any other (K1 [#152](https://github.com/Laratypes/Laratype/issues/152)); code: [`request/bodyLimit.ts` @ 4109aef3](https://github.com/Laratypes/Laratype/blob/4109aef3b475ffe9ee518ab6156a29f4cdf71b46/packages/http/src/request/bodyLimit.ts).
 
 ```ts
 // app/config/http.ts
@@ -603,7 +603,7 @@ Runtime tests: [`packages/http/__tests__/request/defaultBodyLimit.test.ts`](../.
 
 **Open questions:**
 
-1. Where the option lives: in the options of `r.contract()`, on the endpoint builder, or in a contract capability ([#382](https://github.com/Laratypes/Laratype/issues/382)).
+1. Where the option lives ([#382](https://github.com/Laratypes/Laratype/issues/382)).
 2. Whether a route can only raise the app default, or lower it too ([#382](https://github.com/Laratypes/Laratype/issues/382)).
 3. Whether it takes one number for the whole body, or one per body kind (JSON, urlencoded, multipart) ([#382](https://github.com/Laratypes/Laratype/issues/382)).
 4. How the route's cap shows in the route manifest (`RouteEntry`) and in `sauf route:list` ([#382](https://github.com/Laratypes/Laratype/issues/382)).
