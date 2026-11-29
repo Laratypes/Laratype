@@ -3,7 +3,8 @@ import path from "path";
 
 import merge from "deepmerge"
 import { entries } from "./scripts/alias.js";
-import { DI_RUNTIME_ID, laratypeDiBun } from "./packages/sauf/src/di/index.ts";
+import { assertDiPlugin, optionalPeers, packageExternals, usesDi } from "./scripts/di-build.js";
+import { laratypeDiBun } from "./packages/sauf/src/di/index.ts";
 
 // Bun.build metafiles, read by scripts/check-dist.mjs to detect inlined workspace packages.
 const META_DIR = path.resolve("./dist_tmp/bun-meta");
@@ -19,15 +20,8 @@ const workspaceExternals = [
     .map(dir => readPackageJson(path.resolve("./packages", dir)).name),
 ];
 
-const packageExternals = (pkg) => [
-  ...workspaceExternals,
-  ...Object.keys(pkg.dependencies ?? {}),
-  ...Object.keys(pkg.peerDependencies ?? {}),
-];
-
-// The DI transform (T4 #116) imports its helper from @laratype/core, so it only runs on packages that depend on
-// it. @laratype/core itself is skipped: it would import itself.
-const usesDi = (pkg) => pkg.name !== DI_RUNTIME_ID && DI_RUNTIME_ID in (pkg.dependencies ?? {});
+// Entrypoints of the packages the DI plugin is not enabled for: their build must not import @laratype/core (#328).
+const diDisabled = new Map();
 
 // Forward slashes, and lower case on Windows, where Bun's paths and the cwd can differ in casing.
 const comparablePath = (file) => {
@@ -51,10 +45,11 @@ const metaName = (task) => path.relative(process.cwd(), task.entrypoints[0])
 
     const pkg = readPackageJson(pkgDir);
     const buildFormat = pkg.buildOptions ?? {};
+    if (!usesDi(pkg)) diDisabled.set(path.resolve(entryPoint), pkg.name);
 
     buildFormat.external = [
       ...(buildFormat.external ?? []),
-      ...packageExternals(pkg),
+      ...packageExternals(pkg, workspaceExternals),
     ];
 
     const srcDir = `${comparablePath(path.resolve(pkgDir, "src"))}/`;
@@ -72,7 +67,12 @@ const metaName = (task) => path.relative(process.cwd(), task.entrypoints[0])
       minify: true,
       naming: "[dir]/[name].esm.[ext]",
       // Own sources only: other workspace packages are externals.
-      plugins: usesDi(pkg) ? [laratypeDiBun({ include: (file) => comparablePath(file).startsWith(srcDir) })] : [],
+      plugins: usesDi(pkg)
+        ? [laratypeDiBun({
+            include: (file) => comparablePath(file).startsWith(srcDir),
+            optionalPeers: optionalPeers(pkg),
+          })]
+        : [],
     }
 
     const baseConfigCjs = {
@@ -105,6 +105,8 @@ const metaName = (task) => path.relative(process.cwd(), task.entrypoints[0])
     const start = performance.now();
     console.log(`Building ${task.entrypoints}...`);
     const result = await Bun.build({ ...task, metafile: true })
+    const diOff = diDisabled.get(path.resolve(task.entrypoints[0]));
+    if (diOff) assertDiPlugin(diOff, result.metafile, task.outdir);
     writeFileSync(path.resolve(META_DIR, metaName(task)), JSON.stringify({
       entrypoint: task.entrypoints[0],
       outdir: task.outdir,

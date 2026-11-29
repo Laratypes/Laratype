@@ -7,6 +7,7 @@ describe('laratypeDiBun types', () => {
     expectTypeOf(laratypeDiBun).parameter(0).toEqualTypeOf<DiBunPluginOptions | undefined>();
     expectTypeOf<DiBunPluginOptions>().toMatchTypeOf<DiTransformOptions>();
     expectTypeOf<DiBunPluginOptions['include']>().toEqualTypeOf<((path: string) => boolean) | undefined>();
+    expectTypeOf<DiBunPluginOptions['optionalPeers']>().toEqualTypeOf<readonly string[] | undefined>();
     expectTypeOf(laratypeDiBun()).toEqualTypeOf<DiBunPlugin>();
     expectTypeOf(laratypeDiBun()).toHaveProperty('setup');
   });
