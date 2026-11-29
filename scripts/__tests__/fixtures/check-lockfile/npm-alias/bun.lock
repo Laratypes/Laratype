@@ -2,6 +2,6 @@
   "lockfileVersion": 1,
   "configVersion": 0,
   "packages": {
-    "left-pad": ["left-pad@npm:real-pad@1.3.0", "", {}, "sha512-abc123"],
+    "left-pad": ["left-pad@npm:real-pad@1.3.0", "", {}, "sha512-5M53BsOqcReBM10CEzSaGC4lddbxUMy9v+iLQ8GPQl2d27nb8yuN8GHr8JhtKZe3H3AIIBvsdZDfCqO8lqGa6Q=="],
   },
 }

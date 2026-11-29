@@ -1,21 +1,24 @@
 // @ts-check
 // Checks the supply-chain inputs of bun.lock and the workspace manifests (B14 #189):
 //  1. parse bun.lock as JSONC and require every packages entry to be a plain semver
-//     (or workspace:) ref, an empty registry slot, and a sha512- integrity;
+//     (or workspace:) ref whose [0] name matches the key, an empty registry slot, and a
+//     four-element tuple with a real sha512- digest at index 3;
 //  2. keep a text scan for non-registry sources as a second layer;
 //  3. scan the manifests derived from workspaces.packages (dir and dir/*), plus
-//     resolutions, workspaces.catalog and workspaces.catalogs.*;
+//     resolutions, workspaces.catalog and workspaces.catalogs.*; an npm: alias fails;
 //  4. every workspace:<dir> lock ref names one of those directories, so a
 //     traversing or undeclared path cannot point outside the workspace;
 //  5. fail on a duplicate key in any lock object (JSON.parse keeps the last one);
-//  6. no manifest adds trustedDependencies (the allowlist is empty);
+//  6. no manifest or the lock adds trustedDependencies (the allowlist is empty);
 //  7. bun pm untrusted must be fully understood and list no script outside the allowlist;
 //  8. no package in Bun's default-trusted list may run scripts unless pinned in the allowlist,
 //     because bun pm untrusted never lists those packages;
 //  9. no .npmrc or bunfig.toml outside the allowlist in the root or a workspace, because
 //     either can redirect the registry;
 // 10. a missing node_modules is a warning locally and an error in CI, because the
-//     install-script check cannot run without it.
+//     install-script check cannot run without it;
+// 11. a workspace directory, glob base or package.json that realpathSync resolves outside
+//     the repository is refused before it is listed or read.
 // Usage: bun run check:lockfile
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
@@ -47,7 +50,12 @@ const ALLOWED_DEFAULT_TRUSTED = /** @type {{ id: string, reason: string }[]} */ 
 // entry only after reviewing why the file exists.
 const ALLOWED_REGISTRY_FILES = /** @type {{ path: string, reason: string }[]} */ ([])
 
-const NON_REGISTRY_SOURCE = /(?:https?:\/\/|git\+|git@|git:|gitlab:|bitbucket:|ssh:|svn:|github:|file:|link:|tarball)/i
+const NON_REGISTRY_SOURCE_TEXT = 'https?:\\/\\/|git\\+|git@|git:|gitlab:|bitbucket:|ssh:|svn:|github:|file:|link:|tarball'
+const NON_REGISTRY_SOURCE = new RegExp(`(?:${NON_REGISTRY_SOURCE_TEXT})`, 'i')
+// A manifest alias ("pkg": "npm:real@1.0.0") installs a package under a name the manifest does not
+// declare, so it is a non-registry source. The lock keeps the alias form Bun writes inside package
+// metadata for a wrapped dependency ("string-width-cjs": "npm:string-width@^4.2.0").
+const NON_REGISTRY_MANIFEST_SOURCE = new RegExp(`(?:${NON_REGISTRY_SOURCE_TEXT}|npm:)`, 'i')
 const SEMVER = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/
 const GLOB_META = /[*?[\]{}!]/
 const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies', 'overrides', 'resolutions']
@@ -111,6 +119,32 @@ const splitNameAndRef = (value) => {
   const at = value.indexOf('@', start)
   if (at <= start) return undefined
   return { name: value.slice(0, at), ref: value.slice(at + 1) }
+}
+
+/**
+ * The package name a lock key names. Bun nests an entry under its parent ("tsx/esbuild", "parent/name")
+ * or a scoped package under one ("parent/@scope/name"), and a top-level scoped name is its own two
+ * segments, so the name starts at the last segment or, when that follows a scope, the last two.
+ * @param {string} key
+ */
+const packageNameFromKey = (key) => {
+  const segments = key.split('/')
+  const previous = segments[segments.length - 2]
+  const last = segments[segments.length - 1]
+  return previous?.startsWith('@') ? `${previous}/${last}` : last
+}
+
+/**
+ * A sha512 integrity is "sha512-" followed by the canonical Base64 of a 64-byte digest, which is the
+ * form Bun writes and decodes. A bare prefix ("sha512-") gives Bun no digest to compare.
+ * @param {unknown} value
+ */
+const isSha512Integrity = (value) => {
+  if (typeof value !== 'string' || !value.startsWith('sha512-')) return false
+  const payload = value.slice('sha512-'.length)
+  if (payload.length === 0 || payload.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(payload)) return false
+  const digest = Buffer.from(payload, 'base64')
+  return digest.length === 64 && digest.toString('base64') === payload
 }
 
 /**
@@ -238,7 +272,7 @@ const checkDependencyMap = (context, map, errors) => {
   if (!isObject(map)) return
   for (const [name, spec] of Object.entries(map)) {
     if (typeof spec === 'string') {
-      if (NON_REGISTRY_SOURCE.test(spec)) errors.push(`${context}.${name}: non-registry source "${spec}"`)
+      if (NON_REGISTRY_MANIFEST_SOURCE.test(spec)) errors.push(`${context}.${name}: non-registry source "${spec}"`)
     }
     else if (isObject(spec)) {
       checkDependencyMap(`${context}.${name}`, spec, errors)
@@ -264,13 +298,49 @@ const checkTrusted = (context, pkg, errors) => {
 }
 
 /**
+ * True when a real path is the real root or sits below it.
+ * @param {string} realRoot
+ * @param {string} real
+ */
+const isInsideRepository = (realRoot, real) => {
+  const relative = path.relative(realRoot, real)
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
+}
+
+/**
+ * Resolve a filesystem target and refuse it when it lands outside the repository, so a workspace
+ * directory, a glob base or a package.json symlinked to a sibling checkout is never read.
+ * @param {string} realRoot
+ * @param {string} target
+ * @param {string} context
+ * @param {string[]} errors
+ * @returns {string | undefined} the resolved path, or undefined when it is refused
+ */
+const resolveInsideRepository = (realRoot, target, context, errors) => {
+  let real
+  try {
+    real = realpathSync(target)
+  }
+  catch (error) {
+    errors.push(`${context}: cannot resolve: ${error instanceof Error ? error.message : String(error)}`)
+    return undefined
+  }
+  if (!isInsideRepository(realRoot, real)) {
+    errors.push(`${context}: resolves outside the repository`)
+    return undefined
+  }
+  return real
+}
+
+/**
  * Manifests declared by workspaces.packages. Only "dir" and "dir/*" are supported.
  * @param {string} targetRoot
+ * @param {string} realRoot
  * @param {Record<string, any>} rootPkg
  * @param {string[]} errors
  * @returns {{ manifests: string[], directories: Set<string> }}
  */
-const workspaceManifests = (targetRoot, rootPkg, errors) => {
+const workspaceManifests = (targetRoot, realRoot, rootPkg, errors) => {
   const manifests = new Set([path.join(targetRoot, 'package.json')])
   // The root manifest is the "." workspace Bun writes for a named root package.
   const directories = new Set(['.'])
@@ -310,15 +380,18 @@ const workspaceManifests = (targetRoot, rootPkg, errors) => {
         errors.push(`package.json: workspaces.packages "${raw}" has no directory`)
         continue
       }
+      const realBase = resolveInsideRepository(realRoot, base, `package.json: workspaces.packages "${raw}"`, errors)
+      if (realBase === undefined) continue
       let found = 0
-      for (const entry of readdirSync(base, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue
+      for (const entry of readdirSync(realBase, { withFileTypes: true })) {
         const manifest = path.join(base, entry.name, 'package.json')
-        if (existsSync(manifest)) {
-          manifests.add(manifest)
-          directories.add(`${basePart}/${entry.name}`)
-          found += 1
-        }
+        if (!existsSync(manifest)) continue
+        const directory = path.join(base, entry.name)
+        if (resolveInsideRepository(realRoot, directory, `${basePart}/${entry.name}`, errors) === undefined) continue
+        if (resolveInsideRepository(realRoot, manifest, `${basePart}/${entry.name}/package.json`, errors) === undefined) continue
+        manifests.add(manifest)
+        directories.add(`${basePart}/${entry.name}`)
+        found += 1
       }
       if (found === 0) errors.push(`package.json: workspaces.packages "${raw}" matched no package.json`)
     }
@@ -331,11 +404,18 @@ const workspaceManifests = (targetRoot, rootPkg, errors) => {
         errors.push(`package.json: workspaces.packages "${raw}" must be a directory inside the repository`)
         continue
       }
-      const manifest = path.join(targetRoot, ...glob.split('/'), 'package.json')
+      const directory = path.join(targetRoot, ...glob.split('/'))
+      if (!existsSync(directory)) {
+        errors.push(`package.json: workspaces.packages "${raw}" has no package.json`)
+        continue
+      }
+      if (resolveInsideRepository(realRoot, directory, `package.json: workspaces.packages "${raw}"`, errors) === undefined) continue
+      const manifest = path.join(directory, 'package.json')
       if (!existsSync(manifest)) {
         errors.push(`package.json: workspaces.packages "${raw}" has no package.json`)
         continue
       }
+      if (resolveInsideRepository(realRoot, manifest, `${glob}/package.json`, errors) === undefined) continue
       manifests.add(manifest)
       directories.add(glob)
     }
@@ -349,7 +429,16 @@ const workspaceManifests = (targetRoot, rootPkg, errors) => {
  * @returns {Set<string>} the declared workspace directories, relative to the root
  */
 const checkManifests = (targetRoot, errors) => {
+  let realRoot
+  try {
+    realRoot = realpathSync(targetRoot)
+  }
+  catch (error) {
+    errors.push(`repository root: cannot resolve: ${error instanceof Error ? error.message : String(error)}`)
+    return new Set()
+  }
   const rootPath = path.join(targetRoot, 'package.json')
+  if (resolveInsideRepository(realRoot, rootPath, 'package.json', errors) === undefined) return new Set()
   let rootPkg
   try {
     rootPkg = JSON.parse(readFileSync(rootPath, 'utf-8'))
@@ -358,17 +447,18 @@ const checkManifests = (targetRoot, errors) => {
     errors.push(`package.json: cannot read or parse: ${error instanceof Error ? error.message : String(error)}`)
     return new Set()
   }
-  const { manifests, directories } = workspaceManifests(targetRoot, rootPkg, errors)
+  const { manifests, directories } = workspaceManifests(targetRoot, realRoot, rootPkg, errors)
   for (const manifest of manifests) {
+    const rel = path.relative(targetRoot, manifest).replace(/\\/g, '/') || 'package.json'
+    if (resolveInsideRepository(realRoot, manifest, rel, errors) === undefined) continue
     let pkg
     try {
       pkg = JSON.parse(readFileSync(manifest, 'utf-8'))
     }
     catch (error) {
-      errors.push(`${path.relative(targetRoot, manifest).replace(/\\/g, '/') || 'package.json'}: cannot parse: ${error instanceof Error ? error.message : String(error)}`)
+      errors.push(`${rel}: cannot parse: ${error instanceof Error ? error.message : String(error)}`)
       continue
     }
-    const rel = path.relative(targetRoot, manifest).replace(/\\/g, '/') || 'package.json'
     for (const field of DEPENDENCY_FIELDS) checkDependencyMap(`${rel}: ${field}`, pkg[field], errors)
     checkTrusted(rel, pkg, errors)
     if (isObject(pkg.workspaces)) {
@@ -412,6 +502,41 @@ const checkWorkspaceReference = (name, directory, declared, errors) => {
 }
 
 /**
+ * The npm: aliases the lock's own dependency metadata declares: the alias name and the package it
+ * resolves to. Bun writes the resolved name in [0] under the alias key ("string-width-cjs" ->
+ * "string-width@4.2.3"), so only an identity change the lock explains this way may pass.
+ * @param {Record<string, any>} lock
+ * @returns {Map<string, string>}
+ */
+const lockAliases = (lock) => {
+  /** @type {Map<string, string>} */
+  const aliases = new Map()
+  /** @param {unknown} metadata */
+  const visit = (metadata) => {
+    if (!isObject(metadata)) return
+    for (const field of DEPENDENCY_FIELDS) {
+      const map = metadata[field]
+      if (!isObject(map)) continue
+      for (const [name, spec] of Object.entries(map)) {
+        if (typeof spec !== 'string' || !spec.startsWith('npm:')) continue
+        const target = splitNameAndRef(spec.slice('npm:'.length))
+        if (target !== undefined) aliases.set(name, target.name)
+      }
+    }
+  }
+  if (isObject(lock.packages)) {
+    for (const value of Object.values(lock.packages)) {
+      if (Array.isArray(value)) visit(value[2])
+    }
+  }
+  if (isObject(lock.workspaces)) {
+    for (const metadata of Object.values(lock.workspaces)) visit(metadata)
+  }
+  visit(lock)
+  return aliases
+}
+
+/**
  * @param {Record<string, any>} lock
  * @param {Set<string>} declaredWorkspaces
  * @param {string[]} errors
@@ -422,6 +547,7 @@ const checkLockEntries = (lock, declaredWorkspaces, errors) => {
     errors.push('bun.lock: "packages" is missing or not an object')
     return { entries: 0, integrity: 0, workspace: 0, packages: [] }
   }
+  const aliases = lockAliases(lock)
   let entries = 0
   let integrity = 0
   let workspace = 0
@@ -445,6 +571,11 @@ const checkLockEntries = (lock, declaredWorkspaces, errors) => {
     }
     const { name: packageName, ref } = parsed
     const context = `bun.lock: packages.${name}:`
+    const expectedName = packageNameFromKey(name)
+    if (packageName !== expectedName && aliases.get(expectedName) !== packageName) {
+      errors.push(`${context} resolves "${packageName}", but its key names "${expectedName}"`)
+      continue
+    }
     if (ref.includes('@')) {
       errors.push(`${context} ref must not contain "@": ${JSON.stringify(ref)}`)
       continue
@@ -466,9 +597,16 @@ const checkLockEntries = (lock, declaredWorkspaces, errors) => {
       errors.push(`${context} registry slot must be empty, got ${JSON.stringify(value[1])}`)
       continue
     }
-    const last = value[value.length - 1]
-    if (typeof last !== 'string' || !last.startsWith('sha512-')) {
-      errors.push(`${context} last element is not a sha512- integrity`)
+    if (value.length !== 4) {
+      errors.push(`${context} registry entry must have exactly four elements, got ${value.length}`)
+      continue
+    }
+    if (typeof value[3] !== 'string' || !value[3].startsWith('sha512-')) {
+      errors.push(`${context} element 3 is not a sha512- integrity`)
+      continue
+    }
+    if (!isSha512Integrity(value[3])) {
+      errors.push(`${context} integrity is not a Base64 sha512 digest`)
       continue
     }
     integrity += 1
@@ -662,6 +800,7 @@ export function checkLockfile(options = {}) {
     }
     else {
       scanDecodedSources(lock, '$', errors)
+      checkTrusted('bun.lock', lock, errors)
       const checked = checkLockEntries(lock, declaredWorkspaces, errors)
       stats = { entries: checked.entries, integrity: checked.integrity, workspace: checked.workspace }
       packageEntries = checked.packages

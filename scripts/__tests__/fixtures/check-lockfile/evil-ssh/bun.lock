@@ -2,6 +2,6 @@
   "lockfileVersion": 1,
   "configVersion": 0,
   "packages": {
-    "evil": ["evil@ssh://example.com/evil.git", "", {}, "sha512-abc123"],
+    "evil": ["evil@ssh://example.com/evil.git", "", {}, "sha512-5M53BsOqcReBM10CEzSaGC4lddbxUMy9v+iLQ8GPQl2d27nb8yuN8GHr8JhtKZe3H3AIIBvsdZDfCqO8lqGa6Q=="],
   },
 }

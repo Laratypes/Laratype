@@ -41,6 +41,9 @@ const EMPTY_UNTRUSTED = [
   '',
 ].join('\n')
 
+// Base64 of a 64-byte digest, the shape a real sha512 integrity has.
+const SHA512 = 'sha512-5M53BsOqcReBM10CEzSaGC4lddbxUMy9v+iLQ8GPQl2d27nb8yuN8GHr8JhtKZe3H3AIIBvsdZDfCqO8lqGa6Q=='
+
 const UNKNOWN_UNTRUSTED = [
   'bun pm untrusted v1.3.14 (0d9b296a)',
   'WARNING: the output format changed',
@@ -72,6 +75,45 @@ afterEach(() => {
  */
 const writeLock = (root, packages) => {
   writeFileSync(path.join(root, 'bun.lock'), JSON.stringify({ lockfileVersion: 1, configVersion: 0, packages }, null, 2))
+}
+
+/**
+ * A temp base with "repo" and "outside" siblings, so a link can point outside the repository.
+ * @param {string[]} workspaceGlobs
+ */
+const linkedFixture = (workspaceGlobs) => {
+  const base = mkdtempSync(path.join(tmpdir(), 'laratype-check-lockfile-'))
+  roots.push(base)
+  const root = path.join(base, 'repo')
+  const outside = path.join(base, 'outside')
+  mkdirSync(path.join(outside, 'pkg'), { recursive: true })
+  mkdirSync(root)
+  writeFileSync(path.join(outside, 'pkg', 'package.json'), JSON.stringify({ name: 'outside-pkg', private: true }))
+  writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'fixture', private: true, workspaces: { packages: workspaceGlobs } }))
+  writeFileSync(path.join(root, 'bun.lock'), '{\n  "lockfileVersion": 1,\n  "configVersion": 0,\n}\n')
+  return { base, root, outside }
+}
+
+/**
+ * A directory link without a privilege prompt on Windows; a symlink elsewhere.
+ * @param {string} target
+ * @param {string} link
+ */
+const linkDirectory = (target, link) => {
+  symlinkSync(target, link, process.platform === 'win32' ? 'junction' : 'dir')
+}
+
+/**
+ * @param {string} link
+ */
+const removeLink = (link) => {
+  if (!existsSync(link)) return
+  try {
+    rmdirSync(link)
+  }
+  catch {
+    unlinkSync(link)
+  }
 }
 
 describe('check:lockfile', () => {
@@ -121,13 +163,13 @@ describe('check:lockfile', () => {
   it('fails a split multi-line entry with no sha512', () => {
     const result = checkLockfile(fixture('split-no-sha', { untrustedOutput: '' }))
     expect(result.ok).toBe(false)
-    expect(result.errors.join('\n')).toContain('last element is not a sha512- integrity')
+    expect(result.errors.join('\n')).toContain('registry entry must have exactly four elements')
   })
 
   it('fails a tab-indented entry with no sha512', () => {
     const result = checkLockfile(fixture('tab-no-sha', { untrustedOutput: '' }))
     expect(result.ok).toBe(false)
-    expect(result.errors.join('\n')).toContain('last element is not a sha512- integrity')
+    expect(result.errors.join('\n')).toContain('registry entry must have exactly four elements')
   })
 
   it('fails a non-empty registry slot', () => {
@@ -140,6 +182,71 @@ describe('check:lockfile', () => {
     const result = checkLockfile(fixture('npm-alias', { untrustedOutput: '' }))
     expect(result.ok).toBe(false)
     expect(result.errors.join('\n')).toContain('ref must not contain "@"')
+  })
+
+  it('fails a manifest npm: alias in every dependency map', () => {
+    const { root, defaultTrustedOutput } = fixture('clean')
+    const alias = 'npm:left-pad@1.3.0'
+    writeFileSync(path.join(root, 'package.json'), JSON.stringify({
+      name: 'fixture',
+      private: true,
+      dependencies: { alias },
+      devDependencies: { alias },
+      peerDependencies: { alias },
+      optionalDependencies: { alias },
+      overrides: { alias },
+      resolutions: { alias },
+      workspaces: {
+        packages: [],
+        catalog: { alias },
+        catalogs: { nightly: { alias } },
+      },
+    }, null, 2))
+    const result = checkLockfile({ root, untrustedOutput: '', defaultTrustedOutput })
+    expect(result.ok).toBe(false)
+    const errors = result.errors.join('\n')
+    for (const context of [
+      'dependencies.alias',
+      'devDependencies.alias',
+      'peerDependencies.alias',
+      'optionalDependencies.alias',
+      'overrides.alias',
+      'resolutions.alias',
+      'workspaces.catalog.alias',
+      'workspaces.catalogs.nightly.alias',
+    ]) {
+      expect(errors).toContain(`${context}: non-registry source "npm:`)
+    }
+  })
+
+  it('fails a lock entry whose name does not match its key', () => {
+    const { root, defaultTrustedOutput } = fixture('clean')
+    writeLock(root, { '@swc/core': ['esbuild@0.25.0', '', {}, SHA512] })
+    const result = checkLockfile({ root, untrustedOutput: '', defaultTrustedOutput })
+    expect(result.ok).toBe(false)
+    expect(result.errors.join('\n')).toContain('packages.@swc/core: resolves "esbuild", but its key names "@swc/core"')
+  })
+
+  it.each([
+    ['tsx/esbuild', 'esbuild@0.25.9'],
+    ['cli-table3/@colors/colors', '@colors/colors@1.5.0'],
+  ])('passes a nested lock key with the matching name (%s)', (key, first) => {
+    const { root, defaultTrustedOutput } = fixture('clean')
+    writeLock(root, { [key]: [first, '', {}, SHA512] })
+    const result = checkLockfile({ root, untrustedOutput: '', defaultTrustedOutput })
+    expect(result.errors).toEqual([])
+    expect(result.ok).toBe(true)
+  })
+
+  it('passes an alias the lock itself declares', () => {
+    const { root, defaultTrustedOutput } = fixture('clean')
+    writeLock(root, {
+      'left-pad-cjs': ['left-pad@1.3.0', '', {}, SHA512],
+      consumer: ['consumer@1.0.0', '', { dependencies: { 'left-pad-cjs': 'npm:left-pad@^1.3.0' } }, SHA512],
+    })
+    const result = checkLockfile({ root, untrustedOutput: '', defaultTrustedOutput })
+    expect(result.errors).toEqual([])
+    expect(result.ok).toBe(true)
   })
 
   it('passes a scoped name', () => {
@@ -241,7 +348,7 @@ describe('check:lockfile', () => {
   it('fails a package entry without a sha512 integrity', () => {
     const result = checkLockfile(fixture('no-integrity', { untrustedOutput: '' }))
     expect(result.ok).toBe(false)
-    expect(result.errors.join('\n')).toContain('last element is not a sha512- integrity')
+    expect(result.errors.join('\n')).toContain('registry entry must have exactly four elements')
   })
 
   it('fails a manifest with trustedDependencies', () => {
@@ -249,6 +356,22 @@ describe('check:lockfile', () => {
     expect(result.ok).toBe(false)
     expect(result.errors.join('\n')).toContain('trustedDependencies')
     expect(result.errors.join('\n')).toContain('not allowed without review')
+  })
+
+  it('fails a lock that grants trustedDependencies', () => {
+    const { root, defaultTrustedOutput } = fixture('clean')
+    writeFileSync(path.join(root, 'bun.lock'), `{
+  "lockfileVersion": 1,
+  "configVersion": 0,
+  "trustedDependencies": ["left-pad"],
+  "packages": {
+    "left-pad": ["left-pad@1.3.0", "", {}, "${SHA512}"],
+  },
+}
+`)
+    const result = checkLockfile({ root, untrustedOutput: '', defaultTrustedOutput })
+    expect(result.ok).toBe(false)
+    expect(result.errors.join('\n')).toContain('bun.lock: trustedDependencies is not allowed without review')
   })
 
   it('fails an install script outside the allowlist', () => {
@@ -271,13 +394,49 @@ describe('check:lockfile', () => {
   it.each([
     ['a non-array entry', { 'left-pad': 42 }, 'is not an array'],
     ['a non-string ref', { 'left-pad': [null] }, '[0] is not a name@ref string'],
-    ['a missing integrity', { 'left-pad': ['left-pad@1.3.0', '', {}] }, 'last element is not a sha512- integrity'],
+    ['a missing integrity', { 'left-pad': ['left-pad@1.3.0', '', {}] }, 'registry entry must have exactly four elements'],
   ])('fails malformed packages data (%s)', (_name, packages, message) => {
     const { root, defaultTrustedOutput } = fixture('clean')
     writeLock(root, /** @type {Record<string, unknown>} */ (packages))
     const result = checkLockfile({ root, untrustedOutput: '', defaultTrustedOutput })
     expect(result.ok).toBe(false)
     expect(result.errors.join('\n')).toContain(message)
+  })
+
+  it('fails a five-element registry tuple', () => {
+    const { root, defaultTrustedOutput } = fixture('clean')
+    writeLock(root, { 'left-pad': ['left-pad@1.3.0', '', {}, SHA512, 'extra'] })
+    const result = checkLockfile({ root, untrustedOutput: '', defaultTrustedOutput })
+    expect(result.ok).toBe(false)
+    expect(result.errors.join('\n')).toContain('registry entry must have exactly four elements, got 5')
+  })
+
+  it('reads the integrity at element 3, not the last element', () => {
+    const { root, defaultTrustedOutput } = fixture('clean')
+    writeLock(root, { 'left-pad': ['left-pad@1.3.0', '', {}, {}, SHA512] })
+    const result = checkLockfile({ root, untrustedOutput: '', defaultTrustedOutput })
+    expect(result.ok).toBe(false)
+    expect(result.errors.join('\n')).toContain('registry entry must have exactly four elements, got 5')
+  })
+
+  it('fails a four-element tuple whose element 3 is not an integrity', () => {
+    const { root, defaultTrustedOutput } = fixture('clean')
+    writeLock(root, { 'left-pad': ['left-pad@1.3.0', '', {}, {}] })
+    const result = checkLockfile({ root, untrustedOutput: '', defaultTrustedOutput })
+    expect(result.ok).toBe(false)
+    expect(result.errors.join('\n')).toContain('element 3 is not a sha512- integrity')
+  })
+
+  it.each([
+    ['an empty payload', 'sha512-'],
+    ['a short payload', 'sha512-AAAA'],
+    ['a non-Base64 payload', 'sha512-####'],
+  ])('fails an integrity with %s', (_name, integrity) => {
+    const { root, defaultTrustedOutput } = fixture('clean')
+    writeLock(root, { 'left-pad': ['left-pad@1.3.0', '', {}, integrity] })
+    const result = checkLockfile({ root, untrustedOutput: '', defaultTrustedOutput })
+    expect(result.ok).toBe(false)
+    expect(result.errors.join('\n')).toContain('integrity is not a Base64 sha512 digest')
   })
 
   it('fails closed on a control character in bun pm untrusted output', () => {
@@ -298,7 +457,7 @@ describe('check:lockfile', () => {
 
   it('rejects a very long ref without crashing', () => {
     const { root, defaultTrustedOutput } = fixture('clean')
-    writeLock(root, { evil: [`evil@${'a'.repeat(200000)}`, '', {}, 'sha512-abc'] })
+    writeLock(root, { evil: [`evil@${'a'.repeat(200000)}`, '', {}, SHA512] })
     const result = checkLockfile({ root, untrustedOutput: '', defaultTrustedOutput })
     expect(result.ok).toBe(false)
     expect(result.errors.join('\n')).toContain('unsupported ref')
@@ -310,7 +469,7 @@ describe('check:lockfile', () => {
   "lockfileVersion": 1,
   "configVersion": 0,
   "packages": {
-    "__proto__": ["left-pad@1.3.0", "", {}, "sha512-abc"],
+    "__proto__": ["__proto__@1.3.0", "", {}, "sha512-5M53BsOqcReBM10CEzSaGC4lddbxUMy9v+iLQ8GPQl2d27nb8yuN8GHr8JhtKZe3H3AIIBvsdZDfCqO8lqGa6Q=="],
   },
 }
 `)
@@ -321,7 +480,7 @@ describe('check:lockfile', () => {
 
   it('fails a default-trusted package that is not on the allowlist', () => {
     const { root, defaultTrustedOutput } = fixture('clean')
-    writeLock(root, { sharp: ['sharp@0.34.0', '', {}, 'sha512-abc'] })
+    writeLock(root, { sharp: ['sharp@0.34.0', '', {}, SHA512] })
     const result = checkLockfile({ root, untrustedOutput: '', defaultTrustedOutput })
     expect(result.ok).toBe(false)
     expect(result.errors.join('\n')).toContain('sharp@0.34.0')
@@ -330,7 +489,7 @@ describe('check:lockfile', () => {
 
   it('passes a seeded default-trusted package at the locked version', () => {
     const { root, defaultTrustedOutput } = fixture('clean')
-    writeLock(root, { esbuild: ['esbuild@0.28.2', '', {}, 'sha512-abc'] })
+    writeLock(root, { esbuild: ['esbuild@0.28.2', '', {}, SHA512] })
     const result = checkLockfile({ root, untrustedOutput: '', defaultTrustedOutput })
     expect(result.errors).toEqual([])
     expect(result.ok).toBe(true)
@@ -338,7 +497,7 @@ describe('check:lockfile', () => {
 
   it('fails a default-trusted package at another version', () => {
     const { root, defaultTrustedOutput } = fixture('clean')
-    writeLock(root, { esbuild: ['esbuild@0.28.3', '', {}, 'sha512-abc'] })
+    writeLock(root, { esbuild: ['esbuild@0.28.3', '', {}, SHA512] })
     const result = checkLockfile({ root, untrustedOutput: '', defaultTrustedOutput })
     expect(result.ok).toBe(false)
     expect(result.errors.join('\n')).toContain('esbuild@0.28.3')
@@ -400,10 +559,10 @@ describe('check:lockfile', () => {
 
   it.each([
     ['evil@link:x@workspace:packages/core'],
-    ['x@git+ssh://git@h/x.git@1.0.0'],
+    ['evil@git+ssh://git@h/x.git@1.0.0'],
   ])('fails a ref with a second @ in the JSON layer (%s)', (first) => {
     const { root, defaultTrustedOutput } = fixture('clean')
-    writeLock(root, { evil: [first, '', {}, 'sha512-abc'] })
+    writeLock(root, { evil: [first, '', {}, SHA512] })
     const result = checkLockfile({ root, untrustedOutput: '', defaultTrustedOutput })
     expect(result.ok).toBe(false)
     expect(result.errors.join('\n')).toContain('ref must not contain "@"')
@@ -411,7 +570,7 @@ describe('check:lockfile', () => {
 
   it('fails a ref with a colon outside workspace:', () => {
     const { root, defaultTrustedOutput } = fixture('clean')
-    writeLock(root, { evil: ['evil@file:/tmp/evil.tgz', '', {}, 'sha512-abc'] })
+    writeLock(root, { evil: ['evil@file:/tmp/evil.tgz', '', {}, SHA512] })
     const result = checkLockfile({ root, untrustedOutput: '', defaultTrustedOutput })
     expect(result.ok).toBe(false)
     expect(result.errors.join('\n')).toContain('unsupported ref "file:/tmp/evil.tgz"')
@@ -423,7 +582,7 @@ describe('check:lockfile', () => {
   "lockfileVersion": 1,
   "configVersion": 0,
   "packages": {
-    "left-pad": ["left-pad@1.3.0", "\\u0068ttps://evil.example/left-pad.tgz", {}, "sha512-abc"],
+    "left-pad": ["left-pad@1.3.0", "\\u0068ttps://evil.example/left-pad.tgz", {}, "sha512-5M53BsOqcReBM10CEzSaGC4lddbxUMy9v+iLQ8GPQl2d27nb8yuN8GHr8JhtKZe3H3AIIBvsdZDfCqO8lqGa6Q=="],
   },
 }
 `)
@@ -443,6 +602,84 @@ describe('check:lockfile', () => {
     const result = checkLockfile({ ...fixture('clean'), ci: true })
     expect(result.ok).toBe(false)
     expect(result.errors.join('\n')).toContain('node_modules is missing')
+  })
+
+  it('passes through a junction to the repository root', (context) => {
+    const { root, defaultTrustedOutput } = fixture('clean')
+    const link = `${root}-link`
+    try {
+      linkDirectory(root, link)
+    }
+    catch (error) {
+      context.skip(`the OS refused to create a junction: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    try {
+      const result = checkLockfile({ root: link, untrustedOutput: CLEAN_UNTRUSTED, defaultTrustedOutput })
+      expect(result.errors).toEqual([])
+      expect(result.ok).toBe(true)
+    }
+    finally {
+      removeLink(link)
+    }
+  })
+
+  it('fails a workspace glob base linked outside the repository', (context) => {
+    const { root, outside } = linkedFixture(['linked/*'])
+    const link = path.join(root, 'linked')
+    try {
+      linkDirectory(outside, link)
+    }
+    catch (error) {
+      context.skip(`the OS refused to create a junction: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    try {
+      const result = checkLockfile({ root, untrustedOutput: '', defaultTrustedOutput: DEFAULT_TRUSTED_OUTPUT })
+      expect(result.ok).toBe(false)
+      expect(result.errors.join('\n')).toContain('package.json: workspaces.packages "linked/*": resolves outside the repository')
+    }
+    finally {
+      removeLink(link)
+    }
+  })
+
+  it('fails a workspace directory linked outside the repository', (context) => {
+    const { root, outside } = linkedFixture(['linked'])
+    const link = path.join(root, 'linked')
+    try {
+      linkDirectory(path.join(outside, 'pkg'), link)
+    }
+    catch (error) {
+      context.skip(`the OS refused to create a junction: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    try {
+      const result = checkLockfile({ root, untrustedOutput: '', defaultTrustedOutput: DEFAULT_TRUSTED_OUTPUT })
+      expect(result.ok).toBe(false)
+      expect(result.errors.join('\n')).toContain('package.json: workspaces.packages "linked": resolves outside the repository')
+    }
+    finally {
+      removeLink(link)
+    }
+  })
+
+  it('fails a package.json linked outside the repository', (context) => {
+    const { root, outside } = linkedFixture(['pkg'])
+    const directory = path.join(root, 'pkg')
+    const link = path.join(directory, 'package.json')
+    mkdirSync(directory)
+    try {
+      symlinkSync(path.join(outside, 'pkg', 'package.json'), link, 'file')
+    }
+    catch (error) {
+      context.skip(`the OS refused to create a file symlink: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    try {
+      const result = checkLockfile({ root, untrustedOutput: '', defaultTrustedOutput: DEFAULT_TRUSTED_OUTPUT })
+      expect(result.ok).toBe(false)
+      expect(result.errors.join('\n')).toContain('pkg/package.json: resolves outside the repository')
+    }
+    finally {
+      removeLink(link)
+    }
   })
 
   it('runs through a junction and fails a bad lock', () => {
