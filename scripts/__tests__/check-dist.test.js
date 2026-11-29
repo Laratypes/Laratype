@@ -57,7 +57,7 @@ describe("buildRootForms", () => {
     expect(SPACE_URL).toContain("%20");
     expect(forms).toContain(SPACE_URL);
     // Bun only percent-encodes the URL, so the plain form stays a form as well.
-    expect(forms).toContain(SPACE_URL.replace("%20", " "));
+    expect(forms).toContain(SPACE_URL.replaceAll("%20", " "));
   });
 });
 
@@ -248,7 +248,7 @@ describe("keepRuntimeModuleUrl", () => {
   });
 
   it("rewrites both URL forms of a root with a space", () => {
-    const plain = SPACE_URL.replace("%20", " ");
+    const plain = SPACE_URL.replaceAll("%20", " ");
     const contents = `const a = "${plain}/a";\nconst b = "${SPACE_URL}/b";\n`;
     const { code, rewritten } = keepRuntimeModuleUrl(contents, SPACE_ROOT);
 
@@ -256,6 +256,28 @@ describe("keepRuntimeModuleUrl", () => {
     expect(code).not.toContain("my dir");
     expect(code).not.toContain("my%20dir");
     expect(code.match(/pathToFileURL\(__filename\)/g)).toHaveLength(2);
+  });
+
+  it("applies the end boundary to every URL form, not only the last alternative", () => {
+    const decoded = SPACE_URL.replaceAll("%20", " ");
+    const encodedSibling = `${SPACE_URL}-fork/x`;
+    const decodedSibling = `${decoded}-fork/x`;
+    const contents = [
+      `const a = "${encodedSibling}";`,
+      `const b = "${decodedSibling}";`,
+      `const c = "${SPACE_URL}/c";`,
+      `const d = "${decoded}/d";`,
+      "",
+    ].join("\n");
+    const { code, rewritten } = keepRuntimeModuleUrl(contents, SPACE_ROOT);
+
+    // A sibling of the root is not under it in either form: both literals stay for check:dist to report.
+    expect(code).toContain(`const a = "${encodedSibling}";`);
+    expect(code).toContain(`const b = "${decodedSibling}";`);
+    // Both forms under the real root still become the runtime expression.
+    expect(code).not.toContain(`${SPACE_URL}/c`);
+    expect(code).not.toContain(`${decoded}/d`);
+    expect(rewritten).toBe(2);
   });
 
   it("rewrites a single-quoted literal too", () => {

@@ -145,7 +145,9 @@ const END_LOOKAHEAD = '(?=[/\\\\"\'`]|$)'
 export const keepRuntimeModuleUrl = (code, roots, { caseInsensitive = false } = {}) => {
   const urls = buildRootForms(roots).filter(form => form.startsWith('file://'))
   if (!urls.length) return { code, rewritten: 0 }
-  const pattern = new RegExp(urls.map(escapeRegExp).join('|') + END_LOOKAHEAD, caseInsensitive ? 'gi' : 'g')
+  // The end boundary applies to every form, not only the last alternative: a sibling such as
+  // `.../laratype-fork` matches one form alone and must stay for check:dist to report.
+  const pattern = new RegExp(`(?:${urls.map(escapeRegExp).join('|')})${END_LOOKAHEAD}`, caseInsensitive ? 'gi' : 'g')
   /** @type {string[]} */
   const parts = []
   let from = 0
