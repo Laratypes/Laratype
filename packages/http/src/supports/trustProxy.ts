@@ -83,16 +83,6 @@ const globalStore = globalThis as {
 }
 
 /**
- * The compiled predicate of the current config load, or `undefined` when the setting is off or no configs are loaded.
- * The store is filled with the same object the validator saw, so an unset or replaced store never reuses a predicate.
- */
-const configuredTrust = (): TrustPredicate | undefined => {
-  const state = globalStore[TRUST_STATE]
-  if (state === undefined || globalStore.__laratype_configs !== state.configs) return undefined
-  return state.trust
-}
-
-/**
  * `proxyaddr.compile()` refuses a `/0` range ("invalid range"), while the section accepts prefix 0. Its meaning is the
  * whole family, so a native `/0` is compiled as the two /1 halves that cover the same family; a mapped `/0` matches
  * nothing (a mapped prefix shorter than /96 does), so it is dropped. The list entry keeps its exact diagnostic text.
@@ -122,8 +112,9 @@ const loadTrustProxy = (configs: Readonly<Record<string, unknown>>): void => {
   const raw = typeof http === "object" && http !== null ? (http as { trustProxy?: unknown }).trustProxy : undefined
   let trust: TrustPredicate | undefined
   if (raw !== undefined && raw !== false) {
-    // An array with a non-string entry is not an array of strings (the section's first error), not an invalid entry
-    if (!Array.isArray(raw) || raw.some((entry) => typeof entry !== "string")) throw invalidValue(raw)
+    // An array with a non-string entry is not an array of strings (the section's first error), not an invalid entry.
+    // `Array.from` reads a hole as `undefined` (a plain `some` skips it), so a sparse list fails the first error too.
+    if (!Array.isArray(raw) || Array.from(raw).some((entry) => typeof entry !== "string")) throw invalidValue(raw)
     const entries = raw as string[]
     for (const entry of entries) if (!validEntry(entry)) throw invalidEntry(entry)
     // The list is compiled once. Only this predicate is used from proxy-addr: every address it is called with passed the
@@ -131,6 +122,34 @@ const loadTrustProxy = (configs: Readonly<Record<string, unknown>>): void => {
     if (entries.length > 0) trust = proxyaddr.compile(compileEntries(entries)) as TrustPredicate
   }
   globalStore[TRUST_STATE] = { configs, trust }
+}
+
+/**
+ * Validates `http.trustProxy` for the configs in the store when their state is missing or belongs to another config
+ * load. The hook above only runs for the validators registered when `setConfigs` runs, so a config load that happened
+ * before this package was imported was never validated (H35 #320 round 1). The http boot calls this before the routes
+ * mount, and `configuredTrust` calls it too, so an unvalidated list never reads as off by accident.
+ * @internal
+ */
+export const ensureTrustProxy = (): void => {
+  const configs = globalStore.__laratype_configs
+  if (configs === undefined) return
+  const state = globalStore[TRUST_STATE]
+  if (state !== undefined && state.configs === configs) return
+  loadTrustProxy(configs)
+}
+
+/**
+ * The compiled predicate of the current config load, or `undefined` when the setting is off or no configs are loaded.
+ * The store is filled with the same object the validator saw, so an unset or replaced store never reuses a predicate.
+ * Configs no validator has seen are validated first, so an invalid list throws here rather than switching the setting
+ * off (the boot validates them earlier; this is the direct-call path).
+ */
+const configuredTrust = (): TrustPredicate | undefined => {
+  ensureTrustProxy()
+  const state = globalStore[TRUST_STATE]
+  if (state === undefined || globalStore.__laratype_configs !== state.configs) return undefined
+  return state.trust
 }
 
 registerConfigValidator(loadTrustProxy)

@@ -6,7 +6,7 @@ import type { RequestInterface } from "../contracts/Request";
 import { isNil, omit, pick } from "es-toolkit"
 import { has } from "es-toolkit/compat"
 import { normalizeIp } from "./ip";
-import { resolveClientAddress } from "./trustProxy";
+import { ensureTrustProxy, resolveClientAddress } from "./trustProxy";
 
 /**
  * `Authorization: Bearer <token>` (RFC 6750 §2.1): the scheme ignores case (RFC 9110 §11.1), the token is a b64token,
@@ -87,6 +87,9 @@ export const mountConnInfo = <E extends Env, S extends Schema, BasePath extends 
   if (late.length > 0) {
     throw new Error(`[@laratype/http] mountConnInfo(): call it before any route or middleware, so the address is captured before one can await; the app already has ${late.length} route${late.length === 1 ? "" : "s"} or middleware`)
   }
+  // A config load that ran before this package was imported was never validated (H35 #320 round 1): validate the store
+  // now, at the boot step that mounts the capture, so an invalid http.trustProxy fails the start instead of a request
+  ensureTrustProxy()
   const middleware: MiddlewareHandler = async (ctx, next) => {
     // The socket is read once here (H30 round 4); when `http.trustProxy` trusts it, the header is read here too and the
     // resolved client is what ip(), clientIp() and the throttle read from the capture (H35 #320).

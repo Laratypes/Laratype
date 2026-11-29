@@ -12,8 +12,12 @@ import type { TrustProxy } from "../../src/index"
 import { ipBucket, throttled } from "../../src/routing/api/throttle"
 import type { ThrottleHit, ThrottleStore } from "../../src/routing/api/throttle"
 import { parseIp } from "../../src/supports/ip"
+import { resolveClientAddress } from "../../src/supports/trustProxy"
 
-const store = globalThis as { __laratype_configs?: unknown }
+const store = globalThis as {
+  __laratype_configs?: unknown
+  __laratype_configValidators?: Array<(configs: Readonly<Record<string, unknown>>) => void>
+}
 
 beforeEach(() => {
   vi.spyOn(console, "log").mockImplementation(() => {})
@@ -324,6 +328,13 @@ describe("trusted proxy for request.ip(): the config errors", () => {
     expect(() => setConfigs({ http: { trustProxy: value } })).toThrow(new TypeError(message))
   })
 
+  it("a hole in the list is a non-string entry, not a raw TypeError", () => {
+    // A plain `some` skips a hole; the list then reached the entry check with `undefined` and threw an unrelated TypeError
+    const sparse: string[] = []
+    sparse[1] = "10.0.0.1"
+    expect(() => setConfigs({ http: { trustProxy: sparse } })).toThrow(new TypeError(`${VALUE} object`))
+  })
+
   it.each([
     "0177.0.0.1",
     "0x7f.0.0.1",
@@ -387,6 +398,71 @@ describe("trusted proxy for request.ip(): the config errors", () => {
     expect(() => setConfigs({ http: {} })).not.toThrow()
     expect(() => setConfigs({ http: { trustProxy: false } })).not.toThrow()
     expect(() => setConfigs({ http: { trustProxy: [] } })).not.toThrow()
+  })
+})
+
+describe("trusted proxy for request.ip(): a config load this package never validated", () => {
+  const ENTRY = "[@laratype/http] http.trustProxy: invalid entry"
+  const INVALID = `${ENTRY} "10.0.0.0/33": expected an IPv4 or IPv6 address, a CIDR range, or loopback or uniquelocal`
+
+  /**
+   * Loads configs as a boot whose config load ran before `@laratype/http` was imported: only the validators registered
+   * by then run, and this package's is not one of them. The list is restored whatever `setConfigs` does.
+   */
+  const loadUnvalidated = (configs: Readonly<Record<string, unknown>>): void => {
+    const registered = store.__laratype_configValidators
+    store.__laratype_configValidators = []
+    try {
+      setConfigs(configs)
+    } finally {
+      store.__laratype_configValidators = registered
+    }
+  }
+
+  /** `bootApp` with the configs loaded after `mountConnInfo`, as `sauf dev` does (mount, then `bootProvider`). */
+  const bootAppLoadingLate = (trustProxy: TrustProxy) => {
+    const container = new Container({ deps: depsRegistry })
+    const app = new Hono()
+    mountConnInfo(app, nodeConnInfo)
+    loadUnvalidated({ http: { trustProxy } })
+    container.instance(HTTP_APP, app)
+    new RequestKernel(container).boot()
+    new ResponseKernel(container).boot()
+    app.get("/ip", RequestKernel.handle({ method: "get", path: "/ip", controller: [WhoAmI, "index"] }))
+    return app
+  }
+
+  it("the kernel boot fails with the section's exact text", () => {
+    // mountConnInfo ran before the configs loaded, so only the kernel boot can validate them
+    expect(() => bootAppLoadingLate(["10.0.0.0/33"])).toThrow(new TypeError(INVALID))
+  })
+
+  it("mountConnInfo fails with the same text when the configs loaded first", () => {
+    loadUnvalidated({ http: { trustProxy: ["10.0.0.0/33"] } })
+    expect(() => mountConnInfo(new Hono(), nodeConnInfo)).toThrow(new TypeError(INVALID))
+  })
+
+  it("the kernel boot compiles a valid list, so ip() resolves through the proxy", async () => {
+    const app = bootAppLoadingLate(["10.0.0.0/8"])
+    const response = await app.request("/ip", { headers: { "x-forwarded-for": "203.0.113.7" } }, envFor("node", "10.0.0.2"))
+    expect(((await response.json()) as { ip: string | null }).ip).toBe("203.0.113.7")
+  })
+
+  it("mountConnInfo compiles a valid list too", async () => {
+    loadUnvalidated({ http: { trustProxy: ["10.0.0.0/8"] } })
+    const { app } = bootApp(nodeConnInfo)
+    const response = await app.request("/ip", { headers: { "x-forwarded-for": "203.0.113.7" } }, envFor("node", "10.0.0.2"))
+    expect(((await response.json()) as { ip: string | null }).ip).toBe("203.0.113.7")
+  })
+
+  it("resolveClientAddress validates the store instead of reading an unvalidated list as off", () => {
+    loadUnvalidated({ http: { trustProxy: ["10.0.0.0/33"] } })
+    const ctx = { req: { header: (): undefined => undefined } } as unknown as Context
+    expect(() => resolveClientAddress(ctx, "10.0.0.2")).toThrow(new TypeError(INVALID))
+  })
+
+  it("with the validator registered, the same list still fails at setConfigs", () => {
+    expect(() => setConfigs({ http: { trustProxy: ["10.0.0.0/33"] } })).toThrow(new TypeError(INVALID))
   })
 })
 
