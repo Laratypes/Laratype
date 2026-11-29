@@ -53,6 +53,14 @@ const stalledStream = () => new ReadableStream<Uint8Array>({
   },
 });
 
+/** One chunk, then the stream closes. */
+const shortStream = (chunk: string) => new ReadableStream<Uint8Array>({
+  start(controller) {
+    controller.enqueue(encoder.encode(chunk));
+    controller.close();
+  },
+});
+
 /** The native Response, under the adapter's lightweight Response installed globally (read at request time). */
 const NativeResponse = () => Object.getPrototypeOf(Response) as typeof Response;
 
@@ -184,6 +192,9 @@ describe("guardStreamErrors (Node adapter)", () => {
       },
     }), { kind: "custom" });
   });
+  // Null-body statuses: a native Response refuses a stream body at 204/304, so the guard must leave them alone
+  app.get("/no-content", (c) => c.body(shortStream("no-body;"), 204));
+  app.get("/not-modified", (c) => c.body(shortStream("no-body;"), 304));
 
   beforeAll(async () => {
     server = createServer(getRequestListener(guardStreamErrors(app.fetch, report)));
@@ -399,6 +410,26 @@ describe("guardStreamErrors (Node adapter)", () => {
     expect(res.headers.get("x-kind")).toBe("custom");
     expect(await res.text()).toBe("sub;class;");
     expect(report).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["/no-content", 204],
+    ["/not-modified", 304],
+  ])("%s: leaves a null-body status alone, and the guard stays active", async (path, status) => {
+    const raw = await rawGet(port, path);
+
+    expect(raw).toMatch(new RegExp(`^HTTP/1\\.1 ${status} `));
+    expect(raw).not.toContain("no-body;");
+    expect(raw).not.toContain(SECRET);
+    expect(raw).not.toContain("Error");
+    expect(report).not.toHaveBeenCalled();
+    expect(consoleError).not.toHaveBeenCalled();
+
+    // The null-body response did not turn the guard off: the next stream error is still guarded
+    const later = await rawGet(port, "/later");
+    expect(later).not.toContain(SECRET);
+    await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(1), { timeout: 2_000 });
+    expect(consoleError).not.toHaveBeenCalled();
   });
 
   it.each([

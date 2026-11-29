@@ -1,13 +1,28 @@
+import { EventEmitter } from "node:events";
+import { getRequestListener } from "@hono/node-server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // #292 (H28): the stream guard reads @hono/node-server's private response cache symbol. When the installed adapter
 // does not have the expected layout, the guard must warn once and leave responses to the adapter, never crash.
 
 const Native = globalThis.Response;
+const NativeRequest = globalThis.Request;
 
 const setGlobalResponse = (value: unknown) => {
   Object.defineProperty(globalThis, "Response", { configurable: true, writable: true, value });
 };
+
+const setGlobalRequest = (value: unknown) => {
+  Object.defineProperty(globalThis, "Request", { configurable: true, writable: true, value });
+};
+
+/** A body that enqueues a chunk and then fails on its own: `reader.closed` rejects without a read. */
+const failingOnItsOwn = () => new ReadableStream<Uint8Array>({
+  start(controller) {
+    controller.enqueue(new TextEncoder().encode("first-chunk;"));
+    setTimeout(() => controller.error(new Error("boom")), 10);
+  },
+});
 
 /** A class shaped like @hono/node-server's lightweight Response: its prototype is the native Response class. */
 const lightweightLike = (cache: unknown) => class FakeResponse extends Native {
@@ -27,9 +42,18 @@ const loadGuard = async () => {
   return guardStreamErrors;
 };
 
+/** A fresh copy whose captured native Response is `responseClass` (a stub, in the rebuild-failure test). */
+const loadGuardWith = async (responseClass: typeof Response) => {
+  vi.resetModules();
+  setGlobalResponse(responseClass);
+  const { guardStreamErrors } = await import("../src/adapters/node/streamErrors");
+  return guardStreamErrors;
+};
+
 describe("guardStreamErrors adapter layout check", () => {
   afterEach(() => {
     setGlobalResponse(Native);
+    setGlobalRequest(NativeRequest);
     vi.restoreAllMocks();
   });
 
@@ -77,5 +101,64 @@ describe("guardStreamErrors adapter layout check", () => {
 
     expect(warn).toHaveBeenCalledTimes(1);
     expect(report).not.toHaveBeenCalled();
+  });
+
+  it("falls back for one response when the rebuild throws, leaves its body usable, and guards again", async () => {
+    let calls = 0;
+    // Throws on the rebuild, after the validation passed and guardBody installed its reader (call 1)
+    class FlakyResponse extends Native {
+      constructor(body?: BodyInit | null, init?: ResponseInit) {
+        if (calls++ === 1) {
+          throw new TypeError("forced rebuild failure");
+        }
+        super(body, init);
+      }
+    }
+    const guardStreamErrors = await loadGuardWith(FlakyResponse);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const report = vi.fn();
+    const outgoing = Object.assign(new EventEmitter(), { destroyed: false, destroy: vi.fn() });
+    const responses = [
+      new Native(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("kept;"));
+          controller.close();
+        },
+      }), { status: 201 }),
+      new Native(failingOnItsOwn()),
+    ];
+    let next = 0;
+    const fetchCallback = guardStreamErrors(() => responses[next++], report);
+
+    const fallback = await fetchCallback(new NativeRequest("http://localhost/"), { outgoing } as never);
+    expect(fallback).toBe(responses[0]);
+    // The original body was never locked and the close listener was removed: it streams exactly as it was
+    expect(await responses[0].text()).toBe("kept;");
+    expect(outgoing.listenerCount("close")).toBe(0);
+    expect(report).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+
+    // Only that response fell back: the guard is still active for the next one
+    const guarded = await fetchCallback(new NativeRequest("http://localhost/"), { outgoing } as never);
+    expect(await guarded.text()).toBe("first-chunk;");
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(outgoing.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("passes its layout probe on the real @hono/node-server 2.1.7 Response class", async () => {
+    const guardStreamErrors = await loadGuard();
+    getRequestListener(() => new Native("ok"));
+    expect(globalThis.Response).not.toBe(Native);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const report = vi.fn();
+    const outgoing = Object.assign(new EventEmitter(), { destroyed: false, destroy: vi.fn() });
+
+    const fetchCallback = guardStreamErrors(() => new Native(failingOnItsOwn()), report);
+    const res = await fetchCallback(new NativeRequest("http://localhost/"), { outgoing } as never);
+
+    expect(warn).not.toHaveBeenCalled();
+    expect(await res.text()).toBe("first-chunk;");
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(outgoing.destroy).toHaveBeenCalledTimes(1);
   });
 });

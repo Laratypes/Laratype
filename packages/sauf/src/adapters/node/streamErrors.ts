@@ -14,6 +14,9 @@ const layoutWarning = "[sauf] @hono/node-server's response layout changed: respo
 let adapterLayout: "unknown" | "checked" | "changed" = "unknown";
 let warnedAboutLayout = false;
 
+/** Statuses a response carries no body for: a native Response refuses a stream body at these (#292 review). */
+const nullBodyStatuses = new Set([101, 204, 205, 304]);
+
 /**
  * The body a Response carries, read without materializing @hono/node-server's lightweight Response: its `body` getter
  * builds a full Response, which would take a string body off the adapter's fast path. The lightweight Response keeps
@@ -67,7 +70,8 @@ const adapterLayoutIsKnown = (): boolean => {
   }
   let cache: ResponseCache | undefined;
   try {
-    // A bodyless lightweight Response: its constructor caches `[200, null, undefined]` on the expected layout
+    // @hono/node-server 2.x caches `body == null` as `[status, null, headers]` without building a native Response,
+    // so a bodyless probe is `[200, null, undefined]` on the expected layout
     cache = readCache(new AdapterResponse(null));
   }
   catch {
@@ -97,6 +101,24 @@ const responseClass = (res: Response, cached: boolean): typeof Response => {
   return cls ?? NativeResponse;
 }
 
+type PreparedResponse = { cls: typeof Response, init: ResponseInit };
+
+/**
+ * The class and init to rebuild `res` with. Read once, before the body is touched, so a throwing status, statusText or
+ * headers getter cannot leave the original response locked (a rebuild failure falls back for that response only).
+ */
+const prepareResponse = (res: Response, cache: ResponseCache | undefined): PreparedResponse => {
+  if (cache) {
+    // The cached status and plain headers as they are: the `headers` getter would turn them into a Headers and add a
+    // default Content-Type the response never had (H25)
+    return { cls: responseClass(res, true), init: { status: cache[0], headers: cache[2] } };
+  }
+  return {
+    cls: NativeResponse,
+    init: { status: res.status, statusText: res.statusText, headers: res.headers },
+  };
+}
+
 /**
  * A client abort, told by the HTTP/1 response or by the HTTP/2 stream it wraps: `Http2ServerResponse` has no
  * `destroyed` (and its `closed` is undefined), so an HTTP/2 abort would otherwise look like a stream error (#292, H28).
@@ -124,6 +146,8 @@ const guardBody = (
   let finished = false;
   // The response or its stream closed: the client left (or the adapter canceled this stream)
   let closed = false;
+  // The replacement could not be built: the original body must go to the adapter untouched (#292 review)
+  let released = false;
   const finish = () => {
     if (finished) {
       return;
@@ -137,7 +161,7 @@ const guardBody = (
     }
   }
   const fail = (error: unknown) => {
-    if (failed) {
+    if (failed || released) {
       return;
     }
     failed = true;
@@ -183,7 +207,7 @@ const guardBody = (
     outgoing.once("close", onClose);
   }
 
-  return new ReadableStream<Uint8Array>({
+  const stream = new ReadableStream<Uint8Array>({
     start(c) {
       controller = c;
     },
@@ -216,6 +240,24 @@ const guardBody = (
       return reader.cancel(reason);
     },
   }, { highWaterMark: 0 });
+
+  return {
+    stream,
+    /**
+     * Hand the body back untouched: the replacement could not be built. The reader lock is released and the close
+     * listener removed; `fail` ignores the source from now on, so the adapter reads the original body as before.
+     */
+    release() {
+      released = true;
+      outgoing.off("close", onClose);
+      try {
+        reader.releaseLock();
+      }
+      catch {
+        // A read already started (the replacement was built): the original body is not recoverable
+      }
+    },
+  };
 }
 
 /**
@@ -247,25 +289,34 @@ export const guardStreamErrors = <F extends Fetch>(
     if (!adapterLayoutIsKnown()) {
       return res;
     }
-    const { body, cache } = peekBody(res as Response);
+    const response = res as Response;
+    // 101, 204, 205 and 304 have no body to stream; a native Response refuses a stream body at those, and the adapter
+    // must send them as they are (#292 review)
+    if (nullBodyStatuses.has(response.status)) {
+      return res;
+    }
+    const { body, cache } = peekBody(response);
     if (typeof (body as ReadableStream | null)?.getReader !== "function") {
+      return res;
+    }
+    let prepared: PreparedResponse;
+    try {
+      // Read the status, statusText and headers and validate them before the body is locked. This response falls back
+      // on its own if they are unusable; it never changes the process-wide layout state (#292 review)
+      prepared = prepareResponse(response, cache);
+      new prepared.cls(null, prepared.init);
+    }
+    catch {
       return res;
     }
     const guarded = guardBody(body as ReadableStream<Uint8Array>, env.outgoing, report);
     try {
-      // Status and headers only: the adapter never writes a statusText, and reading it would materialize the Response.
-      // A cached one keeps its tuple's status and headers as they are: the `headers` getter turns plain headers into
-      // a Headers, and the adapter then adds a default Content-Type the response never had.
       // Never `response.constructor`: a subclass may take other arguments (#292, H28)
-      if (cache) {
-        return new (responseClass(res as Response, true))(guarded, { status: cache[0], headers: cache[2] });
-      }
-      const { status, statusText, headers } = res as Response;
-      return new NativeResponse(guarded, { status, statusText, headers });
+      return new prepared.cls(guarded.stream, prepared.init);
     }
     catch {
-      // A status or headers the native Response refuses (or another layout): leave the response to the adapter
-      warnLayoutChanged();
+      // The source is still usable: release it to the adapter untouched. Only this response falls back (#292 review)
+      guarded.release();
       return res;
     }
   }
