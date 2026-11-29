@@ -22,7 +22,7 @@ Decision record: S1 [#84](https://github.com/Laratypes/Laratype/issues/84), [DEC
 | [Controller resolution](#controller-resolution) | merged ([#105](https://github.com/Laratypes/Laratype/issues/105), H2a); request scope proposed: PR [#327](https://github.com/Laratypes/Laratype/pull/327) @ 3b2d2fe (D6 [#112](https://github.com/Laratypes/Laratype/issues/112)); fallback warning and core hint proposed: PR [#294](https://github.com/Laratypes/Laratype/pull/294) @ 40faad5 |
 | [Middleware and policy resolution](#middleware-and-policy-resolution) | proposed: PR [#351](https://github.com/Laratypes/Laratype/pull/351) @ 9e9f4c4 (H21 [#269](https://github.com/Laratypes/Laratype/issues/269)) |
 | [Request pipeline](#request-pipeline) | parsing and validation proposed: PR [#345](https://github.com/Laratypes/Laratype/pull/345) @ e54cb4d; B30 [#410](https://github.com/Laratypes/Laratype/issues/410) re-read the body cache, form conversion and form classifier, and refused a multi-valued `Content-Type` and a form media type name outside the leading media type, at [4109aef3](https://github.com/Laratypes/Laratype/commit/4109aef3); interceptors merged @ 23ef6862 (PR [#415](https://github.com/Laratypes/Laratype/pull/415), H11 [#138](https://github.com/Laratypes/Laratype/issues/138)) |
-| [Default body limit](#default-body-limit) | proposed: PR [#381](https://github.com/Laratypes/Laratype/pull/381) @ [554d82f](https://github.com/Laratypes/Laratype/commit/554d82f) (H44 [#341](https://github.com/Laratypes/Laratype/issues/341)); B30 [#410](https://github.com/Laratypes/Laratype/issues/410) took the form cap from the form classifier and refused a multi-valued `Content-Type` and a form media type name outside the leading media type before it at [4109aef3](https://github.com/Laratypes/Laratype/commit/4109aef3) |
+| [Default body limit](#default-body-limit) | proposed: PR [#381](https://github.com/Laratypes/Laratype/pull/381) @ [554d82f](https://github.com/Laratypes/Laratype/commit/554d82f) (H44 [#341](https://github.com/Laratypes/Laratype/issues/341)); B30 [#410](https://github.com/Laratypes/Laratype/issues/410) took the form cap from the form classifier and refused a multi-valued `Content-Type` and a form media type name outside the leading media type before it at [4109aef3](https://github.com/Laratypes/Laratype/commit/4109aef3); per-route raise planned → [#382](https://github.com/Laratypes/Laratype/issues/382) |
 | [Response from the contract](#response-from-the-contract) | proposed: PR [#404](https://github.com/Laratypes/Laratype/pull/404) @ 23875e4e (H4 [#107](https://github.com/Laratypes/Laratype/issues/107), H32 [#312](https://github.com/Laratypes/Laratype/issues/312)) |
 | [The 0.5 response](#the-05-response) | proposed: PR [#404](https://github.com/Laratypes/Laratype/pull/404) @ 23875e4e (H32 [#312](https://github.com/Laratypes/Laratype/issues/312)); H45 [#342](https://github.com/Laratypes/Laratype/issues/342) proposed: PR [#345](https://github.com/Laratypes/Laratype/pull/345) @ [04fb575](https://github.com/Laratypes/Laratype/commit/04fb575); string body `text/plain` and `nosniff` merged @ e8633c9 (PR [#384](https://github.com/Laratypes/Laratype/pull/384)) (H41 [#336](https://github.com/Laratypes/Laratype/issues/336), breaking) |
 | [Exceptions](#exceptions) | proposed: PR [#404](https://github.com/Laratypes/Laratype/pull/404) @ 23875e4e (H29 [#295](https://github.com/Laratypes/Laratype/issues/295), X3 [#392](https://github.com/Laratypes/Laratype/issues/392), H32 [#312](https://github.com/Laratypes/Laratype/issues/312)); error handling merged (#267, #272, #275); contract errors PR #307 @ 1d24eb0 (#108) |
@@ -543,7 +543,7 @@ global middleware → throttle (429, mount) → auth guard (contract auth, 401)
 ## Default body limit
 
 ### Status
-proposed: PR [#381](https://github.com/Laratypes/Laratype/pull/381) @ [554d82f](https://github.com/Laratypes/Laratype/commit/554d82f) (H44 [#341](https://github.com/Laratypes/Laratype/issues/341)). B30 [#410](https://github.com/Laratypes/Laratype/issues/410) takes the form media type from the same union classifier the parse uses and refuses a multi-valued `Content-Type` and a form media type name outside the leading media type before both, at [4109aef3](https://github.com/Laratypes/Laratype/commit/4109aef3). H31 [#308](https://github.com/Laratypes/Laratype/issues/308) takes the JSON type from the leading media type only, so the cap and the parse agree, at [dce2f385](https://github.com/Laratypes/Laratype/commit/dce2f385f3dbf9416e9f1ca6b25fa0d12451461e) (PR [#429](https://github.com/Laratypes/Laratype/pull/429)).
+proposed: PR [#381](https://github.com/Laratypes/Laratype/pull/381) @ [554d82f](https://github.com/Laratypes/Laratype/commit/554d82f) (H44 [#341](https://github.com/Laratypes/Laratype/issues/341)). B30 [#410](https://github.com/Laratypes/Laratype/issues/410) takes the form media type from the same union classifier the parse uses and refuses a multi-valued `Content-Type` and a form media type name outside the leading media type before both, at [4109aef3](https://github.com/Laratypes/Laratype/commit/4109aef3). H31 [#308](https://github.com/Laratypes/Laratype/issues/308) takes the JSON type from the leading media type only, so the cap and the parse agree, at [dce2f385](https://github.com/Laratypes/Laratype/commit/dce2f385f3dbf9416e9f1ca6b25fa0d12451461e) (PR [#429](https://github.com/Laratypes/Laratype/pull/429)). A per-route raise above the app default is planned → [#382](https://github.com/Laratypes/Laratype/issues/382) ([Per-route raise](#per-route-raise)).
 
 ### Public API
 No new export. The caps live in `app/config/http.ts`, a config file like any other (K1 [#152](https://github.com/Laratypes/Laratype/issues/152)); code: [`request/bodyLimit.ts` @ 4109aef3](https://github.com/Laratypes/Laratype/blob/4109aef3b475ffe9ee518ab6156a29f4cdf71b46/packages/http/src/request/bodyLimit.ts).
@@ -584,11 +584,33 @@ A cap is a byte count or `false` (no cap for that media type); `bodyLimit: false
 Runtime tests: [`packages/http/__tests__/request/defaultBodyLimit.test.ts`](../../packages/http/__tests__/request/defaultBodyLimit.test.ts) (each media type over and under, the mixed-case form media types, the chunked and lying-Content-Length counters, a cached body, an app and a route `bodyLimit`, the config raise and `false`, 0.5 and `Route.api` routes, the multi-valued `Content-Type` 400 before the cap and without reading the body) and [`packages/http/__tests__/request/formMediaType.test.ts`](../../packages/http/__tests__/request/formMediaType.test.ts) (the form classifier across the `^4.8.0` peers, the comma-joined mixed-case values now refused with 400, and the quoted-comma, escaped-quote and whitespace spellings that stay one value).
 
 ### Non-goals
-- No per-route raise above the default: a route that needs a larger body raises the app config; a per-route raise through `r.contract()` options is a possible follow-up (H48 [#382](https://github.com/Laratypes/Laratype/issues/382)).
+- No per-route raise above the default yet: a route that needs a larger body raises the app config; the per-route raise is planned → [#382](https://github.com/Laratypes/Laratype/issues/382) ([Per-route raise](#per-route-raise)).
 - No cap for a media type the pipeline does not read, and no parsing of human sizes (`'1mb'`): bytes only.
+
+### Open questions
+- Cached `FormData` ([#382](https://github.com/Laratypes/Laratype/issues/382)): should the limit measure the parsed fields and files of a body a middleware cached with `c.req.formData()` (or a `validator('form')` that reused that cache), or keep the rule that a middleware that parses the body first mounts its own `bodyLimit`?
 
 ### Acceptance
 [#341 Done when](https://github.com/Laratypes/Laratype/issues/341)
+
+#### Per-route raise
+
+**Status:** planned → [#382](https://github.com/Laratypes/Laratype/issues/382).
+
+**Design (non-binding):** one route accepts a larger body than the app default through an option of `r.contract()` (beside `policy` and `endpoints`) or a capability of the contract, so the contract or endpoint that needs it carries the cap while every other route keeps the app config. The cap would be read where the app-wide one is read, at the start of the body read before any reader touches the body, so an over-limit request is still the 413 before parsing and validation. No signature is fixed here: the questions below decide where the option lives, what it accepts and how it is reported.
+
+**Diagnostics:** None yet.
+
+**Open questions:**
+
+1. Where the option lives: in the options of `r.contract()`, on the endpoint builder, or in a contract capability ([#382](https://github.com/Laratypes/Laratype/issues/382)).
+2. Whether a route can only raise the app default, or lower it too ([#382](https://github.com/Laratypes/Laratype/issues/382)).
+3. Whether it takes one number for the whole body, or one per body kind (JSON, urlencoded, multipart) ([#382](https://github.com/Laratypes/Laratype/issues/382)).
+4. How the route's cap shows in the route manifest (`RouteEntry`) and in `sauf route:list` ([#382](https://github.com/Laratypes/Laratype/issues/382)).
+5. Whether an app-wide `bodyLimit: false` (no cap) still lets a route set a limit ([#382](https://github.com/Laratypes/Laratype/issues/382)).
+6. How it interacts with an app's own Hono `bodyLimit` middleware, mounted with `app.use()` or in the route's Hono chain ([#382](https://github.com/Laratypes/Laratype/issues/382)).
+
+**Acceptance:** [#382 Done when](https://github.com/Laratypes/Laratype/issues/382)
 
 ---
 
