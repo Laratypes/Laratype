@@ -271,8 +271,14 @@ const stripComments = (param: string): string =>
 /** Identifier characters beyond ASCII, so `Éclass`, `classÉ` and `a\u200cb` do not hide or grow a keyword. */
 const IDENTIFIER_PART = /[\p{ID_Continue}$\u200c\u200d]/u
 
+/**
+ * Whether a single UTF-16 code unit continues an identifier. A `\` starts an escape (`class\u0041` is one identifier)
+ * and each half of an astral character (`class𝒜`) counts, so the scan fails closed instead of reading a `class`
+ * prefix as the keyword.
+ */
 const isIdentifierPart = (char: string | undefined): boolean =>
-  char !== undefined && IDENTIFIER_PART.test(char)
+  char !== undefined
+  && (char === '\\' || (char >= '\ud800' && char <= '\udfff') || IDENTIFIER_PART.test(char))
 
 /** Whether `word` starts at `index` as a keyword: not a property (`obj.class`), a private name (`#class`) or part of a longer identifier. */
 const startsWord = (source: string, index: number, word: string): boolean => {

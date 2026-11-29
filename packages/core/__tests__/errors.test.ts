@@ -505,6 +505,28 @@ describe('zero-length constructors', () => {
     }
   })
 
+  it('fails closed when the heritage identifier starts with an escaped or astral class', () => {
+    class ClassA {
+      constructor(dep: number = 1) {
+        void dep
+      }
+    }
+    // Escaped identifier characters are valid and `Function.prototype.toString()` keeps them: `class\u0041` is
+    // `classA`, not a class expression, so the scan must not take its `class` prefix as the keyword.
+    const Escaped = new Function('classA', `return class Escaped extends class\\u0041 {
+      constructor(dep = 1) { super(); this.dep = dep }
+    }`)(ClassA)
+    const astral = '\u{1d49c}'
+    const Astral = new Function(`class${astral}`, `return class Astral extends class${astral} {
+      constructor(dep = 1) { super(); this.dep = dep }
+    }`)(ClassA)
+    // A genuine `extends class {}` expression is still accepted and its body skipped.
+    const Inline = new Function('return class Inline extends class {} { constructor(dep = 1) { super(); this.dep = dep } }')()
+    for (const [name, cls] of [['Escaped', Escaped], ['Astral', Astral], ['Inline', Inline]] as const) {
+      expect(messageOf(() => new Container().make(cls))).toContain(`Cannot autowire ${name}: its constructor takes 1 param(s)`)
+    }
+  })
+
   it('does not see a constructor after a field (known limit)', () => {
     // `new Function` keeps the field in the source; a transformer moves it into the constructor instead.
     const FieldFirst = new Function('Clock', `return class FieldFirst {
