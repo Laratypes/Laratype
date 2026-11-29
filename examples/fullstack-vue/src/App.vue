@@ -86,6 +86,12 @@ function showById(): void {
   if (Number.isInteger(id) && id > 0) void showUser(id);
 }
 
+/** Reload clears the last show/create failure first, so a successful list does not keep showing it. */
+function reload(): void {
+  error.value = null;
+  void usersQuery.refetch();
+}
+
 function createUser(): void {
   error.value = null;
   message.value = "";
@@ -131,7 +137,7 @@ function createUser(): void {
 
     <section>
       <h2>Users</h2>
-      <button type="button" @click="usersQuery.refetch()">Reload</button>
+      <button type="button" @click="reload">Reload</button>
       <ul>
         <li v-for="user in users" :key="user.id">
           <button type="button" @click="showUser(user.id)">
