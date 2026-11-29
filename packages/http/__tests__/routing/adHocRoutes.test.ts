@@ -158,9 +158,27 @@ describe('ad-hoc routes', () => {
     expect(() => Route.api(appApi, (r) => [r.contract(users, UserController), r.get(42 as never, () => 'ok')])).toThrow(
       "[@laratype/http] Route.api: r.get('42'): the path must start with \"/\"",
     )
+    // Every non-string is refused as a path, never coerced or iterated as an array-like
+    for (const path of [null, undefined, {}, { length: 1e9 }, Number.NaN, Number.POSITIVE_INFINITY, ['/health']]) {
+      expect(() => Route.api(appApi, (r) => [r.contract(users, UserController), r.get(path as never, () => 'ok')])).toThrow(
+        'the path must start with "/"',
+      )
+    }
     expect(() => Route.api(appApi, (r) => [r.contract(users, UserController), r.post('/echo', undefined as never)])).toThrow(
       "[@laratype/http] Route.api: r.post('/echo') needs a handler function",
     )
+  })
+
+  it('reads a long, a non-ASCII or a control-character path as the string it is', () => {
+    const long = `/${'a'.repeat(10_000)}`
+    // A lone surrogate and a control character are path bytes here, not an error of the check
+    const odd = '/caf\u00e9/\uD800\u0007'
+    const built = Route.api(appApi, (r) => [
+      r.contract(users, UserController),
+      r.get(long, () => 'long'),
+      r.get(odd, () => 'odd'),
+    ])
+    expect(built.adHoc.map((entry) => entry.path)).toEqual([long, odd])
   })
 })
 
@@ -293,6 +311,12 @@ describe('the same-route check (H37 #322)', () => {
       "[@laratype/http] Route.api: r.get('/api/files/:path{.+}') can match the same requests as files.raw (GET /api/files/:id/raw)",
     )
     expect(() => Route.api(appApi, (r) => [r.contract(users, UserController), r.get('/health/:path{.+}', () => 'x')])).not.toThrow()
+    // An escaped slash is a `/` to the compiler: /:p{a\u002fb} answers the two-segment /a/b
+    const flat = defineContract()({ flat: endpoint.get('/b').response(anything) })
+    const flatApi = defineApi({ a: { contract: flat, path: '/a', scopes: [] } })
+    expect(() => Route.api(flatApi, (r) => [r.contract(flat, OkController), r.get('/:p{a\\u002fb}', () => 'shadowed')])).toThrow(
+      "[@laratype/http] Route.api: r.get('/:p{a\\u002fb}') can match the same requests as a.flat (GET /a/b)",
+    )
   })
 
   it('reads an empty segment as Hono does', () => {
@@ -315,6 +339,15 @@ describe('the same-route check (H37 #322)', () => {
     expect(() =>
       Route.api(appApi, (r) => [r.contract(users, UserController), r.get('/a//b', () => 'a'), r.get('/a/:x{[}/b', () => 'b')]),
     ).toThrow("[@laratype/http] Route.api: r.get('/a/:x{[}/b') can match the same requests as another r.get('/a//b')")
+  })
+
+  it('reads an optional expansion as Hono rebuilds it, so an empty segment is dropped', () => {
+    // Hono's checkOptionalParameter rebuilds /a//:x? from its segments: it registers /a and /a/:x, never /a//:x
+    const a = defineContract()({ show: endpoint.get('/:x').response(anything) })
+    const aApi = defineApi({ a: { contract: a, path: '/a', scopes: [] } })
+    expect(() => Route.api(aApi, (r) => [r.contract(a, OkController), r.get('/a//:x?', () => 'shadowed')])).toThrow(
+      "[@laratype/http] Route.api: r.get('/a//:x?') is the same route as a.show",
+    )
   })
 
   it('reads a non-last ? as part of the param name, as Hono does', () => {

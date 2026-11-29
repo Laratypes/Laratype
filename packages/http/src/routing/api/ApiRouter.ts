@@ -1,4 +1,5 @@
 import type { Context, Hono, Next } from "hono";
+import { checkOptionalParameter } from "hono/utils/url";
 import { API_NODE, apiRoutes, contractEndpoints, isApiNode, isApiRoot, isEndpoint } from "@laratype/contract";
 import type { API_ROOT, AnyContract, Api, ApiEntry, ApiRoute } from "@laratype/contract";
 import { MetaDataKey } from "@laratype/support";
@@ -673,43 +674,33 @@ const paramPattern = (segment: string): string | undefined => {
  */
 const isTailWildcard = (token: string, last: boolean) => last && token.endsWith("*");
 
+/**
+ * Whether a param's regex can match a `/`, which a path segment never holds: `\u002f` and `\x2f` are a slash to the
+ * compiler, so a textual heuristic can miss them. The probes complement `spansSegments`; an invalid pattern is read as
+ * able to match anything, as Hono refuses it at mount.
+ */
+const patternMatchesSlash = (pattern: string): boolean => {
+  try {
+    const regex = new RegExp(`^(?:${pattern})$`);
+    return ["a/b", "/", "a/", "/a", "//", "a//b"].some((probe) => regex.test(probe));
+  } catch {
+    return true;
+  }
+};
+
 /** Whether one token can match a different number of segments: a tail wildcard, or a regex param that can match `/`. */
 const spansTokens = (token: string, last: boolean): boolean => {
   if (isTailWildcard(token, last)) return true;
   const pattern = paramPattern(token);
-  return pattern !== undefined && spansSegments(pattern);
+  return pattern !== undefined && (spansSegments(pattern) || patternMatchesSlash(pattern));
 };
 
 /**
- * The registrations Hono builds for a path that ends with `?`: each optional param (`:id?`) drops it and every segment
- * after it, then Hono registers the full path with that param required (`/posts/:id?` → `/posts`, `/posts/:id`). A `?`
- * anywhere else stays in the param name, as Hono reads it.
+ * The registrations Hono builds for a path: `checkOptionalParameter` owns the expansion a path ending with `?` gets
+ * (`/posts/:id?` → `/posts`, `/posts/:id`), including its rebuild of the path, which drops an empty segment, while a
+ * path Hono registers as written keeps it (`/a//b`). A `?` anywhere else stays in the param name, as Hono reads it.
  */
-const pathRegistrations = (path: string): string[][] => {
-  const parts = pathSegments(path);
-  if (!path.endsWith("?") || !path.includes(":")) return [parts];
-  const out: string[][] = [];
-  const required: string[] = [];
-  for (const segment of parts) {
-    if (segment.startsWith(":") && segment.endsWith("?")) {
-      out.push([...required]);
-      required.push(segment.slice(0, -1));
-      out.push([...required]);
-    } else {
-      required.push(segment);
-    }
-  }
-  // As Hono's checkOptionalParameter dedupes its registrations: two optionals in a row add the middle one twice
-  const seen = new Set<string>();
-  return out.length
-    ? out.filter((registration) => {
-        const key = JSON.stringify(registration);
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      })
-    : [parts];
-};
+const pathRegistrations = (path: string): string[][] => (checkOptionalParameter(path) ?? [path]).map(pathSegments);
 
 /**
  * One Hono registration as a shape: param names dropped and a mid-path `?` read as a param, while a constrained pattern
