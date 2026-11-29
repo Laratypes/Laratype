@@ -1,5 +1,5 @@
 import type { Context, Hono, Next } from "hono";
-import { checkOptionalParameter } from "hono/utils/url";
+import { checkOptionalParameter, splitRoutingPath } from "hono/utils/url";
 import { API_NODE, apiRoutes, contractEndpoints, isApiNode, isApiRoot, isEndpoint } from "@laratype/contract";
 import type { API_ROOT, AnyContract, Api, ApiEntry, ApiRoute } from "@laratype/contract";
 import { MetaDataKey } from "@laratype/support";
@@ -628,28 +628,14 @@ const shapesOverlap = (left: string, right: string): boolean => {
 };
 
 /**
- * The path segments, keeping a `/` inside a regex pattern (`:file{.+/.+}`) in its segment, as the contract types do.
- * With `keepEmpty`, empty segments and a trailing `/` stay (`/a//b` → `["a", "", "b"]`), as Hono serves them; without
- * it they are dropped, as the route ranking and `routeShapes` read a path. The root path has no segment either way.
+ * The path segments exactly as Hono reads them: `splitRoutingPath` takes a group from a `{` to the FIRST `}` (no
+ * nesting, no escapes) before it splits on `/`, so `:file{.+/.+}` stays one segment and `:x{\{}/me` is two. With
+ * `keepEmpty`, empty segments and a trailing `/` stay (`/a//b` → `["a", "", "b"]`), as Hono serves them; without it
+ * they are dropped, as the route ranking and `routeShapes` read a path.
  */
 const splitPathSegments = (path: string, keepEmpty: boolean): string[] => {
-  if (path === "/" || path === "") return [];
-  const parts: string[] = [];
-  let depth = 0;
-  let current = "";
-  for (const char of path) {
-    if (char === "/" && depth === 0) {
-      parts.push(current);
-      current = "";
-      continue;
-    }
-    if (char === "{") depth++;
-    else if (char === "}") depth = Math.max(0, depth - 1);
-    current += char;
-  }
-  parts.push(current);
-  // The leading "/" is the first empty part, not a segment
-  return parts.slice(path.startsWith("/") ? 1 : 0).filter((segment) => keepEmpty || segment !== "");
+  const parts = splitRoutingPath(path);
+  return keepEmpty ? parts : parts.filter((segment) => segment !== "");
 };
 
 /** The segments of a path as Hono reads them: empty segments kept (`/a//b` is served apart from `/a/b`). */

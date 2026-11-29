@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
+import { splitRoutingPath } from 'hono/utils/url'
 import { Facade } from '@laratype/core'
 import { ModelBindingRegistry } from '@laratype/support'
 import { apiRoutes, defineApi, defineContract, endpoint } from '@laratype/contract'
@@ -322,6 +323,31 @@ describe('the same-route check (H37 #322)', () => {
     const slashApi = defineApi({ z: { contract: slash, path: '/zzz', scopes: [] } })
     expect(() => Route.api(slashApi, (r) => [r.contract(slash, OkController), r.get('/:p{zzz\\u002fa}', () => 'shadowed')])).toThrow(
       "[@laratype/http] Route.api: r.get('/:p{zzz\\u002fa}') can match the same requests as z.flat (GET /zzz/a)",
+    )
+  })
+
+  it('reads the groups Hono splits, nested braces and a class brace included', () => {
+    // Pin the Hono rule the check now reads: a group runs from { to the FIRST }, without nesting or escapes.
+    // A later Hono bump that changes it fails here instead of reopening the shadowing gap.
+    expect(splitRoutingPath('/api/users/:x{\\{}/me')).toEqual(['api', 'users', ':x{\\{}', 'me'])
+    expect(splitRoutingPath('/api/users/:x{[}]}/me')).toEqual(['api', 'users', ':x{[}]}', 'me'])
+    // Without the first-} rule the nested-brace route reads as three segments and misses /api/users/:a/:b
+    const nested = defineContract()({ show: endpoint.get('/:a/:b').response(anything) })
+    const nestedApi = defineApi({ n: { contract: nested, path: '/api/users', scopes: [] } })
+    expect(() =>
+      Route.api(nestedApi, (r) => [r.contract(nested, OkController), r.get('/api/users/:x{\\{}/me', () => 'shadowed')]),
+    ).toThrow("[@laratype/http] Route.api: r.get('/api/users/:x{\\{}/me') can match the same requests as n.show (GET /api/users/:a/:b)")
+    // A } inside a class ends the group too; the route still splits as Hono serves it
+    const cls = defineContract()({ show: endpoint.get('/:a/:b').response(anything) })
+    const clsApi = defineApi({ c: { contract: cls, path: '/api/users', scopes: [] } })
+    expect(() => Route.api(clsApi, (r) => [r.contract(cls, OkController), r.get('/api/users/:x{[}]}/me', () => 'shadowed')])).toThrow(
+      "[@laratype/http] Route.api: r.get('/api/users/:x{[}]}/me') can match the same requests as c.show (GET /api/users/:a/:b)",
+    )
+    // A `/` inside a group stays in its segment, and spansSegments still reads the pattern as spanning
+    const grouped = defineContract()({ show: endpoint.get('/:x/:y').response(anything) })
+    const groupedApi = defineApi({ g: { contract: grouped, path: '/a', scopes: [] } })
+    expect(() => Route.api(groupedApi, (r) => [r.contract(grouped, OkController), r.get('/a/:p{.+/.+}', () => 'shadowed')])).toThrow(
+      "[@laratype/http] Route.api: r.get('/a/:p{.+/.+}') can match the same requests as g.show (GET /a/:x/:y)",
     )
   })
 
