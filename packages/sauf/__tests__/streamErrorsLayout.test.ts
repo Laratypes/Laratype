@@ -103,6 +103,25 @@ describe("guardStreamErrors adapter layout check", () => {
     expect(report).not.toHaveBeenCalled();
   });
 
+  it.each([101, 204, 205, 304])("leaves a %s response with a stream body untouched", async (status) => {
+    const guardStreamErrors = await loadGuard();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("kept;"));
+        controller.close();
+      },
+    });
+    const response = { status, headers: {}, body } as unknown as Response;
+    const outgoing = Object.assign(new EventEmitter(), { destroyed: false, destroy: vi.fn() });
+    const fetchCallback = guardStreamErrors(() => response, vi.fn());
+
+    const res = await fetchCallback(new NativeRequest("http://localhost/"), { outgoing } as never);
+
+    expect(res).toBe(response);
+    // Never read, never locked: the adapter sends it as the handler built it
+    expect(await new Native(res.body).text()).toBe("kept;");
+  });
+
   it("falls back for one response when the rebuild throws, leaves its body usable, and guards again", async () => {
     let calls = 0;
     // Throws on the rebuild, after the validation passed and guardBody installed its reader (call 1)
