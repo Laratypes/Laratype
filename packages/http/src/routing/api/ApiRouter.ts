@@ -660,29 +660,11 @@ const paramPattern = (segment: string): string | undefined => {
  */
 const isTailWildcard = (token: string, last: boolean) => last && token.endsWith("*");
 
-/** A slash written as an escape: `\/`, `\u002f` (`\u{2f}` too), `\x2f`, or an octal `\57` (`\057`). */
-const SLASH_ESCAPE = /\\\/|\\u\{?0*2f\}?|\\x0*2f|\\0*57/i;
-
-/**
- * Whether a param's regex can match a `/`, which a path segment never holds: an escape can spell it, and a class range
- * can include it without a textual `/`. The escape check and the probes complement `spansSegments`; an invalid pattern
- * is read as able to match anything, as Hono refuses it at mount.
- */
-const patternMatchesSlash = (pattern: string): boolean => {
-  if (SLASH_ESCAPE.test(pattern)) return true;
-  try {
-    const regex = new RegExp(`^(?:${pattern})$`);
-    return ["a/b", "/", "a/", "/a", "//", "a//b"].some((probe) => regex.test(probe));
-  } catch {
-    return true;
-  }
-};
-
 /** Whether one token can match a different number of segments: a tail wildcard, or a regex param that can match `/`. */
 const spansTokens = (token: string, last: boolean): boolean => {
   if (isTailWildcard(token, last)) return true;
   const pattern = paramPattern(token);
-  return pattern !== undefined && (spansSegments(pattern) || patternMatchesSlash(pattern));
+  return pattern !== undefined && spansSegments(pattern);
 };
 
 /**
@@ -980,8 +962,127 @@ const warnUnenforced = (routes: readonly RouteEntry[]) => {
   console.warn(`[@laratype/http] Route.api: ${UNENFORCED_NOTICE}, so these routes skip those checks: ${list.join(", ")}`);
 };
 
-/** Whether a param pattern can match `/`: an unescaped `.`, a `/`, a negated class `[^...]`, or `\S`, `\W`, `\D`. */
-const spansSegments = (pattern: string) => /(^|[^\\])\.|\/|\[\^|\\[SWD]/.test(pattern);
+/**
+ * Whether a param pattern can match `/` (H37 #322). A pattern counts as one segment only when every piece is
+ * allowlisted: a literal character other than `/`, `\d`, `\w`, an escaped literal character, a non-negated class whose
+ * items and ranges all exclude `/`, a quantifier, an anchor, or a group/alternation whose parts pass. Everything else
+ * counts as spanning: an unescaped `.`, a negated class, `\s`, `\S`, `\W`, `\D`, an unknown escape (`\x2c`, `\u002f`,
+ * `\1`), a lookaround, a backreference and any construct this walk does not recognize. The overlap check and
+ * `segmentRank` both call it, so a spanning route is never ranked before the contract route it can answer.
+ */
+const spansSegments = (pattern: string): boolean => {
+  const SLASH = 0x2f;
+  const isDigit = (char: string | undefined) => char !== undefined && char >= "0" && char <= "9";
+
+  /** One class item: a literal code point, the `\d`/`\w` class, or a piece that may match `/`. */
+  type ClassItem = { readonly kind: "char"; readonly code: number } | { readonly kind: "class" } | { readonly kind: "unknown" };
+
+  /** Reads one class item; a letter/digit escape other than `\d`/`\w` and `/` is unknown, as is `\/`. */
+  const readClassItem = (at: number): { readonly item: ClassItem; readonly next: number } => {
+    const char = pattern[at]!;
+    if (char === "\\") {
+      const escaped = pattern[at + 1];
+      if (escaped === undefined) return { item: { kind: "unknown" }, next: pattern.length };
+      if (escaped === "d" || escaped === "w") return { item: { kind: "class" }, next: at + 2 };
+      if (/[A-Za-z0-9]/.test(escaped) || escaped === "/") return { item: { kind: "unknown" }, next: at + 2 };
+      return { item: { kind: "char", code: escaped.codePointAt(0)! }, next: at + 2 };
+    }
+    const code = pattern.codePointAt(at)!;
+    if (code === SLASH) return { item: { kind: "unknown" }, next: at + 1 };
+    return { item: { kind: "char", code }, next: at + (code > 0xffff ? 2 : 1) };
+  };
+
+  /** The index after a class, or -1 when it is negated, malformed or may include `/` by its endpoints. */
+  const classEnd = (start: number): number => {
+    if (pattern[start] === "^") return -1;
+    if (pattern[start] === "]") return start + 1;
+    let at = start;
+    while (at < pattern.length) {
+      const first = readClassItem(at);
+      if (first.item.kind === "unknown") return -1;
+      at = first.next;
+      if (pattern[at] === "-" && at + 1 < pattern.length && pattern[at + 1] !== "]") {
+        const second = readClassItem(at + 1);
+        if (first.item.kind !== "char" || second.item.kind !== "char") return -1;
+        // `[,-0]` and `[.-/]` include U+002F; a reversed range is invalid, so read it as spanning too
+        if (first.item.code > second.item.code || (first.item.code <= SLASH && SLASH <= second.item.code)) return -1;
+        at = second.next;
+      }
+      if (pattern[at] === "]") return at + 1;
+    }
+    return -1;
+  };
+
+  /** The index after a quantifier, or -1 when a brace does not spell `{n}`, `{n,}` or `{n,m}`. */
+  const quantifierEnd = (at: number): number => {
+    let index = at + 1;
+    if (!isDigit(pattern[index])) return -1;
+    while (isDigit(pattern[index])) index++;
+    if (pattern[index] === "}") return index + 1;
+    if (pattern[index] !== ",") return -1;
+    index++;
+    while (isDigit(pattern[index])) index++;
+    return pattern[index] === "}" ? index + 1 : -1;
+  };
+
+  /** One sequence up to `|`, `)` or the end, or -1 when a piece may match `/` or is not recognized. */
+  const sequenceEnd = (start: number): number => {
+    let at = start;
+    while (at < pattern.length) {
+      const char = pattern[at]!;
+      if (char === "|" || char === ")") return at;
+      if (char === "\\") {
+        const escaped = pattern[at + 1];
+        if (escaped === undefined) return -1;
+        if (escaped !== "d" && escaped !== "w" && (/[A-Za-z0-9]/.test(escaped) || escaped === "/")) return -1;
+        at += 2;
+        continue;
+      }
+      if (char === "[") {
+        at = classEnd(at + 1);
+        if (at < 0) return -1;
+        continue;
+      }
+      if (char === "(") {
+        // A plain group or a non-capturing `(?:`; a lookaround, a named group and every other `(?` may span
+        if (pattern[at + 1] === "?") {
+          if (pattern[at + 2] !== ":") return -1;
+          at += 3;
+        } else at += 1;
+        at = alternationEnd(at, true);
+        if (at < 0) return -1;
+        at += 1;
+        continue;
+      }
+      if (char === "." || char === "/" || char === "]" || char === "}") return -1;
+      if (char === "{") {
+        at = quantifierEnd(at);
+        if (at < 0) return -1;
+        continue;
+      }
+      // A literal character other than `/`, an anchor, or a quantifier; none of them can match a slash
+      at += 1;
+    }
+    return at;
+  };
+
+  /** Every alternative of one level; the index at the closing `)` (or the end), or -1 when any part may span. */
+  function alternationEnd(start: number, inGroup: boolean): number {
+    let at = start;
+    for (;;) {
+      at = sequenceEnd(at);
+      if (at < 0) return -1;
+      if (at >= pattern.length) return inGroup ? -1 : at;
+      if (pattern[at] === "|") {
+        at += 1;
+        continue;
+      }
+      return inGroup ? at : -1;
+    }
+  }
+
+  return alternationEnd(0, false) < 0;
+};
 
 /**
  * 0 for a static segment, 0.5 for a param constrained to one segment (`:id{[0-9]+}`, more specific than a plain one),

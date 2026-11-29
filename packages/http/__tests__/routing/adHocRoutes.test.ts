@@ -351,6 +351,46 @@ describe('the same-route check (H37 #322)', () => {
     )
   })
 
+  it('proves a regex param single-segment instead of detecting spans', () => {
+    // Security: [,-0] is 0x2C-0x30 and includes 0x2F, so acme[,-0]members can answer acme/members
+    const orgs = defineContract()({ show: endpoint.get('/:org/members').response(anything) })
+    const orgsApi = defineApi({ orgs: { contract: orgs, path: '/api', scopes: [] } })
+    // Route.api refuses the pair, so registrationOrder is never reached with the ad-hoc route first
+    expect(() => Route.api(orgsApi, (r) => [r.contract(orgs, OkController), r.get('/api/:p{acme[,-0]members}', () => 'shadowed')])).toThrow(
+      "[@laratype/http] Route.api: r.get('/api/:p{acme[,-0]members}') can match the same requests as orgs.show (GET /api/:org/members)",
+    )
+    expect(() => Route.api(appApi, (r) => [r.contract(users, UserController), r.get('/api/:p{users[,-0]me}', () => 'shadowed')])).toThrow(
+      "[@laratype/http] Route.api: r.get('/api/:p{users[,-0]me}') can match the same requests as users.show (GET /api/users/:id)",
+    )
+    // A class range that holds `/` is spanning, whatever its endpoints look like
+    const flat = defineContract()({ show: endpoint.get('/a/b').response(anything) })
+    const flatApi = defineApi({ flat: { contract: flat, path: '/api', scopes: [] } })
+    for (const pattern of ['a[.-/]b', 'a[\\x2c-\\x30]b', 'a[!-~]b', 'a[--0]b']) {
+      const path = `/api/:p{${pattern}}` as `/${string}`
+      expect(() => Route.api(flatApi, (r) => [r.contract(flat, OkController), r.get(path, () => 'shadowed')])).toThrow(
+        `[@laratype/http] Route.api: r.get('${path}') can match the same requests as flat.show (GET /api/a/b)`,
+      )
+    }
+    // A negated class may match `/`
+    expect(() => Route.api(flatApi, (r) => [r.contract(flat, OkController), r.get('/api/:p{a[^x]b}', () => 'shadowed')])).toThrow(
+      "[@laratype/http] Route.api: r.get('/api/:p{a[^x]b}') can match the same requests as flat.show (GET /api/a/b)",
+    )
+    // An alternation is single-segment only when every alternative is; [,-0] may match `/`
+    expect(() => Route.api(orgsApi, (r) => [r.contract(orgs, OkController), r.get('/api/:p{a|[,-0]}', () => 'shadowed')])).toThrow(
+      "[@laratype/http] Route.api: r.get('/api/:p{a|[,-0]}') can match the same requests as orgs.show (GET /api/:org/members)",
+    )
+  })
+
+  it('accepts a regex param whose pattern is proven single-segment', () => {
+    // The contract is two segments; a false spanning read would refuse these three-segment ad-hoc routes
+    const list = defineContract()({ index: endpoint.get('/').response(anything) })
+    const listApi = defineApi({ list: { contract: list, path: '/api/users', scopes: [] } })
+    for (const pattern of ['\\d+', '[a-z0-9-]+', '[a-z-0]+', '[-a]+', '[\\d-]+', '[A-Za-z_]\\w*', '\\d{4}', 'v\\d+', '(?:json|xml)']) {
+      const path = `/api/users/:p{${pattern}}` as `/${string}`
+      expect(() => Route.api(listApi, (r) => [r.contract(list, OkController), r.get(path, () => 'ok')])).not.toThrow()
+    }
+  })
+
   it('reads an empty segment as Hono does', () => {
     // Hono serves /a//b and /a/b separately: an empty segment is not dropped from the registration
     const flat = defineContract()({ flat: endpoint.get('/b').response(anything) })
