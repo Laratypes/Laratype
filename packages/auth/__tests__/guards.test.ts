@@ -506,15 +506,19 @@ describe('passport middleware (A7 #338 round 2)', () => {
     { request: requestOf(body), user: undefined, modelBindings: {}, container } as any,
     async () => {
       const nextCalls: unknown[] = []
+      // The pipeline's rule: an `Error` is the error path; anything else means the handler ran
+      let handlerRan = false
       const next = (value?: unknown) => {
         nextCalls.push(value)
+        if (value instanceof Error) return value
+        handlerRan = true
         return { user: ContextApi.getUser(), next: value }
       }
       const middleware = await Passport.authenticate(strategy, options)
       const result = await (middleware as any)({} as any, next)
-      return { result, nextCalls }
+      return { result, nextCalls, handlerRan }
     },
-  ) as Promise<{ result: any, nextCalls: unknown[] }>
+  ) as Promise<{ result: any, nextCalls: unknown[], handlerRan: boolean }>
 
   /** Fails after `ms` instead of hanging the suite when a request never settles. */
   const within = <T>(promise: Promise<T>, ms = 1000) => new Promise<T>((resolve, reject) => {
@@ -715,6 +719,120 @@ describe('passport middleware (A7 #338 round 2)', () => {
     finally {
       setUser.mockRestore()
     }
+  })
+
+  describe('error normalization (A7 #338)', () => {
+    const failures: Array<[string, { authenticate: (this: any) => unknown }, string]> = [
+      ['a synchronous throw of a string', { authenticate() { throw 'bad token' } }, 'bad token'],
+      ['an async throw of a string', { async authenticate() { await null; throw 'bad token' } }, 'bad token'],
+      ['a thrown object', { authenticate() { throw { status: 401 } } }, 'Authentication strategy failed'],
+      ['a rejection with undefined', { authenticate() { return Promise.reject() } }, 'Authentication strategy failed'],
+      ['this.error(string)', { authenticate(this: any) { this.error('x') } }, 'x'],
+      ['this.error(undefined)', { authenticate(this: any) { this.error(undefined) } }, 'Authentication strategy failed'],
+    ]
+
+    it.each(failures)('normalizes %s to an Error before next()', async (_name, strategy, message) => {
+      const { container } = await boot()
+      ;(container.make(PASSPORT) as any).use('non-error', strategy)
+      const { nextCalls, handlerRan } = await run(container, 'non-error')
+      // The pipeline's error path ran and the handler did not
+      expect(nextCalls).toHaveLength(1)
+      expect(nextCalls[0]).toBeInstanceOf(Error)
+      expect((nextCalls[0] as Error).message).toBe(message)
+      expect(handlerRan).toBe(false)
+    })
+
+    it('calls a throwing success callback once and sends an Error to next()', async () => {
+      const { container } = await boot()
+      ;(container.make(PASSPORT) as any).use('callback-throws', { authenticate(this: any) { this.success({ id: 3 }) } })
+      const callback = vi.fn(() => { throw new Error('callback boom') })
+      const { nextCalls, handlerRan } = await run(container, 'callback-throws', {}, callback)
+      // The callback decides the answer itself: its throw takes the error path, without a second call
+      expect(callback).toHaveBeenCalledTimes(1)
+      expect(nextCalls).toHaveLength(1)
+      expect(nextCalls[0]).toBeInstanceOf(Error)
+      expect((nextCalls[0] as Error).message).toBe('callback boom')
+      expect(handlerRan).toBe(false)
+    })
+
+    it('gives an error callback the raw value and does not call it again when it throws', async () => {
+      const { container } = await boot()
+      ;(container.make(PASSPORT) as any).use('error-callback-throws', { authenticate(this: any) { this.error('x') } })
+      const callback = vi.fn(() => { throw new Error('callback boom') })
+      const { nextCalls } = await run(container, 'error-callback-throws', {}, callback)
+      expect(callback).toHaveBeenCalledTimes(1)
+      expect(callback).toHaveBeenCalledWith('x')
+      expect(nextCalls).toHaveLength(1)
+      expect(nextCalls[0]).toBeInstanceOf(Error)
+      expect((nextCalls[0] as Error).message).toBe('callback boom')
+    })
+
+    it('does not swallow a next() that throws on the error path', async () => {
+      const { container } = await boot()
+      ;(container.make(PASSPORT) as any).use('next-throws', { authenticate() { throw 'bad token' } })
+      const thrown = new Error('next boom')
+      const nextCalls: unknown[] = []
+      const next = (value?: unknown) => {
+        nextCalls.push(value)
+        throw thrown
+      }
+      const call = ContextApi.run(
+        { request: requestOf({}), user: undefined, modelBindings: {}, container } as any,
+        async () => {
+          const middleware = await Passport.authenticate('next-throws', {})
+          return (middleware as any)({} as any, next)
+        },
+      ) as unknown as Promise<unknown>
+      await expect(call).rejects.toBe(thrown)
+      expect(nextCalls).toHaveLength(1)
+      expect(nextCalls[0]).toBeInstanceOf(Error)
+      expect((nextCalls[0] as Error).message).toBe('bad token')
+    })
+
+    it("ignores a rejection after fail(), so the next name's success stands", async () => {
+      const { container } = await boot()
+      const instance = container.make(PASSPORT) as any
+      let rejectFirst!: (error: unknown) => void
+      let releaseSecond!: () => void
+      let secondStarted!: () => void
+      const started = new Promise<void>((resolve) => { secondStarted = resolve })
+      const release = new Promise<void>((resolve) => { releaseSecond = resolve })
+      instance.use('fail-then-reject', {
+        authenticate(this: any) {
+          const pending = new Promise((_, reject) => { rejectFirst = reject })
+          this.fail({ message: 'first failed' })
+          return pending
+        },
+      })
+      instance.use('second-slow', {
+        authenticate(this: any) {
+          secondStarted()
+          // The continuation keeps this request's store, so the success logs its user in
+          return release.then(() => { this.success({ id: 2 }) })
+        },
+      })
+
+      const pending = run(container, ['fail-then-reject', 'second-slow'])
+      await started
+      // The first layer rejects while the second is still running: the late rejection must not override the success
+      rejectFirst(new Error('late boom'))
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      releaseSecond()
+      const { result, nextCalls, handlerRan } = await within(pending)
+      expect(result.user).toMatchObject({ id: 2 })
+      expect(nextCalls).toHaveLength(1)
+      expect(handlerRan).toBe(true)
+    })
+
+    it('passes an Error failure through as the same instance', async () => {
+      const { container } = await boot()
+      const error = new Error('db')
+      ;(container.make(PASSPORT) as any).use('error-instance', { authenticate() { throw error } })
+      const { nextCalls, handlerRan } = await run(container, 'error-instance')
+      expect(nextCalls).toHaveLength(1)
+      expect(nextCalls[0]).toBe(error)
+      expect(handlerRan).toBe(false)
+    })
   })
 })
 

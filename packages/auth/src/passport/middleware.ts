@@ -16,6 +16,14 @@ export const storeManagement = new StoreManagement();
 /** The instance a strategy name resolves on: the app's, else the module-global (A7 #338 round 1). */
 type StrategyLookup = (name: string) => any;
 
+/** A strategy failure reaches `next()` as an `Error`: the pipeline's error path takes `Error` instances. */
+const toError = (value: unknown): Error => value instanceof Error
+  ? value
+  : new Error(
+      typeof value === 'string' && value !== '' ? value : 'Authentication strategy failed',
+      { cause: value },
+    );
+
 /**
  * The Hono adapter of `passport.authenticate()` (A7 #338). `Passport.authenticate()` calls it for the instance that has
  * each name, so both a guard strategy and a 0.5 strategy registered on the module-global run the same middleware
@@ -25,7 +33,7 @@ type StrategyLookup = (name: string) => any;
  * Every request runs its own strategy object (`Object.create` of the registered one), so overlapping requests never
  * overwrite each other's `success`/`fail`/`error`/`redirect`/`pass` callbacks. Each layer settles once, a synchronous
  * throw or an async strategy's rejection reaches `next(err)` (or the callback), and `pass()` continues without logging
- * a user in (A7 #338 round 2).
+ * a user in (A7 #338 round 2). A non-`Error` strategy failure is normalized to an `Error` before `next()` (A7 #338).
  */
 export const authenticate = (
   passport: any,
@@ -44,30 +52,36 @@ export const authenticate = (
   const layers: Array<string | Strategy> = Array.isArray(name) ? name : [name];
 
   return (req: any, res: Response, next: NextHandler) => {
-    return new Promise((resolve) => {
+    return new Promise((resolve, rejectPromise) => {
       let settled = false;
       const finish = (value: unknown) => {
         if (settled) return;
         settled = true;
         resolve(value);
       };
-      // The error path (`next(err)` or the callback), shared by an unknown name, a throw and an async rejection. It
-      // never throws itself: a settled request is left alone, and a throwing `next`/callback still lets it settle.
+      // The error path's `next(err)` always gets an `Error`. A `next` that throws settles the request as a rejection; it
+      // never resolves `undefined` silently.
+      const sendError = (error: unknown) => {
+        if (settled) return;
+        try {
+          finish(next(toError(error) as any));
+        } catch (thrown) {
+          settled = true;
+          rejectPromise(thrown);
+        }
+      };
+      // The callback decides for itself, so it gets the raw value. When it throws, the request takes the error path and
+      // the callback is not called again.
       const reject = (error: any) => {
         if (settled) return;
         if (callback) {
           try {
             return finish(callback(error));
           } catch (thrown) {
-            if (settled) return;
-            try { return finish(next(thrown as any)); } catch { return finish(undefined); }
+            return sendError(thrown);
           }
         }
-        try {
-          return finish(next(error));
-        } catch {
-          return finish(undefined);
-        }
+        sendError(error);
       };
       let lastFailure: { challenge?: any; status?: any } = {};
 
@@ -111,7 +125,11 @@ export const authenticate = (
         strategy.success = (user: any, info: any) => decide(() => {
           login(user);
           if (callback) {
-            finish(callback(user, info));
+            try {
+              finish(callback(user, info));
+            } catch (thrown) {
+              sendError(thrown);
+            }
             return;
           }
           finish(next(req));
@@ -126,13 +144,8 @@ export const authenticate = (
           attempt(index + 1);
         });
 
-        strategy.error = (error: any) => decide(() => {
-          if (callback) {
-            finish(callback(error));
-            return;
-          }
-          finish(next(error));
-        });
+        // A strategy's error() takes the callback/next error path, with the raw value for a callback
+        strategy.error = (error: any) => decide(() => reject(error));
 
         strategy.redirect = (url: string, status: RedirectStatusCode) => decide(() => finish(redirect(url, status)));
 
@@ -141,8 +154,13 @@ export const authenticate = (
 
         try {
           const result = strategy.authenticate(req, options);
-          // An async strategy's rejection takes the same error path as a throw: leaving it unobserved hangs the request
-          if (result && typeof result.then === 'function') result.then(undefined, reject);
+          // An async strategy's rejection takes the same error path as a throw: leaving it unobserved hangs the request.
+          // A rejection once this layer already decided is ignored, so a later name's result stands.
+          if (result && typeof result.then === 'function') {
+            result.then(undefined, (error: unknown) => {
+              if (!decided) reject(error);
+            });
+          }
         } catch (error) {
           // A synchronous throw must fail the request, never hang it (A7 #338 round 2)
           reject(error);
