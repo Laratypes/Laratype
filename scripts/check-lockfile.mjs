@@ -1,8 +1,8 @@
 // @ts-check
 // Checks the supply-chain inputs of bun.lock and the workspace manifests (B14 #189):
 //  1. parse bun.lock as JSONC and require every packages entry to be a plain semver
-//     (or workspace:) ref whose [0] name matches the key, an empty registry slot, and a
-//     four-element tuple with a real sha512- digest at index 3;
+//     (or workspace:) ref whose [0] name matches the key (or is a pinned alias), an empty
+//     registry slot, and a four-element tuple with a real sha512- digest at index 3;
 //  2. keep a text scan for non-registry sources as a second layer;
 //  3. scan the manifests derived from workspaces.packages (dir and dir/*), plus
 //     resolutions, workspaces.catalog and workspaces.catalogs.*; an npm: alias fails;
@@ -18,7 +18,8 @@
 // 10. a missing node_modules is a warning locally and an error in CI, because the
 //     install-script check cannot run without it;
 // 11. a workspace directory, glob base or package.json that realpathSync resolves outside
-//     the repository is refused before it is listed or read.
+//     the repository is refused before it is listed or read; a dir/* entry must be a real
+//     directory (lstat), not a symlink.
 // Usage: bun run check:lockfile
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
@@ -44,6 +45,29 @@ const ALLOWED_DEFAULT_TRUSTED = /** @type {{ id: string, reason: string }[]} */ 
   {
     id: 'esbuild@0.25.9',
     reason: 'Nested esbuild under tsx; Bun default-runs the same postinstall, so it needs the same name@version approval.',
+  },
+])
+// Bun keys an npm: alias by the alias name and writes the resolved package in [0]. These three
+// come from @isaacs/cliui's dependencies (a transitive package); each is pinned by key, [0] and
+// [3], so a changed version, name or digest needs a new review.
+const ALLOWED_LOCK_ALIASES = /** @type {{ key: string, resolved: string, integrity: string, reason: string }[]} */ ([
+  {
+    key: 'string-width-cjs',
+    resolved: 'string-width@4.2.3',
+    integrity: 'sha512-wKyQRQpjJ0sIp62ErSZdGsjMJWsap5oRNihHhu6G7JVO/9jIB6UyevL+tXuOqrng8j/cxKTWyWUwvSTriiZz/g==',
+    reason: 'From @isaacs/cliui dependency "string-width-cjs": "npm:string-width@^4.2.0".',
+  },
+  {
+    key: 'strip-ansi-cjs',
+    resolved: 'strip-ansi@6.0.1',
+    integrity: 'sha512-Y38VPSHcqkFrCpFnQ9vuSXmquuv5oXOKpGeT6aGrr3o3Gc9AlVa6JBfUSOCnbxGGZF+/0ooI7KrPuUSztUdU5A==',
+    reason: 'From @isaacs/cliui dependency "strip-ansi-cjs": "npm:strip-ansi@^6.0.1".',
+  },
+  {
+    key: 'wrap-ansi-cjs',
+    resolved: 'wrap-ansi@7.0.0',
+    integrity: 'sha512-YVGIj2kamLSTxw6NsZjoBxfSwsn0ycdesmc4p+Q21c5zPuZ1pl+NfxVdxPtdHvmNVOQ6XSYG4AUtyt/Fi7D16Q==',
+    reason: 'From @isaacs/cliui dependency "wrap-ansi-cjs": "npm:wrap-ansi@^7.0.0".',
   },
 ])
 // Paths are relative to the repository root and use forward slashes. Empty today; add an
@@ -384,6 +408,9 @@ const workspaceManifests = (targetRoot, realRoot, rootPkg, errors) => {
       if (realBase === undefined) continue
       let found = 0
       for (const entry of readdirSync(realBase, { withFileTypes: true })) {
+        // The dirent type is the lstat type: a symlinked directory does not register as a
+        // workspace, even when it resolves inside the repository.
+        if (!entry.isDirectory()) continue
         const manifest = path.join(base, entry.name, 'package.json')
         if (!existsSync(manifest)) continue
         const directory = path.join(base, entry.name)
@@ -502,41 +529,6 @@ const checkWorkspaceReference = (name, directory, declared, errors) => {
 }
 
 /**
- * The npm: aliases the lock's own dependency metadata declares: the alias name and the package it
- * resolves to. Bun writes the resolved name in [0] under the alias key ("string-width-cjs" ->
- * "string-width@4.2.3"), so only an identity change the lock explains this way may pass.
- * @param {Record<string, any>} lock
- * @returns {Map<string, string>}
- */
-const lockAliases = (lock) => {
-  /** @type {Map<string, string>} */
-  const aliases = new Map()
-  /** @param {unknown} metadata */
-  const visit = (metadata) => {
-    if (!isObject(metadata)) return
-    for (const field of DEPENDENCY_FIELDS) {
-      const map = metadata[field]
-      if (!isObject(map)) continue
-      for (const [name, spec] of Object.entries(map)) {
-        if (typeof spec !== 'string' || !spec.startsWith('npm:')) continue
-        const target = splitNameAndRef(spec.slice('npm:'.length))
-        if (target !== undefined) aliases.set(name, target.name)
-      }
-    }
-  }
-  if (isObject(lock.packages)) {
-    for (const value of Object.values(lock.packages)) {
-      if (Array.isArray(value)) visit(value[2])
-    }
-  }
-  if (isObject(lock.workspaces)) {
-    for (const metadata of Object.values(lock.workspaces)) visit(metadata)
-  }
-  visit(lock)
-  return aliases
-}
-
-/**
  * @param {Record<string, any>} lock
  * @param {Set<string>} declaredWorkspaces
  * @param {string[]} errors
@@ -547,7 +539,6 @@ const checkLockEntries = (lock, declaredWorkspaces, errors) => {
     errors.push('bun.lock: "packages" is missing or not an object')
     return { entries: 0, integrity: 0, workspace: 0, packages: [] }
   }
-  const aliases = lockAliases(lock)
   let entries = 0
   let integrity = 0
   let workspace = 0
@@ -572,9 +563,13 @@ const checkLockEntries = (lock, declaredWorkspaces, errors) => {
     const { name: packageName, ref } = parsed
     const context = `bun.lock: packages.${name}:`
     const expectedName = packageNameFromKey(name)
-    if (packageName !== expectedName && aliases.get(expectedName) !== packageName) {
-      errors.push(`${context} resolves "${packageName}", but its key names "${expectedName}"`)
-      continue
+    if (packageName !== expectedName) {
+      const allowed = ALLOWED_LOCK_ALIASES.find(entry =>
+        entry.key === name && entry.resolved === first && entry.integrity === value[3])
+      if (allowed === undefined) {
+        errors.push(`${context} resolves "${first}", but its key names "${expectedName}"; review it, then add it to ALLOWED_LOCK_ALIASES`)
+        continue
+      }
     }
     if (ref.includes('@')) {
       errors.push(`${context} ref must not contain "@": ${JSON.stringify(ref)}`)

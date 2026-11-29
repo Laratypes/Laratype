@@ -44,6 +44,24 @@ const EMPTY_UNTRUSTED = [
 // Base64 of a 64-byte digest, the shape a real sha512 integrity has.
 const SHA512 = 'sha512-5M53BsOqcReBM10CEzSaGC4lddbxUMy9v+iLQ8GPQl2d27nb8yuN8GHr8JhtKZe3H3AIIBvsdZDfCqO8lqGa6Q=='
 
+// The three npm: aliases the repository lock carries, copied exactly from its entries.
+const STRING_WIDTH_ALIAS = {
+  key: 'string-width-cjs',
+  resolved: 'string-width@4.2.3',
+  integrity: 'sha512-wKyQRQpjJ0sIp62ErSZdGsjMJWsap5oRNihHhu6G7JVO/9jIB6UyevL+tXuOqrng8j/cxKTWyWUwvSTriiZz/g==',
+}
+const STRIP_ANSI_ALIAS = {
+  key: 'strip-ansi-cjs',
+  resolved: 'strip-ansi@6.0.1',
+  integrity: 'sha512-Y38VPSHcqkFrCpFnQ9vuSXmquuv5oXOKpGeT6aGrr3o3Gc9AlVa6JBfUSOCnbxGGZF+/0ooI7KrPuUSztUdU5A==',
+}
+const WRAP_ANSI_ALIAS = {
+  key: 'wrap-ansi-cjs',
+  resolved: 'wrap-ansi@7.0.0',
+  integrity: 'sha512-YVGIj2kamLSTxw6NsZjoBxfSwsn0ycdesmc4p+Q21c5zPuZ1pl+NfxVdxPtdHvmNVOQ6XSYG4AUtyt/Fi7D16Q==',
+}
+const REAL_LOCK_ALIASES = [STRING_WIDTH_ALIAS, STRIP_ANSI_ALIAS, WRAP_ANSI_ALIAS]
+
 const UNKNOWN_UNTRUSTED = [
   'bun pm untrusted v1.3.14 (0d9b296a)',
   'WARNING: the output format changed',
@@ -224,7 +242,8 @@ describe('check:lockfile', () => {
     writeLock(root, { '@swc/core': ['esbuild@0.25.0', '', {}, SHA512] })
     const result = checkLockfile({ root, untrustedOutput: '', defaultTrustedOutput })
     expect(result.ok).toBe(false)
-    expect(result.errors.join('\n')).toContain('packages.@swc/core: resolves "esbuild", but its key names "@swc/core"')
+    expect(result.errors.join('\n')).toContain('packages.@swc/core: resolves "esbuild@0.25.0", but its key names "@swc/core"')
+    expect(result.errors.join('\n')).toContain('ALLOWED_LOCK_ALIASES')
   })
 
   it.each([
@@ -238,15 +257,38 @@ describe('check:lockfile', () => {
     expect(result.ok).toBe(true)
   })
 
-  it('passes an alias the lock itself declares', () => {
+  it('passes the three allowlisted lock aliases', () => {
     const { root, defaultTrustedOutput } = fixture('clean')
-    writeLock(root, {
-      'left-pad-cjs': ['left-pad@1.3.0', '', {}, SHA512],
-      consumer: ['consumer@1.0.0', '', { dependencies: { 'left-pad-cjs': 'npm:left-pad@^1.3.0' } }, SHA512],
-    })
+    writeLock(root, Object.fromEntries(REAL_LOCK_ALIASES.map(alias => [alias.key, [alias.resolved, '', {}, alias.integrity]])))
     const result = checkLockfile({ root, untrustedOutput: '', defaultTrustedOutput })
     expect(result.errors).toEqual([])
     expect(result.ok).toBe(true)
+    expect(result.stats).toMatchObject({ entries: 3, integrity: 3 })
+  })
+
+  it.each([
+    ['another version', { ...STRING_WIDTH_ALIAS, resolved: 'string-width@4.2.4' }],
+    ['another name', { ...STRING_WIDTH_ALIAS, resolved: 'other-pad@4.2.3' }],
+    ['another integrity', { ...STRING_WIDTH_ALIAS, integrity: SHA512 }],
+  ])('fails an allowlisted alias key with %s', (_name, alias) => {
+    const { root, defaultTrustedOutput } = fixture('clean')
+    writeLock(root, { [alias.key]: [alias.resolved, '', {}, alias.integrity] })
+    const result = checkLockfile({ root, untrustedOutput: '', defaultTrustedOutput })
+    expect(result.ok).toBe(false)
+    expect(result.errors.join('\n')).toContain(`packages.${alias.key}: resolves "${alias.resolved}"`)
+    expect(result.errors.join('\n')).toContain('ALLOWED_LOCK_ALIASES')
+  })
+
+  it('fails a new alias declared only in lock metadata', () => {
+    const { root, defaultTrustedOutput } = fixture('clean')
+    writeLock(root, {
+      'left-pad-cjs': ['left-pad@1.3.0', '', {}, SHA512],
+      consumer: ['consumer@1.0.0', '', { dependencies: { 'left-pad-cjs': 'npm:left-pad@^1.3.0' } }, STRING_WIDTH_ALIAS.integrity],
+    })
+    const result = checkLockfile({ root, untrustedOutput: '', defaultTrustedOutput })
+    expect(result.ok).toBe(false)
+    expect(result.errors.join('\n')).toContain('packages.left-pad-cjs: resolves "left-pad@1.3.0"')
+    expect(result.errors.join('\n')).toContain('ALLOWED_LOCK_ALIASES')
   })
 
   it('passes a scoped name', () => {
@@ -676,6 +718,38 @@ describe('check:lockfile', () => {
       const result = checkLockfile({ root, untrustedOutput: '', defaultTrustedOutput: DEFAULT_TRUSTED_OUTPUT })
       expect(result.ok).toBe(false)
       expect(result.errors.join('\n')).toContain('pkg/package.json: resolves outside the repository')
+    }
+    finally {
+      removeLink(link)
+    }
+  })
+
+  it('does not register a symlinked directory as a dir/* workspace', (context) => {
+    const base = mkdtempSync(path.join(tmpdir(), 'laratype-check-lockfile-'))
+    roots.push(base)
+    const root = path.join(base, 'repo')
+    const target = path.join(root, 'linked-target')
+    mkdirSync(target, { recursive: true })
+    mkdirSync(path.join(root, 'packages', 'real'), { recursive: true })
+    writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'fixture', private: true, workspaces: { packages: ['packages/*'] } }))
+    writeLock(root, {})
+    writeFileSync(path.join(target, 'package.json'), JSON.stringify({
+      name: 'linked-target',
+      private: true,
+      dependencies: { evil: 'git://example.com/evil.git' },
+    }))
+    writeFileSync(path.join(root, 'packages', 'real', 'package.json'), JSON.stringify({ name: 'real-pkg', private: true }))
+    const link = path.join(root, 'packages', 'linked')
+    try {
+      linkDirectory(target, link)
+    }
+    catch (error) {
+      context.skip(`the OS refused to create a junction: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    try {
+      const result = checkLockfile({ root, untrustedOutput: '', defaultTrustedOutput: DEFAULT_TRUSTED_OUTPUT })
+      expect(result.errors).toEqual([])
+      expect(result.ok).toBe(true)
     }
     finally {
       removeLink(link)
