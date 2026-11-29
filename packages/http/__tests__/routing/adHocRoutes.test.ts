@@ -317,6 +317,12 @@ describe('the same-route check (H37 #322)', () => {
     expect(() => Route.api(flatApi, (r) => [r.contract(flat, OkController), r.get('/:p{a\\u002fb}', () => 'shadowed')])).toThrow(
       "[@laratype/http] Route.api: r.get('/:p{a\\u002fb}') can match the same requests as a.flat (GET /a/b)",
     )
+    // A literal prefix before the escaped slash is not one of the probes; the escape itself is enough
+    const slash = defineContract()({ flat: endpoint.get('/a').response(anything) })
+    const slashApi = defineApi({ z: { contract: slash, path: '/zzz', scopes: [] } })
+    expect(() => Route.api(slashApi, (r) => [r.contract(slash, OkController), r.get('/:p{zzz\\u002fa}', () => 'shadowed')])).toThrow(
+      "[@laratype/http] Route.api: r.get('/:p{zzz\\u002fa}') can match the same requests as z.flat (GET /zzz/a)",
+    )
   })
 
   it('reads an empty segment as Hono does', () => {

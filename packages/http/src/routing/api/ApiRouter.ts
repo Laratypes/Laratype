@@ -674,12 +674,16 @@ const paramPattern = (segment: string): string | undefined => {
  */
 const isTailWildcard = (token: string, last: boolean) => last && token.endsWith("*");
 
+/** A slash written as an escape: `\/`, `\u002f` (`\u{2f}` too), `\x2f`, or an octal `\57` (`\057`). */
+const SLASH_ESCAPE = /\\\/|\\u\{?0*2f\}?|\\x0*2f|\\0*57/i;
+
 /**
- * Whether a param's regex can match a `/`, which a path segment never holds: `\u002f` and `\x2f` are a slash to the
- * compiler, so a textual heuristic can miss them. The probes complement `spansSegments`; an invalid pattern is read as
- * able to match anything, as Hono refuses it at mount.
+ * Whether a param's regex can match a `/`, which a path segment never holds: an escape can spell it, and a class range
+ * can include it without a textual `/`. The escape check and the probes complement `spansSegments`; an invalid pattern
+ * is read as able to match anything, as Hono refuses it at mount.
  */
 const patternMatchesSlash = (pattern: string): boolean => {
+  if (SLASH_ESCAPE.test(pattern)) return true;
   try {
     const regex = new RegExp(`^(?:${pattern})$`);
     return ["a/b", "/", "a/", "/a", "//", "a//b"].some((probe) => regex.test(probe));
