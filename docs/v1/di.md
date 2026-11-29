@@ -28,7 +28,7 @@ Canonical API: the exports of `packages/core/src/index.ts`, `packages/sauf/src/d
 | [Request scope and scope bubbling](#request-scope-and-scope-bubbling) | merged @ 43aa6683 (PR [#327](https://github.com/Laratypes/Laratype/pull/327) → [#112](https://github.com/Laratypes/Laratype/issues/112), D6) |
 | [Boot-time graph diagnostics](#boot-time-graph-diagnostics) | planned → #113 |
 | [Container-backed registries and facades](#container-backed-registries-and-facades) | registries merged @ 714b11ba (PR [#362](https://github.com/Laratypes/Laratype/pull/362) → #114, D7); facades merged @ a6fb351; one app-container lookup (`ContextApi` and http included), label hardening and the class-key warning: PR [#428](https://github.com/Laratypes/Laratype/pull/428) @ 07858359; facade re-set and a warning for fakes dropped at the boot: merged @ 2f2d792d (PR [#409](https://github.com/Laratypes/Laratype/pull/409) → [#318](https://github.com/Laratypes/Laratype/issues/318), D11); `Hasher` (salted scrypt `make()`, plus `check()` / `needsRehash()` / `isHashed()`): proposed: PR [#346](https://github.com/Laratypes/Laratype/pull/346) @ 74b7e8245a6f86832f6d048bb6a62ed79a33011e; async `makeAsync()` / `checkAsync()`: proposed: PR [#393](https://github.com/Laratypes/Laratype/pull/393) @ 9fcf180c90f14c82afba0b2a143efe0a622ecf1b; `checkAsync()` also backs the dummy check of a login path that would otherwise skip scrypt (an unknown user, or a legacy or unparseable stored hash): proposed: PR [#396](https://github.com/Laratypes/Laratype/pull/396) @ 488eeb65fe1e856ca03e748aa044e5ff6c4cbc2c; dummy-hash key hardening and the one-class-per-format/cost rule proposed: PR [#403](https://github.com/Laratypes/Laratype/pull/403) @ 35fdcc6d3f80c086c9905f30d5c1fa3270136abc; the async `Model` credential cast, `Hash.trusted()` / `TrustedHash` / `isTrustedHash()` and the array/nested `findOneBy()` refusal: proposed: A8 [#350](https://github.com/Laratypes/Laratype/issues/350) in PR [#424](https://github.com/Laratypes/Laratype/pull/424) @ 5265573b |
-| [Bun build plugin](#bun-build-plugin) | merged @ a574d16c (PR [#324](https://github.com/Laratypes/Laratype/pull/324) → [#116](https://github.com/Laratypes/Laratype/issues/116), T4) |
+| [Bun build plugin](#bun-build-plugin) | merged @ a574d16c (PR [#324](https://github.com/Laratypes/Laratype/pull/324) → [#116](https://github.com/Laratypes/Laratype/issues/116), T4); optional peers stay out of the dist and `usesDi()` counts required peers: proposed, T6 [#328](https://github.com/Laratypes/Laratype/issues/328) @ 7c858edf |
 | [Method injection](#method-injection) | planned → #158 |
 | [Modules](#modules) | planned → #153 |
 
@@ -253,10 +253,10 @@ None of its own. Resolution errors come from the [Container](#container).
 ## DI transform
 
 ### Status
-merged @ 8dc389b (T1 [#101](https://github.com/Laratypes/Laratype/issues/101)). Snapshot and runtime tests merged @ d9e8df2 (T3 [#103](https://github.com/Laratypes/Laratype/issues/103)). The abstract-class flag is merged ([#101](https://github.com/Laratypes/Laratype/issues/101)). Wired into `sauf dev` by the [Vite plugin `laratype:di`](#vite-plugin-laratypedi), merged ([#102](https://github.com/Laratypes/Laratype/issues/102)). Not wired into `sauf build` yet (B2 [#126](https://github.com/Laratypes/Laratype/issues/126)). The framework package builds run it through the [Bun build plugin](#bun-build-plugin), merged @ a574d16c ([#116](https://github.com/Laratypes/Laratype/issues/116)).
+merged @ 8dc389b (T1 [#101](https://github.com/Laratypes/Laratype/issues/101)). Snapshot and runtime tests merged @ d9e8df2 (T3 [#103](https://github.com/Laratypes/Laratype/issues/103)). The abstract-class flag is merged ([#101](https://github.com/Laratypes/Laratype/issues/101)). Wired into `sauf dev` by the [Vite plugin `laratype:di`](#vite-plugin-laratypedi), merged ([#102](https://github.com/Laratypes/Laratype/issues/102)). Not wired into `sauf build` yet (B2 [#126](https://github.com/Laratypes/Laratype/issues/126)). The framework package builds run it through the [Bun build plugin](#bun-build-plugin), merged @ a574d16c ([#116](https://github.com/Laratypes/Laratype/issues/116)); the optional-peer rule (`optionalPeers`): proposed, T6 [#328](https://github.com/Laratypes/Laratype/issues/328) @ 7c858edf.
 
 ### Public API
-[`transform.ts` @ 8dc389b](https://github.com/Laratypes/Laratype/blob/8dc389b41cc4f862a3ec2cfcce71e7ca14b9683d/packages/sauf/src/di/transform.ts#L1-L95)
+[`transform.ts` @ 7c858edf](https://github.com/Laratypes/Laratype/blob/7c858edf1413dd5bdd135c0154501b8e870facb1/packages/sauf/src/di/transform.ts#L1-L103)
 
 ```ts
 export const DI_HELPER = '__laratype_deps';
@@ -265,6 +265,7 @@ export const DI_DEFAULT_CLASS_NAME = '__laratype_default';
 export interface DiTransformOptions {
   helperId?: string;        // module the helper is imported from; default 'virtual:laratype/di'
   injectNames?: string[];   // extra local names of the @Inject decorator
+  optionalPeers?: readonly string[];   // peers the consumer may not install: a type imported from one gets no thunk
 }
 export interface DiTransformResult { code: string; map: SourceMap }   // magic-string SourceMap
 export function transformDi(code: string, id: string, options?: DiTransformOptions): DiTransformResult | null;
@@ -294,6 +295,7 @@ __laratype_deps(Notifier, [() => MAILER, { unresolved: "string", index: 1 }, () 
   |---|---|
   | `@Inject(TOKEN)` (direct, aliased `Inject as X`, `ns.Inject`, or `injectNames`) | `() => TOKEN` (the type is ignored) |
   | Local class, value-imported name | `() => Name` |
+  | Value-imported name from an optional peer (`optionalPeers`) | `{ unresolved: "Name", index }`: a thunk would make the dist import a package the consumer may not have installed |
   | `ns.Foo` where `ns` is a runtime value (`import * as ns`, TS namespace) | `() => ns.Foo` |
   | Generic `Repo<User>` | `() => Repo` (type args erased, so `Repo<User>` and `Repo<Post>` collide on one key; use a token to separate them) |
   | `Foo \| undefined`, `Foo \| null` | `() => Foo`, index added to `optional` |
@@ -747,10 +749,10 @@ export class Auth extends Facade { static readonly accessor: typeof AuthService;
 ## Bun build plugin
 
 ### Status
-merged @ a574d16c (PR [#324](https://github.com/Laratypes/Laratype/pull/324) → [#116](https://github.com/Laratypes/Laratype/issues/116), T4).
+merged @ a574d16c (PR [#324](https://github.com/Laratypes/Laratype/pull/324) → [#116](https://github.com/Laratypes/Laratype/issues/116), T4). A type imported from an optional peer gets no thunk, and `usesDi()` counts a required `@laratype/core` peer: proposed, T6 [#328](https://github.com/Laratypes/Laratype/issues/328) @ 7c858edf.
 
 ### Public API
-[`sauf/src/di/bun.ts` @ 6d0af35](https://github.com/Laratypes/Laratype/blob/6d0af353ee2f2e85904ae090368aa42c48471b85/packages/sauf/src/di/bun.ts), exported from [`sauf/src/di/index.ts` @ 6d0af35](https://github.com/Laratypes/Laratype/blob/6d0af353ee2f2e85904ae090368aa42c48471b85/packages/sauf/src/di/index.ts) next to the [Vite plugin](#vite-plugin-laratypedi) (internal to the repo: the `sauf` package entry does not export it).
+[`sauf/src/di/bun.ts` @ 7c858edf](https://github.com/Laratypes/Laratype/blob/7c858edf1413dd5bdd135c0154501b8e870facb1/packages/sauf/src/di/bun.ts), exported from [`sauf/src/di/index.ts` @ 7c858edf](https://github.com/Laratypes/Laratype/blob/7c858edf1413dd5bdd135c0154501b8e870facb1/packages/sauf/src/di/index.ts) next to the [Vite plugin](#vite-plugin-laratypedi) (internal to the repo: the `sauf` package entry does not export it).
 
 ```ts
 export interface DiBunPluginOptions extends DiTransformOptions {
@@ -769,23 +771,27 @@ export interface DiBunPluginBuilder {
 export function laratypeDiBun(options?: DiBunPluginOptions): DiBunPlugin;   // name: 'laratype:di'
 ```
 
+`optionalPeers` comes from [`DiTransformOptions`](#di-transform): `bun.build.js` passes the building package's `peerDependenciesMeta.<name>.optional` names, the app-side [Vite plugin](#vite-plugin-laratypedi) does not set it.
+
 ### Invariants
 - **Same transform:** `onLoad` runs [`transformDi`](#di-transform) on the raw TypeScript, before Bun transpiles it, so the param types are still there. An app file gets the same calls from the [Vite plugin](#vite-plugin-laratypedi) under `sauf dev`. Monorepo `sauf dev` loads the framework packages from `src/`, outside the app root, and does not transform them, so there a framework class with constructor params still needs a binding.
 - **Helper import:** `helperId` defaults to `@laratype/core` (`DI_RUNTIME_ID`), imported directly: no `virtual:laratype/di` to resolve, and `@laratype/core` stays an external of the package build. A `helperId` other than `undefined` wins.
 - **Which files:** `.ts`, `.tsx`, `.mts` and `.cts`, except `.d.ts` files, `node_modules` and files `include` rejects; those fall through to Bun's own loader. A file with nothing to emit is returned unchanged.
-- **`bun.build.js`:** the plugin runs on the ESM and CJS builds of every package that lists `@laratype/core` in `dependencies` (today `@laratype/http`, `@laratype/support`, `@laratype/auth`, `@laratype/log` and `laratype`; `usesDi()` is the check), on that package's own `src/` only. Other packages are built without it, so their `dist/` never imports a package they don't declare. `@laratype/core` is skipped, so it never imports itself.
+- **`bun.build.js`:** the plugin runs on the ESM and CJS builds of every package that declares `@laratype/core` in `dependencies`, or in `peerDependencies` as a required peer (today `@laratype/http`, `@laratype/support`, `@laratype/auth`, `@laratype/database`, `@laratype/i18n`, `@laratype/log` and `laratype`; `usesDi()` is the check), on that package's own `src/` only. Other packages are built without it, so their `dist/` never imports a package they don't declare. `@laratype/core` is skipped, so it never imports itself.
+- **Optional peers:** a constructor param typed with a value import from a package in the building package's `peerDependenciesMeta.<name>.optional` list gets no thunk: the slot is `{ unresolved: "T", index }`, so the dist never imports the peer and loads on a consumer that did not install it. `bun.build.js` passes that list as `optionalPeers`. A required param then fails with the container's unresolved-slot `DiError` unless it is `@Inject`ed or the class is bound; an optional param (`T | undefined`, `?`, a default) receives `undefined`. An `@Inject(TOKEN)` whose token comes from an optional peer keeps its thunk: the source already imports the token as a value, so that import is the source's own runtime dependency.
+- **Guard:** a package that imports `@laratype/core` at runtime (Bun metafile, after type erasure) while the plugin is off for it fails the build, naming the package and the source files: its dist would import core with no metadata to show for it. Add core to `dependencies`, or to `peerDependencies` as a required peer.
 - **Result:** a framework class with an own constructor carries its metadata in `dist/`. For example `@laratype/http`'s `Request` is registered with `[() => HonoRequest]`, so `container.make(Request)` autowires it from `dist/` once `HonoRequest` is bound; without the plugin it throws `Cannot autowire`.
 - **No source maps:** `bun.build.js` emits none, so the plugin returns no map.
 
 ### Diagnostics
-None of its own: the plugin only reads the source and hands it back. A transform error carries the transform's own `[laratype:di]` message and fails the package build, and resolve-time failures are [Container](#container) `DiError`s. The package builds are minified, so a class in a `DiError` message from `dist/` shows its minified name.
+None of its own: the plugin only reads the source and hands it back. A transform error carries the transform's own `[laratype:di]` message and fails the package build, and resolve-time failures are [Container](#container) `DiError`s: a required param whose type came from an optional peer fails with the unresolved-slot message, while an optional one gets `undefined`. `bun.build.js` fails a build that imports `@laratype/core` without the plugin, and names the files in the error. The package builds are minified, so a class in a `DiError` message from `dist/` shows its minified name.
 
 ### Example
-`packages/sauf/__tests__/di/bun.test.ts`: the plugin hooks, then `container.make(Request)` against the built `@laratype/http` and `@laratype/core` (ESM and CJS) in a plain Node process. Run `bun run build` first.
+`packages/sauf/__tests__/di/bun.test.ts`: the plugin hooks, then `container.make(Request)` against the built `@laratype/http` and `@laratype/core` (ESM and CJS) in a plain Node process, then the `build-fixtures/` packages built with Bun: one whose constructor is typed with an optional peer (its dist imports neither the peer nor a type), and the `@laratype/core`-without-the-plugin check. Run `bun run build` first.
 
 ### Non-goals
 - Not the app build: `sauf build` and the test preset share the chain of B2 [#126](https://github.com/Laratypes/Laratype/issues/126).
-- Packages that don't depend on `@laratype/core` get no metadata until they do.
+- Packages that don't declare `@laratype/core` (as a dependency or a required peer) get no metadata until they do.
 
 ### Open questions
 - None recorded.
