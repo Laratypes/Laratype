@@ -13,11 +13,16 @@ class PkUser extends Model {
   declare email: string
   declare password: string | null
   declare resetToken: string | null
+  declare avatar: Uint8Array | null
+  declare meta: unknown
+  declare amount: unknown
+  declare createdAt: Date | null
 }
 
 class PkPost extends Model {
   declare id: number
   declare title: string
+  declare ownerId: number | null
   declare author: PkUser
 }
 
@@ -95,6 +100,14 @@ const userSchema = new EntitySchema({
     email: { type: String },
     password: { type: String, nullable: true },
     resetToken: { type: String, nullable: true },
+    avatar: { type: 'blob', nullable: true },
+    meta: { type: 'simple-json', nullable: true },
+    amount: {
+      type: 'decimal',
+      nullable: true,
+      transformer: { to: (value: unknown) => value, from: (value: unknown) => value },
+    },
+    createdAt: { type: 'datetime', nullable: true },
   },
 })
 
@@ -104,6 +117,7 @@ const postSchema = new EntitySchema({
   columns: {
     id: { type: Number, primary: true },
     title: { type: String, nullable: true },
+    ownerId: { type: Number, nullable: true },
   },
   relations: {
     author: { type: 'many-to-one', target: 'PkUser', joinColumn: { name: 'authorId', referencedColumnName: 'id' } },
@@ -500,6 +514,68 @@ describe('Model.findOneBy() nested entities (A8 round 2)', () => {
     }
     await expect(PkUser.findOneBy({ credentials: new QueryContainer() } as never)).resolves.toBeNull()
     expect(lastWhere('PkUser')).toEqual({ credentials: { id: 7 } })
+  })
+
+  it('passes a value-type object on a column key through unchanged', async () => {
+    const avatar = new Uint8Array([1, 2])
+    await expect(PkUser.findOneBy({ avatar } as never)).resolves.toBeNull()
+    expect((lastWhere('PkUser') as { avatar: unknown }).avatar).toBe(avatar)
+
+    const meta = { nested: { id: 1 } }
+    await expect(PkUser.findOneBy({ meta } as never)).resolves.toBeNull()
+    expect((lastWhere('PkUser') as { meta: unknown }).meta).toBe(meta)
+
+    const map = new Map([['a', 1]])
+    await expect(PkUser.findOneBy({ meta: map } as never)).resolves.toBeNull()
+    expect((lastWhere('PkUser') as { meta: unknown }).meta).toBe(map)
+
+    const set = new Set([1])
+    await expect(PkUser.findOneBy({ meta: set } as never)).resolves.toBeNull()
+    expect((lastWhere('PkUser') as { meta: unknown }).meta).toBe(set)
+
+    class Decimal {
+      constructor(readonly value: string) {}
+    }
+    const decimal = new Decimal('1.5')
+    await expect(PkUser.findOneBy({ amount: decimal } as never)).resolves.toBeNull()
+    expect((lastWhere('PkUser') as { amount: unknown }).amount).toBe(decimal)
+
+    const date = new Date('2026-01-01T00:00:00.000Z')
+    await expect(PkUser.findOneBy({ createdAt: date } as never)).resolves.toBeNull()
+    expect((lastWhere('PkUser') as { createdAt: unknown }).createdAt).toBe(date)
+
+    const buffer = Buffer.from('x')
+    await expect(PkUser.findOneBy({ avatar: buffer } as never)).resolves.toBeNull()
+    expect((lastWhere('PkUser') as { avatar: unknown }).avatar).toBe(buffer)
+  })
+
+  it('refuses a non-primitive value on a plain scalar column', async () => {
+    for (const ownerId of [{ id: 1 }, { a: { b: 1 } }]) {
+      await expect(PkPost.findOneBy({ ownerId } as never)).rejects.toThrow(
+        '`ownerId` is a column, not a relation: pass the column value, not an object',
+      )
+    }
+    expect(lookups).toEqual([])
+  })
+
+  it('refuses an entity on a column key and keys a relation key', async () => {
+    const user = Object.assign(new PkUser(), { id: 1, resetToken: 'g' })
+    await expect(PkPost.findOneBy({ ownerId: user } as never)).rejects.toThrow(
+      '`ownerId` is a column, not a relation: pass the key value, not an entity',
+    )
+    await expect(PkPost.findOneBy({ author: user } as never)).resolves.toBeNull()
+    expect(lastWhere('PkPost')).toEqual({ author: { id: 1 } })
+  })
+
+  it('refuses a credential key nested in a value on a column key', async () => {
+    class Payload {
+      nested = { password: 'secret' }
+    }
+    await expect(PkUser.findOneBy({ meta: new Payload() } as never)).rejects.toThrow(passwordMessage)
+    class CredentialPayload {
+      password = 'secret'
+    }
+    await expect(PkUser.findOneBy({ meta: new CredentialPayload() } as never)).rejects.toThrow(passwordMessage)
   })
 
   it('walks a class-instance embedded value', async () => {

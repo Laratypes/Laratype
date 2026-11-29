@@ -631,6 +631,51 @@ const MAX_WHERE_DEPTH = 32;
 const whereTooDeep =
   `[@laratype/database] findOneBy() cannot rewrite a where nested deeper than ${MAX_WHERE_DEPTH} levels`;
 
+const cyclicWhere =
+  "[@laratype/database] findOneBy() cannot rewrite a cyclic where: a where object cannot contain itself";
+
+/** The diagnostic when an entity instance is used as a plain column value; it is never a valid one. */
+const columnNotEntity = (key: string): string =>
+  `[@laratype/database] findOneBy(): \`${key}\` is a column, not a relation: pass the key value, not an entity`;
+
+/** The diagnostic when a non-primitive value reaches a plain scalar column (no transformer, not json). */
+const columnNotPrimitive = (key: string): string =>
+  `[@laratype/database] findOneBy(): \`${key}\` is a column, not a relation: pass the column value, not an object`;
+
+/** Whether the value's class is registered as an entity in the DataSource (or it is a BaseEntity). */
+const isEntityInstance = (value: object, metadata: EntityMetadata): boolean => {
+  if (value instanceof BaseEntity) return true;
+  const constructor = Object.getPrototypeOf(value)?.constructor as unknown;
+  return metadata.connection.entityMetadatas.some((entity) => entity.target === constructor);
+};
+
+/**
+ * Checks a value on a column key read-only: an own or inherited-enumerable credential key at any level refuses, but the
+ * value itself is never rebuilt, so a typed array, Map, Set, Date, Buffer or library value keeps its identity. Relation
+ * and embedded rules are deliberately not applied here: the value is a column value, not a where container.
+ */
+const assertNoCredential = (
+  value: unknown,
+  credentialField: string,
+  seen: WeakSet<object>,
+  depth: number,
+): void => {
+  if (value === null || typeof value !== "object") return;
+  if (depth > MAX_WHERE_DEPTH) throw new Error(whereTooDeep);
+  if (value instanceof FindOperator || value instanceof Date || Buffer.isBuffer(value)) return;
+  if (seen.has(value)) throw new Error(cyclicWhere);
+  seen.add(value);
+  try {
+    if (Object.prototype.hasOwnProperty.call(value, credentialField)) throw new Error(passwordLookup);
+    for (const key in value) {
+      if (key === credentialField) throw new Error(passwordLookup);
+      assertNoCredential((value as Record<string, unknown>)[key], credentialField, seen, depth + 1);
+    }
+  } finally {
+    seen.delete(value);
+  }
+};
+
 /** Whether a value is a primary-key leaf: a string, a finite number or a bigint (never a boolean or an object). */
 const isKeyLeaf = (value: unknown): value is string | number | bigint =>
   typeof value === "string"
@@ -713,11 +758,7 @@ const rewriteWhere = (
 ): unknown => {
   if (where === null || typeof where !== "object") return where;
   if (depth > MAX_WHERE_DEPTH) throw new Error(whereTooDeep);
-  if (seen.has(where)) {
-    throw new Error(
-      "[@laratype/database] findOneBy() cannot rewrite a cyclic where: a where object cannot contain itself",
-    );
-  }
+  if (seen.has(where)) throw new Error(cyclicWhere);
   seen.add(where);
   try {
     if (Array.isArray(where)) {
@@ -738,6 +779,7 @@ const rewriteWhere = (
       const path = prefix === "" ? key : `${prefix}.${key}`;
       const relation = metadata.findRelationWithPropertyPath(path);
       const embedded = metadata.findEmbeddedWithPropertyPath(path);
+      const column = metadata.findColumnWithPropertyPath(path);
       if (value instanceof FindOperator || value instanceof Date || Buffer.isBuffer(value)) {
         result[key] = value;
         continue;
@@ -795,10 +837,25 @@ const rewriteWhere = (
         result[key] = rewriteWhere(value, metadata, seen, depth + 1, "");
         continue;
       }
-      // A class-instance container is walked whatever its prototype; a nested BaseEntity keeps master's pass-through
-      // on a key TypeORM does not compare as a container (a relation or an embedded is handled above).
-      if (value !== null && typeof value === "object" && !(value instanceof BaseEntity)) {
-        result[key] = rewriteWhere(value, metadata, seen, depth + 1, "");
+      if (value !== null && typeof value === "object") {
+        // An entity instance is never a column value, whatever column shape it lands on.
+        if (isEntityInstance(value, metadata)) throw new Error(columnNotEntity(key));
+        // A plain scalar column takes a primitive (a Date, Buffer or Uint8Array stays a leaf); an object value would
+        // reach the driver as a parameter and never match the key. A json column or a transformer owns its objects.
+        const jsonColumn = typeof column?.type === "string"
+          && (column.type === "json" || column.type === "jsonb" || column.type === "simple-json");
+        if (
+          column !== undefined
+          && column.transformer === undefined
+          && !jsonColumn
+          && !(value instanceof Uint8Array)
+        ) {
+          throw new Error(columnNotPrimitive(key));
+        }
+        // The value is checked read-only for a credential key and passed through untouched: a Map, Set, Decimal,
+        // JSON value or library instance keeps its identity.
+        assertNoCredential(value, credentialField, seen, depth + 1);
+        result[key] = value;
         continue;
       }
       result[key] = value;
