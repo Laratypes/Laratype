@@ -94,25 +94,25 @@ const isEmittedNextTo = (name: string, siblings: ReadonlySet<string>) => {
   return source !== name && siblings.has(source);
 };
 
-/** What `scanManifest()` tracks: the project's real path, the symlinks it did not follow, and the stale output it skipped. */
+/** What `scanManifest()` tracks: the project's real path, the symlinks it did not follow, and the possible stale output it skipped. */
 interface ScanContext {
   readonly root: string;
   readonly skipped: string[];
   /**
    * Whether tsc emits next to the sources (a build without `outDir`, `sauf dev`, or an `outDir` equal to the root tsc
    * mirrors, such as `"outDir": "."` with `"rootDir": "."`): an `X.js` next to `X.ts` is its output, not a hand-written
-   * module, and is skipped. With an `outDir` elsewhere, such a `.js` is output of an earlier in-place build, skipped
-   * with one warning (`stale`).
+   * module, and is skipped. With an `outDir` elsewhere, such a `.js` may be output of an earlier in-place build, skipped
+   * with one warning (`stale`) to check it before deleting.
    */
   readonly emittedNextTo: boolean;
-  /** The `.js` / `.mjs` files skipped as output of an earlier in-place build, for the one warning that names them. */
+  /** The `.js` / `.mjs` files skipped as possible output of an earlier in-place build, for the one warning that names them. */
   readonly stale: string[];
 }
 
 /**
  * Whether a file is tsc's output of the source next to it, with what the scan does with it: emitted next to the sources
- * it is skipped silently; with the build's `outDir` elsewhere it is stale output (`tsc -w` of `sauf dev`, an older
- * build) and is reported for deletion once, instead of clashing with its source.
+ * it is skipped silently; with the build's `outDir` elsewhere it may be stale output (`tsc -w` of `sauf dev`, an older
+ * build) and is reported once to check before deleting, instead of clashing with its source.
  */
 const skipEmitted = (ctx: ScanContext, name: string, siblings: ReadonlySet<string>, path: string) => {
   if (!isEmittedNextTo(name, siblings)) return false;
@@ -200,10 +200,11 @@ const warnSkipped = (ctx: ScanContext) => {
   }
 };
 
-/** Prints the `.js` files skipped as output of an earlier in-place build: the user deletes them. */
+/** Prints the `.js` files skipped as possible output of an earlier in-place build: the user checks them before deleting. */
 const warnStale = (ctx: ScanContext) => {
   if (ctx.stale.length) {
-    Console.warn(`[laratype:manifest] stale tsc output next to its source: ${ctx.stale.join(", ")} (delete ${ctx.stale.length > 1 ? "them" : "it"})`);
+    const one = ctx.stale.length === 1;
+    Console.warn(`[laratype:manifest] ${ctx.stale.join(", ")} may be a stale build output${one ? "" : "s"}: check ${one ? "it" : "them"} before deleting ${one ? "it" : "them"}`);
   }
 };
 
@@ -238,8 +239,8 @@ export interface ScanManifestOptions {
   /**
    * Whether tsc emits next to the sources: `sauf dev`, a build without `outDir` (the default, `true`), or a build whose
    * `outDir` is the root tsc mirrors (`"outDir": "."` with `"rootDir": "."`). Then an `X.js` next to `X.ts` is its
-   * output and is skipped. Otherwise (`sauf build` with an `outDir` elsewhere) that `.js` is output of an earlier
-   * in-place build: it is skipped too, with one warning naming it to delete (`false`).
+   * output and is skipped. Otherwise (`sauf build` with an `outDir` elsewhere) that `.js` may be output of an earlier
+   * in-place build: it is skipped too, with one warning naming it to check before deleting (`false`).
    */
   readonly emittedNextTo?: boolean;
 }
@@ -247,7 +248,7 @@ export interface ScanManifestOptions {
 /**
  * Reads the folders of `MANIFEST_DIRS` (file names only, never contents). Throws a `ManifestScanError` on a name found
  * twice in a kind: in both layouts, or `User.ts` next to `User.mjs`. A `User.js` next to `User.ts` is tsc's output
- * (an in-place emit, `options.emittedNextTo`) and is skipped; with an `outDir` elsewhere it is output of an earlier
+ * (an in-place emit, `options.emittedNextTo`) and is skipped; with an `outDir` elsewhere it may be output of an earlier
  * in-place build, skipped with one warning instead of clashing with its source. Symlinks that lead outside the project,
  * or back to a folder being read, are not followed: one warning lists them.
  */

@@ -195,12 +195,12 @@ describe('writeDistManifest', () => {
     expect((await (await load(file)).configs[0]!.load()).default).toEqual({ name: 'demo' });
   });
 
-  it('with a separate outDir, a .js next to its .ts is stale tsc output: one warning, the build continues', () => {
+  it('with a separate outDir, a .js next to its .ts may be stale output: one warning, the build continues', () => {
     const dir = project('stray-js', {}, {}, tmp, { 'app/src/models/User.js': 'module.exports = {};\n' });
     const warn = vi.spyOn(Console, 'warn').mockImplementation(() => {});
     try {
       const { file } = writeDistManifest(ts, dir);
-      expect(warn).toHaveBeenCalledWith('[laratype:manifest] stale tsc output next to its source: app/src/models/User.js (delete it)');
+      expect(warn).toHaveBeenCalledWith('[laratype:manifest] app/src/models/User.js may be a stale build output: check it before deleting it');
       expect(readFileSync(file, 'utf8')).toContain("path: 'app/src/models/User.ts'");
     } finally {
       warn.mockRestore();

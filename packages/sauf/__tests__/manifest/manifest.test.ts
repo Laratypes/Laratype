@@ -152,7 +152,7 @@ describe('scanManifest', () => {
     expect(scan.kinds.modules).toEqual([{ name: 'billing', path: 'app/modules/billing/index.ts' }]);
   });
 
-  it('with a separate outDir, a .js next to its .ts is output of an earlier in-place build: skipped, with one warning', () => {
+  it('with a separate outDir, a .js next to its .ts may be an earlier in-place build output: skipped, with one warning', () => {
     const dir = join(tmp, 'emitted-next-to-outdir');
     write(dir, 'app/src/models/User.ts');
     write(dir, 'app/src/models/User.js');
@@ -164,7 +164,7 @@ describe('scanManifest', () => {
         { name: 'Legacy', path: 'app/src/models/Legacy.js' },
         { name: 'User', path: 'app/src/models/User.ts' },
       ]);
-      expect(warn).toHaveBeenCalledWith('[laratype:manifest] stale tsc output next to its source: app/src/models/User.js (delete it)');
+      expect(warn).toHaveBeenCalledWith('[laratype:manifest] app/src/models/User.js may be a stale build output: check it before deleting it');
     } finally {
       warn.mockRestore();
     }
