@@ -965,9 +965,12 @@ const warnUnenforced = (routes: readonly RouteEntry[]) => {
 /**
  * Whether a param pattern can match `/` (H37 #322). A pattern counts as one segment only when every piece is
  * allowlisted: a literal character other than `/`, `\d`, `\w`, an escaped literal character, a non-negated class whose
- * items and ranges all exclude `/`, a quantifier, an anchor, or a group/alternation whose parts pass. Everything else
- * counts as spanning: an unescaped `.`, a negated class, `\s`, `\S`, `\W`, `\D`, an unknown escape (`\x2c`, `\u002f`,
- * `\1`), a lookaround, a backreference and any construct this walk does not recognize. The overlap check and
+ * items and ranges all exclude `/`, a quantifier, an anchor, or a group whose parts pass. An alternation inside a group
+ * passes only when every alternative does (`(?:json|xml)`), while an alternation outside a group counts as spanning:
+ * Hono compiles a param pattern bare (`^${p}$` in the TrieRouter), so `acme|zzz` means `^acme` or `zzz$` and can cross
+ * a `/`. Everything else counts as spanning: an unescaped `.`, a negated class, `\s`, `\S`, `\W`, `\D`, an unknown
+ * escape (`\x2c`, `\u002f`, `\1`), a lookaround, a backreference and any construct this walk does not recognize. The
+ * overlap check and
  * `segmentRank` both call it, so a spanning route is never ranked before the contract route it can answer.
  */
 const spansSegments = (pattern: string): boolean => {
@@ -1066,7 +1069,10 @@ const spansSegments = (pattern: string): boolean => {
     return at;
   };
 
-  /** Every alternative of one level; the index at the closing `)` (or the end), or -1 when any part may span. */
+  /**
+   * Every alternative of one level; the index at the closing `)` (or the end), or -1 when any part may span. A `|` at
+   * depth 0 is refused: Hono compiles the pattern bare, so `a|b` is `^a` or `b$` and can reach across a `/`.
+   */
   function alternationEnd(start: number, inGroup: boolean): number {
     let at = start;
     for (;;) {
@@ -1074,6 +1080,7 @@ const spansSegments = (pattern: string): boolean => {
       if (at < 0) return -1;
       if (at >= pattern.length) return inGroup ? -1 : at;
       if (pattern[at] === "|") {
+        if (!inGroup) return -1;
         at += 1;
         continue;
       }

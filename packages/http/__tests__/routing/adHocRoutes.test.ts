@@ -379,16 +379,36 @@ describe('the same-route check (H37 #322)', () => {
     expect(() => Route.api(orgsApi, (r) => [r.contract(orgs, OkController), r.get('/api/:p{a|[,-0]}', () => 'shadowed')])).toThrow(
       "[@laratype/http] Route.api: r.get('/api/:p{a|[,-0]}') can match the same requests as orgs.show (GET /api/:org/members)",
     )
+    // A `|` at depth 0 is bare in Hono's compile (`^acme` or `zzz$`), so it can span a `/`
+    for (const pattern of ['acme|zzz', 'x|members', '(a)|b']) {
+      const path = `/api/:p{${pattern}}` as `/${string}`
+      expect(() => Route.api(orgsApi, (r) => [r.contract(orgs, OkController), r.get(path, () => 'shadowed')])).toThrow(
+        `[@laratype/http] Route.api: r.get('${path}') can match the same requests as orgs.show (GET /api/:org/members)`,
+      )
+    }
   })
 
   it('accepts a regex param whose pattern is proven single-segment', () => {
     // The contract is two segments; a false spanning read would refuse these three-segment ad-hoc routes
     const list = defineContract()({ index: endpoint.get('/').response(anything) })
     const listApi = defineApi({ list: { contract: list, path: '/api/users', scopes: [] } })
-    for (const pattern of ['\\d+', '[a-z0-9-]+', '[a-z-0]+', '[-a]+', '[\\d-]+', '[A-Za-z_]\\w*', '\\d{4}', 'v\\d+', '(?:json|xml)']) {
+    for (const pattern of ['\\d+', '[a-z0-9-]+', '[a-z-0]+', '[-a]+', '[\\d-]+', '[A-Za-z_]\\w*', '\\d{4}', 'v\\d+', '(?:json|xml)', '(?:acme|zzz)']) {
       const path = `/api/users/:p{${pattern}}` as `/${string}`
       expect(() => Route.api(listApi, (r) => [r.contract(list, OkController), r.get(path, () => 'ok')])).not.toThrow()
     }
+  })
+
+  it('pins the bare top-level alternation on the locked Hono', async () => {
+    // Hono compiles a param pattern bare: `acme|zzz` is `^acme` or `zzz$`, so it answers acme/members
+    const bare = new Hono()
+    bare.get('/api/:p{acme|zzz}', (c) => c.text('ad-hoc'))
+    bare.get('/api/:org/members', (c) => c.text('contract'))
+    expect(await (await bare.request('/api/acme/members')).text()).toBe('ad-hoc')
+    // A grouped alternation is one segment; the contract route answers acme/members
+    const grouped = new Hono()
+    grouped.get('/api/:p{(?:acme|zzz)}', (c) => c.text('ad-hoc'))
+    grouped.get('/api/:org/members', (c) => c.text('contract'))
+    expect(await (await grouped.request('/api/acme/members')).text()).toBe('contract')
   })
 
   it('reads an empty segment as Hono does', () => {
