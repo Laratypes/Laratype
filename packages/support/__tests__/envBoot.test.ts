@@ -142,6 +142,32 @@ describe('env validation at boot (K1 #152)', () => {
     expect(load).toHaveBeenCalledTimes(2)
   })
 
+  it('does not mark the env file loaded when dotenv reports a read error, so a later loadEnvOnce() tries again', () => {
+    projectWithEnv('K4_ENV_ONCE=loaded\n')
+    delete store.__laratype_env_file
+    const error = Object.assign(new Error('EACCES: permission denied, open .env'), { code: 'EACCES' })
+    const config = vi.spyOn(dotenv, 'config').mockReturnValue({ error })
+    const app = new Container()
+    expect(() => loadEnvOnce(app)).toThrow(error)
+    expect(store.__laratype_env_file).toBeUndefined()
+    // No marker: the same container asks for the file again
+    expect(() => loadEnvOnce(app)).toThrow(error)
+    expect(config).toHaveBeenCalledTimes(2)
+  })
+
+  it('treats a file that vanished before the read as an absent file, not an error', () => {
+    projectWithEnv('K4_ENV_ONCE=loaded\n')
+    delete store.__laratype_env_file
+    const error = Object.assign(new Error('ENOENT: no such file or directory, open .env'), { code: 'ENOENT' })
+    const config = vi.spyOn(dotenv, 'config').mockReturnValue({ error })
+    const app = new Container()
+    loadEnvOnce(app)
+    expect(store.__laratype_env_file).toBeUndefined()
+    // The load completed with nothing to load: the marker holds, so a second call does not read again
+    loadEnvOnce(app)
+    expect(config).toHaveBeenCalledOnce()
+  })
+
   it('boots with no env file: nothing loads, and that is not an error (K4)', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'laratype-env-empty-'))
     dirs.push(dir)

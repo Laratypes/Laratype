@@ -191,6 +191,18 @@ afterAll(() => {
 })
 
 describe('PassportServiceProvider', () => {
+  /** Clears env keys for one test and returns the restore, so an inherited value never makes a load look applied. */
+  const isolateEnv = (...names: string[]) => {
+    const saved = Object.fromEntries(names.map(name => [name, process.env[name]]))
+    for (const name of names) delete process.env[name]
+    return () => {
+      for (const name of names) {
+        if (saved[name] === undefined) delete process.env[name]
+        else process.env[name] = saved[name]
+      }
+    }
+  }
+
   it('binds AUTH_CONFIG and an AuthManager singleton', async () => {
     const { container } = await boot()
     expect(container.make(AUTH_CONFIG)).toBe(authConfig)
@@ -199,6 +211,7 @@ describe('PassportServiceProvider', () => {
   })
 
   it('loads the env file before app/config/auth.ts', async () => {
+    const restoreEnv = isolateEnv('A4_AUTH_ENV')
     const dir = mkdtempSync(join(tmpdir(), 'laratype-auth-env-'))
     writeFileSync(join(dir, '.env'), 'A4_AUTH_ENV=loaded\n')
     vi.spyOn(process, 'cwd').mockReturnValue(dir)
@@ -220,7 +233,7 @@ describe('PassportServiceProvider', () => {
       expect(seen).toBe('loaded')
     }
     finally {
-      delete process.env.A4_AUTH_ENV
+      restoreEnv()
       delete (globalThis as any).__laratype_env_file
       delete (globalThis as any).__laratype_configs
       delete (globalThis as any).__laratype_config
@@ -229,6 +242,7 @@ describe('PassportServiceProvider', () => {
   })
 
   it('loads the env file itself when a provider list puts PassportServiceProvider first', async () => {
+    const restoreEnv = isolateEnv('A7_AUTH_ENV_ORDER')
     const dir = mkdtempSync(join(tmpdir(), 'laratype-auth-env-'))
     writeFileSync(join(dir, '.env'), 'A7_AUTH_ENV_ORDER=loaded\n')
     vi.spyOn(process, 'cwd').mockReturnValue(dir)
@@ -255,7 +269,7 @@ describe('PassportServiceProvider', () => {
       expect(load).toHaveBeenCalledOnce()
     }
     finally {
-      delete process.env.A7_AUTH_ENV_ORDER
+      restoreEnv()
       delete (globalThis as any).__laratype_env_file
       delete (globalThis as any).__laratype_configs
       delete (globalThis as any).__laratype_config
@@ -264,6 +278,7 @@ describe('PassportServiceProvider', () => {
   })
 
   it('loads the env file once, in EnvLoadServiceProvider.register(), before every register()', async () => {
+    const restoreEnv = isolateEnv('A7_AUTH_ENV')
     const dir = mkdtempSync(join(tmpdir(), 'laratype-auth-env-'))
     writeFileSync(join(dir, '.env'), 'A7_AUTH_ENV=loaded\n')
     vi.spyOn(process, 'cwd').mockReturnValue(dir)
@@ -283,7 +298,7 @@ describe('PassportServiceProvider', () => {
       expect(load).toHaveBeenCalledOnce()
     }
     finally {
-      delete process.env.A7_AUTH_ENV
+      restoreEnv()
       delete (globalThis as any).__laratype_env_file
       delete (globalThis as any).__laratype_configs
       delete (globalThis as any).__laratype_config
@@ -832,6 +847,37 @@ describe('passport middleware (A7 #338 round 2)', () => {
       expect(nextCalls).toHaveLength(1)
       expect(nextCalls[0]).toBe(error)
       expect(handlerRan).toBe(false)
+    })
+
+    it("ignores a synchronous throw after fail(), so the next name's success stands", async () => {
+      const { container } = await boot()
+      const instance = container.make(PASSPORT) as any
+      let releaseSecond!: () => void
+      let secondStarted!: () => void
+      const started = new Promise<void>((resolve) => { secondStarted = resolve })
+      const release = new Promise<void>((resolve) => { releaseSecond = resolve })
+      instance.use('fail-then-throw', {
+        authenticate(this: any) {
+          this.fail({ message: 'first failed' })
+          throw new Error('after fail')
+        },
+      })
+      instance.use('second-slow', {
+        authenticate(this: any) {
+          secondStarted()
+          // The continuation keeps this request's store, so the success logs its user in
+          return release.then(() => { this.success({ id: 2 }) })
+        },
+      })
+
+      const pending = run(container, ['fail-then-throw', 'second-slow'])
+      await started
+      // The first layer throws while the second is still running: the throw must not preempt the next name
+      releaseSecond()
+      const { result, nextCalls, handlerRan } = await within(pending)
+      expect(result.user).toMatchObject({ id: 2 })
+      expect(nextCalls).toHaveLength(1)
+      expect(handlerRan).toBe(true)
     })
   })
 })

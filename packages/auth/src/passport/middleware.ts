@@ -162,8 +162,9 @@ export const authenticate = (
             });
           }
         } catch (error) {
-          // A synchronous throw must fail the request, never hang it (A7 #338 round 2)
-          reject(error);
+          // A synchronous throw takes the error path only while this layer has not decided: after fail() the next name
+          // owns the request, as for a rejection
+          if (!decided) reject(error);
         }
       };
 
