@@ -148,10 +148,10 @@ describe('defineResource', () => {
     expect(JSON.parse(JSON.stringify(Nested.make(new User(1, 'ada'))))).toEqual({ meta: { id: 1 } })
   })
 
-  it('make refuses a constructor key, which would send the body as text/html', () => {
+  it('make refuses a constructor key, which is reserved and would shadow the value class', () => {
     const Ctor = defineResource(User, (user) => ({ id: user.id, constructor: user.constructor }))
     expect(() => Ctor.make(new User(1, 'ada'))).toThrow(
-      '[@laratype/http] User: the resource function must not return a constructor key: the body would be sent as text/html instead of JSON',
+      '[@laratype/http] User: the resource function must not return a constructor key: it is a reserved key: an own constructor would shadow the value\'s class',
     )
   })
 
@@ -247,9 +247,9 @@ describe('defineResource', () => {
     expect(mapped).not.toHaveBeenCalled()
   })
 
-  it('paginate refuses a page-level constructor key, which would send the body as text/html', () => {
+  it('paginate refuses a page-level constructor key, which is reserved and would shadow the page class', () => {
     expect(() => UserResource.paginate({ data: [], constructor: Array })).toThrow(
-      '[@laratype/http] User: the page must not have a constructor key: the body would be sent as text/html instead of JSON',
+      '[@laratype/http] User: the page must not have a constructor key: it is a reserved key: an own constructor would shadow the value\'s class',
     )
   })
 

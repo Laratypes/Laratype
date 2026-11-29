@@ -99,13 +99,13 @@ const failMessage = (model: ModelClass, message: string): string => `[@laratype/
 
 /**
  * The keys `make` and `paginate` refuse, and why (H42 #339): a `toJSON` key makes JSON.stringify send its result
- * instead of the mapped data the contract checked, a `constructor` key makes the 0.5
- * `ResponseSupport.shouldBeJson()` send the body as text/html, and a `then` key makes the data a thenable that the
- * response pipeline awaits.
+ * instead of the mapped data the contract checked, a `constructor` key shadows the value's class for code that reads
+ * `value.constructor` (it is a reserved `Object.prototype` key, so it is never data here), and a `then` key makes the
+ * data a thenable that the response pipeline awaits.
  */
 const RESERVED_KEY_REASONS: ReadonlyMap<PropertyKey, string> = new Map([
   ["toJSON", "JSON.stringify would send its result instead of the resource data"],
-  ["constructor", "the body would be sent as text/html instead of JSON"],
+  ["constructor", "it is a reserved key: an own constructor would shadow the value's class"],
   ["then", "it would become a thenable that the response pipeline awaits"],
 ]);
 
