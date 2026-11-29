@@ -268,13 +268,17 @@ const splitParams = (source: string, start: number, end: number): string[] => {
 const stripComments = (param: string): string =>
   param.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n\r\u2028\u2029]*/g, ' ')
 
-/** Identifier characters beyond ASCII, so `Éclass`, `classÉ` and `a\u200cb` do not hide or grow a keyword. */
+/**
+ * Identifier characters beyond ASCII, so `Éclass`, `classÉ` and `a\u200cb` do not hide or grow a keyword. A `\` (both
+ * the `\uXXXX` and `\u{…}` forms) and the halves of an astral character count too: `isIdentifierPart` adds them.
+ */
 const IDENTIFIER_PART = /[\p{ID_Continue}$\u200c\u200d]/u
 
 /**
- * Whether a single UTF-16 code unit continues an identifier. A `\` starts an escape (`class\u0041` is one identifier)
- * and each half of an astral character (`class𝒜`) counts, so the scan fails closed instead of reading a `class`
- * prefix as the keyword.
+ * Whether a single UTF-16 code unit continues an identifier. A `\` starts an escape (`class\u0041` and `class\u{41}`
+ * are one identifier) and each half of an astral character (`class𝒜`, `class\u{1D49C}`) counts, so the scan fails
+ * closed instead of reading a `class` prefix as the keyword. `classBodies` skips the braces of a `\u{…}` escape, so
+ * its `{` is never taken for the class body.
  */
 const isIdentifierPart = (char: string | undefined): boolean =>
   char !== undefined
@@ -314,6 +318,10 @@ const classBodies = (source: string, from = 0): ClassBodies | undefined => {
       index = skipBalanced(source, index, '(', ')')
     } else if (char === '[') {
       index = skipBalanced(source, index, '[', ']')
+    } else if (char === '\\' && source[index + 1] === 'u' && source[index + 2] === '{') {
+      // A `\u{…}` escape is one identifier part: skip its braces, never take its `{` for the class body
+      const end = source.indexOf('}', index + 3)
+      index = end < 0 ? source.length : end + 1
     } else if (char === '{') {
       return { body: index, heritage }
     } else if (startsWord(source, index, 'extends')) {

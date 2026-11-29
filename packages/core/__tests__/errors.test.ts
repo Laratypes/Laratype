@@ -516,13 +516,21 @@ describe('zero-length constructors', () => {
     const Escaped = new Function('classA', `return class Escaped extends class\\u0041 {
       constructor(dep = 1) { super(); this.dep = dep }
     }`)(ClassA)
+    // The braced escape is the same identifier, but its `{` is not the class body either.
+    const EscapedBrace = new Function('classA', `return class EscapedBrace extends class\\u{41} {
+      constructor(dep = 1) { super(); this.dep = dep }
+    }`)(ClassA)
     const astral = '\u{1d49c}'
     const Astral = new Function(`class${astral}`, `return class Astral extends class${astral} {
       constructor(dep = 1) { super(); this.dep = dep }
     }`)(ClassA)
-    // A genuine `extends class {}` expression is still accepted and its body skipped.
-    const Inline = new Function('return class Inline extends class {} { constructor(dep = 1) { super(); this.dep = dep } }')()
-    for (const [name, cls] of [['Escaped', Escaped], ['Astral', Astral], ['Inline', Inline]] as const) {
+    const AstralBrace = new Function(`class${astral}`, `return class AstralBrace extends class\\u{1D49C} {
+      constructor(dep = 1) { super(); this.dep = dep }
+    }`)(ClassA)
+    // A genuine `extends class {}` expression is still accepted: the parent's leading constructor is counted, so the
+    // parent body is skipped and the child's empty body is not mistaken for it.
+    const Inline = new Function('return class Inline extends class { constructor(dep = 1) { this.dep = dep } } {}')()
+    for (const [name, cls] of [['Escaped', Escaped], ['EscapedBrace', EscapedBrace], ['Astral', Astral], ['AstralBrace', AstralBrace], ['Inline', Inline]] as const) {
       expect(messageOf(() => new Container().make(cls))).toContain(`Cannot autowire ${name}: its constructor takes 1 param(s)`)
     }
   })
