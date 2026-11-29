@@ -263,6 +263,45 @@ describe("trusted proxy for request.ip(): malformed hops and strict addresses", 
   })
 })
 
+describe("trusted proxy for request.ip(): a zone id is a scope on an IPv6 literal only", () => {
+  /** The ip() and the throttle bucket of one request with `headers`, both read from the same capture. */
+  const resolveHeaders = async (headers: Record<string, string>) => {
+    setConfigs({ http: { trustProxy: ["10.0.0.0/8"] } })
+    const { app, keys } = bootApp(nodeConnInfo)
+    const response = await app.request("/throttle", { headers }, envFor("node", "10.0.0.2"))
+    const body = (await response.json()) as { ip: string | null }
+    const key = keys[0]!
+    return { ip: body.ip, bucket: key.slice(key.lastIndexOf(" ") + 1) }
+  }
+
+  /**
+   * A zone on an IPv6 literal is stripped (`::ffff:203.0.113.7%eth0` maps to its IPv4 address, `fe80::1%eth0` keeps its
+   * address); a zone on an IPv4 address or an empty zone is not an address at all, so the hop is invalid and the walk
+   * answers the trusted socket (`10.0.0.2`). `Forwarded` is never read (the section's Non-goals), so its column is the
+   * socket for every row: the `for=` text changes nothing, which is the rule to pin.
+   */
+  const ROWS: ReadonlyArray<{ value: string; xff: string }> = [
+    { value: "203.0.113.7%junk", xff: "10.0.0.2" },
+    { value: "203.0.113.7%", xff: "10.0.0.2" },
+    { value: "::ffff:203.0.113.7%eth0", xff: "203.0.113.7" },
+    { value: "fe80::1%eth0", xff: "fe80::1" },
+    // An empty zone is not a zone: Node's `isIP` (and ipaddr.js) refuse `fe80::1%`, so the hop is invalid
+    { value: "fe80::1%", xff: "10.0.0.2" },
+  ]
+
+  it.each(ROWS)("X-Forwarded-For $value answers $xff, and the throttle keys on it", async ({ value, xff }) => {
+    const result = await resolveHeaders({ "x-forwarded-for": value })
+    expect(result.ip).toBe(xff)
+    expect(result.bucket).toBe(ipBucket(xff))
+  })
+
+  it.each(ROWS)("Forwarded: for=$value is never read, so ip() stays the trusted socket", async ({ value }) => {
+    const result = await resolveHeaders({ forwarded: `for=${value}` })
+    expect(result.ip).toBe("10.0.0.2")
+    expect(result.bucket).toBe(ipBucket("10.0.0.2"))
+  })
+})
+
 describe("trusted proxy for request.ip(): the 32-entry bound", () => {
   const trusted = (count: number) => Array.from({ length: count }, (_, index) => `10.0.0.${index + 2}`)
 
@@ -387,10 +426,11 @@ describe("trusted proxy for request.ip(): the config errors", () => {
     ["2001:db8::/32", "2001:db8::1"],
   ] as ReadonlyArray<[string, string]>)("a valid entry %j boots and trusts %s", async (entry, socket) => {
     expect(() => setConfigs({ http: { trustProxy: [entry] } })).not.toThrow()
-    // A trusted peer with no header answers its own canonical address, so the entry is active
+    // A distinct client hop only answers when the entry matched the socket: trust that always returned false, or an
+    // entry that never compiled, would answer the socket address instead (CR review, PR #450)
     const { app } = bootApp(nodeConnInfo)
-    const response = await app.request("/ip", {}, envFor("node", socket))
-    expect(((await response.json()) as { ip: string | null }).ip).toBe(socket)
+    const response = await app.request("/ip", { headers: { "x-forwarded-for": "203.0.113.7" } }, envFor("node", socket))
+    expect(((await response.json()) as { ip: string | null }).ip).toBe("203.0.113.7")
   })
 
   it("false, [] and an absent key boot", () => {

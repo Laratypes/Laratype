@@ -231,9 +231,14 @@ describe('request.ip()', () => {
   it('strips an IPv6 zone id and returns a plain IPv6 address unchanged', async () => {
     expect(await ipFor('fe80::1%eth0')).toBe('fe80::1')
     expect(await ipFor('fe80::1%3')).toBe('fe80::1')
+    expect(await ipFor('::ffff:203.0.113.7%eth0')).toBe('203.0.113.7')
     expect(await ipFor('2001:db8::1')).toBe('2001:db8::1')
     expect(await ipFor('::1')).toBe('::1')
+    // A zone is a scope on an IPv6 literal only, and an empty one is no zone at all: no address, never the text before it
     expect(await ipFor('%eth0')).toBeUndefined()
+    expect(await ipFor('fe80::1%')).toBeUndefined()
+    expect(await ipFor('203.0.113.7%junk')).toBeUndefined()
+    expect(await ipFor('203.0.113.7%')).toBeUndefined()
   })
 
   it('never reads X-Forwarded-For or X-Real-IP', async () => {

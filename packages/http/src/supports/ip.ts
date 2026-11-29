@@ -65,16 +65,19 @@ const withoutZone = (address: string): string => {
  * An address the registered `getConnInfo` returned, normalized (docs/v1/http.md › Request.ip()), or `undefined` when it
  * is not one: no string, an empty string, or something that is not an IPv4/IPv6 address. An IPv6 zone id (`fe80::1%eth0`,
  * a link-local address on one interface) is stripped, and an IPv4-mapped IPv6 address (`::ffff:203.0.113.7`, any case,
- * as Node's dual-stack listener reports an IPv4 client) becomes that IPv4 address. Anything else is returned unchanged,
- * so ip() never turns text no socket produced into a client address.
+ * as Node's dual-stack listener reports an IPv4 client) becomes that IPv4 address. A zone id is a scope on an IPv6
+ * literal only, and `isIP` accepts it only there and only non-empty: `203.0.113.7%junk` and `fe80::1%` are no address at
+ * all, so a forwarded zone suffix on an IPv4 address is an invalid hop instead of the IPv4 address before the `%`.
+ * Anything else is returned unchanged, so ip() never turns text no socket produced into a client address.
  */
 export const normalizeIp = (address: unknown): string | undefined => {
   if (typeof address !== "string") return undefined;
-  // The scope of a link-local address (`%eth0`, `%3` on Windows) is not part of the address; ip() reports the address
-  const plain = withoutZone(address);
-  if (plain === "") return undefined;
-  const version = isIP(plain);
+  // The scope of a link-local address (`%eth0`, `%3` on Windows) is not part of the address; ip() reports the address.
+  // Validate the text as written: `isIP` lets a zone follow an IPv6 literal only (a plain IPv4 address with one is no
+  // address), and it is the same rule for the socket, a forwarded hop and the strict parser built below.
+  const version = isIP(address);
   if (version === 0) return undefined;
+  const plain = withoutZone(address);
   if (version === 4) return plain;
   return mappedIpv4(hextets(plain)) ?? plain;
 };
@@ -90,10 +93,11 @@ export interface ParsedIp {
 
 /**
  * The strict IPv4/IPv6 parser of docs/v1/http.md › Trusted proxy for request.ip(), built on the socket normalization
- * above (one parser, not a second one): a zone id is stripped first, an IPv4-mapped IPv6 address becomes the IPv4
- * address it carries, and `isIP()` refuses the short, octal and hex IPv4 forms (`127.1`, `0177.0.0.1`, `0x7f.1`) and
- * anything that is not RFC 4291 IPv6. The answer is canonical (RFC 5952), so `2001:DB8::1` and `2001:db8:0::1` are one
- * address. `version` is the family the text used, so a CIDR's prefix bound is the one its spelling asks for.
+ * above (one parser, not a second one): an IPv6 zone id is stripped (a zone on an IPv4 address or on no address at all
+ * makes the whole value invalid), an IPv4-mapped IPv6 address becomes the IPv4 address it carries, and `isIP()` refuses
+ * the short, octal and hex IPv4 forms (`127.1`, `0177.0.0.1`, `0x7f.1`) and anything that is not RFC 4291 IPv6. The
+ * answer is canonical (RFC 5952), so `2001:DB8::1` and `2001:db8:0::1` are one address. `version` is the family the
+ * text used, so a CIDR's prefix bound is the one its spelling asks for.
  */
 export const parseIp = (address: unknown): ParsedIp | undefined => {
   if (typeof address !== "string") return undefined;
