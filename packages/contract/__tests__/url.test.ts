@@ -218,10 +218,20 @@ describe('buildUrl regex params and "/"', () => {
     expect(buildUrl('/files/:f{.+/.+|b}', { params: { f: 'a/b' } })).toBe('/files/a/b')
   })
 
-  it('falls back to the trie form only for a pattern the RegExp router refuses', () => {
-    // a capturing group that is not the whole pattern makes Hono's RegExp router throw UnsupportedPathError, so the
-    // trie router serves the route alone: there is no RegExp form to disagree with, and the split is accepted whole
-    expect(buildUrl('/files/:file{(a)|.+/.+}', { params: { file: 'admin/all' } })).toBe('/files/admin/all')
+  it('compares the two trie forms when the RegExp router refuses the pattern', () => {
+    // a capturing group that is not the whole pattern makes Hono's RegExp router throw UnsupportedPathError, so a trie
+    // router serves the route alone. The two trie forms can still disagree: the grouped form (4.13.23) reads the split
+    // whole, while the bare form anchors only the first alternative and reads the prefix `a`; with a following static
+    // segment both keep that reading, so the same lookahead applies
+    const path = '/files/:file{(a)|.+/.+}'
+    const expected = `[@laratype/contract] buildUrl: param "file" for "${path}" has a pattern Hono's two routers read differently for this value, so the URL depends on the app's router`
+    expect(() => buildUrl(path, { params: { file: 'admin/all' } })).toThrow(new TypeError(expected))
+    const rawPath = '/files/:file{(a)|.+/.+}/raw'
+    const rawExpected = `[@laratype/contract] buildUrl: param "file" for "${rawPath}" has a pattern Hono's two routers read differently for this value, so the URL depends on the app's router`
+    expect(() => buildUrl(rawPath, { params: { file: 'admin/all' } })).toThrow(new TypeError(rawExpected))
+    // a capturing group whose two trie forms agree still builds the split
+    expect(buildUrl('/files/:file{(.+)/(.+)}', { params: { file: 'admin/all' } })).toBe('/files/admin/all')
+    expect(buildUrl('/files/:file{(.+)/(.+)}/raw', { params: { file: 'admin/all' } })).toBe('/files/admin/all/raw')
     // `.*` is refused by the RegExp router too; both forms accept anything, so the encoded value is kept
     expect(buildUrl('/files/:file{.*}', { params: { file: 'a/b' } })).toBe('/files/a%2Fb')
   })
