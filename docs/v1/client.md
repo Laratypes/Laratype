@@ -560,13 +560,35 @@ queryClient.invalidateQueries({ queryKey: q.users.posts.queryKey })
 - `[@laratype/client-query] createQueryApi: "<name>" is named "queryKey", which a node query key uses`
 - `[@laratype/client-query] "<name>" failed with code "<CODE>" (status <status>)` (a declared error; `<name>` is the route name relative to the client root)
 - `[@laratype/client-query] "<name>" failed unexpectedly (status <status>)` (a network failure or an abort before the headers: status `0`; an undeclared status or code, or a body that is not JSON)
-- Type-level: a value that is not a client (including one endpoint call), a missing required param, body or header, an unknown input key, and `queryOptions` on an endpoint without a response schema.
+- Type-level (`packages/client-query/__tests__/query.test-d.ts`):
+  - a value that is not a client: `TS2322: Type 'number' is not assignable to type 'never'.`
+  - one endpoint call: `TS2345: Argument of type '(input: { params: { user: string | number; }; headers?: HeaderValues | undefined; signal?: AbortSignal | undefined; }) => Promise<ClientResult<EndpointTypes<Endpoint<"get", "/:user", undefined, ... 5 more ..., DefaultCaps>, { ...; }>>>' is not assignable to parameter of type '((input: { params: { user: string | number; }; headers?: HeaderValues | undefined; signal?: AbortSignal | undefined; }) => Promise<ClientResult<EndpointTypes<Endpoint<"get", "/:user", undefined, ... 5 more ..., DefaultCaps>, { ...; }>>>) & { ...; }'.`
+  - a missing required param: `TS2741: Property 'user' is missing in type '{}' but required in type '{ user: string | number; }'.`
+  - a missing body: `TS2345: Argument of type '{}' is not assignable to parameter of type '{ body: { name: string; }; headers?: HeaderValues | undefined; signal?: AbortSignal | undefined; }'.` (`Property 'body' is missing in type '{}' but required in type '{ body: { name: string; }; headers?: HeaderValues | undefined; signal?: AbortSignal | undefined; }'.`)
+  - a missing header: `TS2345: Argument of type '{}' is not assignable to parameter of type '{ headers: { 'x-tenant': string; } & HeaderValues; signal?: AbortSignal | undefined; }'.` (`Property 'headers' is missing in type '{}' but required in type '{ headers: { 'x-tenant': string; } & HeaderValues; signal?: AbortSignal | undefined; }'.`)
+  - an unknown input key: `TS2353: Object literal may only specify known properties, and 'nope' does not exist in type '{ params: { user: string | number; }; headers?: HeaderValues | undefined; signal?: AbortSignal | undefined; }'.`
+  - `queryOptions` on an endpoint without a response schema: `TS2339: Property 'queryKey' does not exist on type '{ readonly error: "queryOptions: the endpoint has no response schema, so its data is undefined"; }'.`
 
 ### Example
 [`examples/client/proposed/client-query.ts`](./examples/client/proposed/client-query.ts) is the API in one file.
 [`examples/fullstack-vue`](../../examples/fullstack-vue) uses it in an app: `src/api.ts` builds `q` once, the users list
 is `useQuery(q.users.index.queryOptions())`, and the create form is `useMutation(q.users.store.mutationOptions())`,
 whose `onError` narrows `err.result.code` to the declared `422 VALIDATION_ERROR`.
+
+### Non-goals
+- No wrapper hooks: `useQuery(q.users.index.queryOptions(...))` and `useMutation(q.users.store.mutationOptions())` are the
+  integration. Adding `./vue` and `./react` entries is a follow-up.
+- No TanStack Query v4 coverage: the structural options are tested with `@tanstack/vue-query` and
+  `@tanstack/react-query` 5.105.2 only.
+- No `@tanstack/query-core` dependency or peer in the shipped types: `ClientQueryOptions`, `ClientMutationOptions` and
+  `ClientQueryContext` are structural, so an app keeps the TanStack copy it already has.
+
+### Open questions
+- Whether a per-call `headers` input stays in the query key, where a token would reach the devtools and any persisted
+  cache: [#141](https://github.com/Laratypes/Laratype/issues/141).
+
+### Acceptance
+[#141 Done when](https://github.com/Laratypes/Laratype/issues/141)
 
 ---
 
