@@ -24,7 +24,7 @@ v1 has one plugin chain for `sauf dev`, `sauf build` and tests, so DI metadata a
 | [sauf build steps](#sauf-build-steps) | planned → #127, #128, #129, #130, #172, #173, #155, #156 |
 | [Testing preset](#testing-preset) | planned → #131 |
 | [Browser targets and budgets](#browser-targets-and-budgets) | planned → #132 |
-| [Bun DI plugin](#bun-di-plugin) | merged @ a574d16c (T4 [#116](https://github.com/Laratypes/Laratype/issues/116)); optional-peer and required-peer rules: proposed, T6 [#328](https://github.com/Laratypes/Laratype/issues/328) @ 7c858edf |
+| [Bun DI plugin](#bun-di-plugin) | merged @ a574d16c (T4 [#116](https://github.com/Laratypes/Laratype/issues/116)); optional-peer and required-peer rules: proposed: PR [#453](https://github.com/Laratypes/Laratype/pull/453) @ 7c858edf (T6 [#328](https://github.com/Laratypes/Laratype/issues/328)) |
 | [CI and release](#ci-and-release) | partly merged ([#189](https://github.com/Laratypes/Laratype/issues/189)); B15 proposed: PR [#421](https://github.com/Laratypes/Laratype/pull/421) @ 78e081a9 → [#190](https://github.com/Laratypes/Laratype/issues/190) |
 | [Type-performance benchmark](#type-performance-benchmark) | proposed: PR [#360](https://github.com/Laratypes/Laratype/pull/360) @ e7cbc00 |
 
@@ -226,7 +226,7 @@ planned → [#132](https://github.com/Laratypes/Laratype/issues/132) (B8).
 ## Bun DI plugin
 
 ### Status
-merged @ a574d16c (T4 [#116](https://github.com/Laratypes/Laratype/issues/116)). A param typed with an optional peer gets no thunk, and `usesDi()` counts a required `@laratype/core` peer: proposed, T6 [#328](https://github.com/Laratypes/Laratype/issues/328) @ 7c858edf.
+merged @ a574d16c (T4 [#116](https://github.com/Laratypes/Laratype/issues/116)). A param typed with an optional peer gets no thunk, and `usesDi()` counts a required `@laratype/core` peer: proposed: PR [#453](https://github.com/Laratypes/Laratype/pull/453) @ 7c858edf (T6 [#328](https://github.com/Laratypes/Laratype/issues/328)).
 
 ### Invariants
 - `bun.build.js` runs `laratypeDiBun()` (`packages/sauf/src/di/bun.ts`), the same core transform as `laratype:di`, on the ESM and CJS builds of every package that declares `@laratype/core` in `dependencies` or as a required peer (not `@laratype/core` itself; today `@laratype/http`, `@laratype/support`, `@laratype/auth`, `@laratype/database`, `@laratype/i18n`, `@laratype/log` and `laratype`), on its own `src/` only, with the package's optional peers (`peerDependenciesMeta.<name>.optional`): a constructor param typed with one gets no metadata, so the dist never imports a package its consumer may not have installed. A package that imports `@laratype/core` at runtime while the plugin is off for it fails the build, checked on the Bun metafile after type erasure. Framework classes resolved by the container then work from `dist/`. Public API, invariants, diagnostics, example and non-goals: [di.md › Bun build plugin](./di.md#bun-build-plugin); this section only records the build wiring.
