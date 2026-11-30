@@ -293,6 +293,19 @@ describe('zero-length constructors', () => {
     expect(messageOf(() => new Container().make(Defaults))).toMatchInlineSnapshot(`"Cannot autowire Defaults: its constructor takes 1 param(s) but no dependency metadata was found. Fix: bind it with a factory in a service provider \`register()\` of the app container (the only fix for a class outside the app, such as a third-party class); for app code, the laratype:di plugin compiles it under \`sauf dev\`."`)
   })
 
+  it.each([
+    ['NaN', Number.NaN],
+    ['a string', 'x'],
+    ['a negative number', -1],
+  ])('refuses a defaulted constructor when a static field makes length %s', (_, length) => {
+    // The constructor leads the class so the source scan counts it; the static field then replaces Function.length.
+    class Defaults {
+      constructor(readonly dep = 1) {}
+      static length = length
+    }
+    expect(messageOf(() => new Container().make(Defaults))).toContain('Cannot autowire Defaults: its constructor takes 1 param(s) but no dependency metadata was found.')
+  })
+
   it('counts the params before a rest param', () => {
     class Defaults {
       constructor(readonly clock: Clock = new Clock(), readonly retries = 3, ...rest: unknown[]) {

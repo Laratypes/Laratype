@@ -792,7 +792,9 @@ export class Container {
     if (!entry || hiddenParams) {
       // `cls.length` is 0 when every param has a default; the source tells those apart from a no-arg constructor.
       // It is also a lower bound: a scan that misreads the list must not report fewer params than the engine counted.
-      const params = Math.max(leadingConstructorParamCount(cls) ?? 0, cls.length)
+      // A static field can replace `length` with NaN, a string or a negative number, so only a real count is a bound.
+      const engineParams = typeof cls.length === 'number' && Number.isFinite(cls.length) && cls.length >= 0 ? cls.length : 0
+      const params = Math.max(leadingConstructorParamCount(cls) ?? 0, engineParams)
       if (params > 0) throw new DiError(errors.noMetadata(cls, requiredBy, params))
       if (!entry) return new cls()
     }
