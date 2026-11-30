@@ -724,9 +724,9 @@ const restMatchesEmpty = (tokens: readonly string[], from: number): boolean => {
 /**
  * Whether two registrations can answer the same request path. A literal matches only itself, a param or a `*` any
  * non-empty segment, and a tail wildcard or a regex that can match `/` absorbs any number of segments, none included;
- * an empty segment matches only an empty one or a bare `*`, which Hono's TrieRouter advances through. This
- * over-approximates: a regex is never proved disjoint, so it can answer true for two routes Hono keeps apart, and it
- * reads the spans `spansSegments` recognizes.
+ * an empty segment matches only an empty one, a bare `*` (which Hono's TrieRouter advances through) or a regex param
+ * that can match empty. This over-approximates: a regex is never proved disjoint, so it can answer true for two routes
+ * Hono keeps apart, and it reads the spans `spansSegments` recognizes.
  */
 const registrationsOverlap = (left: readonly string[], right: readonly string[]): boolean => {
   const memo = new Map<string, boolean>();
