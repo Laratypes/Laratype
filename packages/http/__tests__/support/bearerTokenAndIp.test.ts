@@ -253,15 +253,16 @@ describe('request.ip()', () => {
     expect(await whoami(bootApp(bunConnInfo), {}, bun)).toEqual({ ip, token: '' })
   })
 
-  it.each(['fe80::1%', '203.0.113.7%br_lan', '203.0.113.7%junk'])(
-    'keeps an empty socket zone or a zone on an IPv4 address no address (%s)',
-    async (address) => {
-      const env = { incoming: { socket: { remoteAddress: address, remotePort: 51234, remoteFamily: 'IPv6' } } }
-      expect(await whoami(bootApp(nodeConnInfo), {}, env)).toEqual({ token: '' })
-      const bun = { requestIP: () => ({ address, family: 'IPv4', port: 51234 }) }
-      expect(await whoami(bootApp(bunConnInfo), {}, bun)).toEqual({ token: '' })
-    },
-  )
+  it.each([
+    { address: 'fe80::1%', why: 'an empty zone' },
+    { address: '203.0.113.7%br_lan', why: 'a zone on an IPv4 address' },
+    { address: '203.0.113.7%junk', why: 'a zone on an IPv4 address' },
+  ])('answers no address for a socket with $why ($address)', async ({ address }) => {
+    const env = { incoming: { socket: { remoteAddress: address, remotePort: 51234, remoteFamily: 'IPv6' } } }
+    expect(await whoami(bootApp(nodeConnInfo), {}, env)).toEqual({ token: '' })
+    const bun = { requestIP: () => ({ address, family: 'IPv4', port: 51234 }) }
+    expect(await whoami(bootApp(bunConnInfo), {}, bun)).toEqual({ token: '' })
+  })
 
   it('never reads X-Forwarded-For or X-Real-IP', async () => {
     const headers = { 'X-Forwarded-For': '203.0.113.7', 'X-Real-IP': '203.0.113.8' }

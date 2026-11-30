@@ -195,10 +195,11 @@ const hopsOf = (header: string | undefined): string[] => {
 
 /**
  * The address `request.ip()` answers after the trusted-proxy walk of docs/v1/http.md › Trusted proxy for request.ip():
- * `socket`, normalized by `normalizeSocketIp`, unless the setting is on and the strict socket peer matches the list. Then the
- * `X-Forwarded-For` entries are read once and walked right to left; a strict untrusted hop is the client, a malformed hop
- * gives the trusted hop to its right (the socket when it is the rightmost), and every trusted hop gives the leftmost
- * examined entry. The answer is canonical; with the setting off or the peer untrusted it is the socket as H30 returns it.
+ * `socket`, normalized by `normalizeSocketIp`, unless the setting is on and the strict socket peer matches the list.
+ * Then the `X-Forwarded-For` entries are read once and walked right to left; a strict untrusted hop is the client, a
+ * malformed hop gives the trusted hop to its right (the socket when it is the rightmost), and every trusted hop gives
+ * the leftmost examined entry. The answer is canonical; with the setting off or the peer untrusted it is the socket as
+ * H30 returns it.
  */
 export const resolveClientAddress = (ctx: Context, socket: string | undefined): string | undefined => {
   const trust = configuredTrust()

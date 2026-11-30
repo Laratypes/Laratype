@@ -61,7 +61,10 @@ const withoutZone = (address: string): string => {
   return zone === -1 ? address : address.slice(0, zone);
 };
 
-/** The answer for text `isIP` accepted: an IPv4 address as written, an IPv6 one as the IPv4 address a mapped form carries. */
+/**
+ * The answer for text `isIP` accepted: an IPv4 address as written, an IPv6 one as the IPv4 address a mapped form
+ * carries.
+ */
 const normalizeVersion = (address: string, version: 4 | 6): string => {
   const plain = withoutZone(address);
   return version === 4 ? plain : mappedIpv4(hextets(plain)) ?? plain;
@@ -74,7 +77,7 @@ const normalizeVersion = (address: string, version: 4 | 6): string => {
  * as Node's dual-stack listener reports an IPv4 client) becomes that IPv4 address. A zone id is a scope on an IPv6
  * literal only, and `isIP` accepts it only there and only non-empty: `203.0.113.7%junk` and `fe80::1%` are no address at
  * all, so a forwarded zone suffix on an IPv4 address is an invalid hop instead of the IPv4 address before the `%`.
- * Anything else is returned unchanged, so ip() never turns text no socket produced into a client address.
+ * Text that is not an address is `undefined`; a socket zone `isIP` refuses is handled by `normalizeSocketIp`.
  */
 export const normalizeIp = (address: unknown): string | undefined => {
   if (typeof address !== "string") return undefined;
@@ -89,9 +92,9 @@ export const normalizeIp = (address: unknown): string | undefined => {
 /**
  * The socket address a serving adapter's `getConnInfo` reported, normalized as `normalizeIp` does, with one difference:
  * an IPv6 zone id is stripped whatever its characters. The runtime reports the interface name (`fe80::1%br_lan`,
- * `fe80::1%vEthernet (WSL)`), and `isIP` accepts a zone only from a limited alphabet, so a zone it refuses here is still
- * the runtime's scope, not client text. An empty zone, a zone on an IPv4 address and a remainder that is not an IPv6
- * literal are no address, as `normalizeIp` answers.
+ * `fe80::1%vEthernet (WSL)`), and `isIP` accepts a zone only from a limited alphabet, so a zone it refuses here is
+ * still the runtime's scope, not client text. An empty zone, a zone on an IPv4 address and a remainder that is not an
+ * IPv6 literal are no address, as `normalizeIp` answers.
  */
 export const normalizeSocketIp = (address: unknown): string | undefined => {
   const normalized = normalizeIp(address);
