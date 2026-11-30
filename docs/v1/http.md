@@ -31,7 +31,7 @@ Decision record: S1 [#84](https://github.com/Laratypes/Laratype/issues/84), [DEC
 | [Policies on routes: .can()](#policies-on-routes-can) | superseded by [Authorization from the contract](#authorization-from-the-contract) (merged @ eef408a8, PR [#416](https://github.com/Laratypes/Laratype/pull/416), [#122](https://github.com/Laratypes/Laratype/issues/122)): the `authorize` capability + `{ policy }` |
 | [Authorization from the contract](#authorization-from-the-contract) | merged @ eef408a8 (PR [#416](https://github.com/Laratypes/Laratype/pull/416), H8 [#122](https://github.com/Laratypes/Laratype/issues/122)) |
 | [Request.ip()](#requestip) | proposed: PR [#400](https://github.com/Laratypes/Laratype/pull/400) @ 5fba1d5d (H30 [#299](https://github.com/Laratypes/Laratype/issues/299)) |
-| [Trusted proxy for request.ip()](#trusted-proxy-for-requestip) | proposed: PR [#450](https://github.com/Laratypes/Laratype/pull/450) @ 8aac4aab (H35 [#320](https://github.com/Laratypes/Laratype/issues/320)) |
+| [Trusted proxy for request.ip()](#trusted-proxy-for-requestip) | proposed: PR [#450](https://github.com/Laratypes/Laratype/pull/450) @ 8e7f39ef (H35 [#320](https://github.com/Laratypes/Laratype/issues/320)) |
 | [Rate limiting](#rate-limiting) | merged @ 9934cf2d (PR #305, H17); H30 text: PR [#400](https://github.com/Laratypes/Laratype/pull/400) @ 5fba1d5d; H34 [#319](https://github.com/Laratypes/Laratype/issues/319) follow-ups proposed: PR [#417](https://github.com/Laratypes/Laratype/pull/417) @ cf9994a2 |
 | [Resources](#resources) | merged (PR [#309](https://github.com/Laratypes/Laratype/pull/309), H9); refused keys and generic `when()` proposed: PR [#334](https://github.com/Laratypes/Laratype/pull/334) @ c93aebf |
 | [Interceptors](#interceptors) | merged @ 23ef6862 (PR [#415](https://github.com/Laratypes/Laratype/pull/415), H11 [#138](https://github.com/Laratypes/Laratype/issues/138)) |
@@ -1397,7 +1397,7 @@ Tests: [`packages/http/__tests__/support/bearerTokenAndIp.test.ts`](../../packag
 ## Trusted proxy for request.ip()
 
 ### Status
-proposed: PR [#450](https://github.com/Laratypes/Laratype/pull/450) @ 8aac4aab (H35 [#320](https://github.com/Laratypes/Laratype/issues/320)); the spec was approved by the user 2026-11-27.
+proposed: PR [#450](https://github.com/Laratypes/Laratype/pull/450) @ 8e7f39ef (H35 [#320](https://github.com/Laratypes/Laratype/issues/320)); the spec was approved by the user 2026-11-27.
 
 ### Public API
 No new runtime export. `request.ip()` keeps `ip(): string | undefined` ([Request.ip()](#requestip)); the setting is `trustProxy` in `app/config/http.ts`, next to `bodyLimit`, default `false`. `HttpConfig` and `TrustProxy`, exported types from `@laratype/http`, type the file and the option:
