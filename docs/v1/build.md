@@ -280,9 +280,10 @@ remains after it is branch protection and the user settings. Dependabot version 
   key (except an alias pinned in `ALLOWED_LOCK_ALIASES`); a ref with a second `@` or a `:` outside `workspace:`; a traversing, absolute, backslash-separated
   or undeclared workspace ref; a non-empty registry slot; a tuple that is not four elements or has no real `sha512-` digest at element 3; a
   non-registry source in the raw text or the decoded values, including an `npm:` alias in a manifest; a `trustedDependencies` entry in a manifest or the
-  lock; a workspace path that `realpathSync` resolves outside the repository; a symlinked `dir/*` entry; an install script or default-trusted package
+  lock; a workspace path that `realpathSync` resolves outside the repository; an install script or default-trusted package
   outside its `name@version` allowlist; a `.npmrc` or `bunfig.toml` outside `ALLOWED_REGISTRY_FILES`; and an unrecognized `bun pm untrusted` or
-  `bun pm default-trusted` line. A missing `node_modules` warns locally and fails when `CI` is set.
+  `bun pm default-trusted` line. A symlinked entry under a `dir/*` glob is ignored by discovery: it is not a failure, and a real workspace
+  beside it still passes. A missing `node_modules` warns locally and fails when `CI` is set.
 
 ### Example
 `scripts/release/` is dependency-free and local. The first v1 line is `1.0.0-alpha.N`, pinned by `.changeset/pre.json`
