@@ -61,6 +61,12 @@ const withoutZone = (address: string): string => {
   return zone === -1 ? address : address.slice(0, zone);
 };
 
+/** The answer for text `isIP` accepted: an IPv4 address as written, an IPv6 one as the IPv4 address a mapped form carries. */
+const normalizeVersion = (address: string, version: 4 | 6): string => {
+  const plain = withoutZone(address);
+  return version === 4 ? plain : mappedIpv4(hextets(plain)) ?? plain;
+};
+
 /**
  * An address the registered `getConnInfo` returned, normalized (docs/v1/http.md › Request.ip()), or `undefined` when it
  * is not one: no string, an empty string, or something that is not an IPv4/IPv6 address. An IPv6 zone id (`fe80::1%eth0`,
@@ -72,14 +78,31 @@ const withoutZone = (address: string): string => {
  */
 export const normalizeIp = (address: unknown): string | undefined => {
   if (typeof address !== "string") return undefined;
-  // The scope of a link-local address (`%eth0`, `%3` on Windows) is not part of the address; ip() reports the address.
   // Validate the text as written: `isIP` lets a zone follow an IPv6 literal only (a plain IPv4 address with one is no
-  // address), and it is the same rule for the socket, a forwarded hop and the strict parser built below.
+  // address), which is the rule for a forwarded hop, a list entry and the strict parser built below.
   const version = isIP(address);
-  if (version === 0) return undefined;
-  const plain = withoutZone(address);
-  if (version === 4) return plain;
-  return mappedIpv4(hextets(plain)) ?? plain;
+  if (version === 4) return normalizeVersion(address, 4);
+  if (version === 6) return normalizeVersion(address, 6);
+  return undefined;
+};
+
+/**
+ * The socket address a serving adapter's `getConnInfo` reported, normalized as `normalizeIp` does, with one difference:
+ * an IPv6 zone id is stripped whatever its characters. The runtime reports the interface name (`fe80::1%br_lan`,
+ * `fe80::1%vEthernet (WSL)`), and `isIP` accepts a zone only from a limited alphabet, so a zone it refuses here is still
+ * the runtime's scope, not client text. An empty zone, a zone on an IPv4 address and a remainder that is not an IPv6
+ * literal are no address, as `normalizeIp` answers.
+ */
+export const normalizeSocketIp = (address: unknown): string | undefined => {
+  const normalized = normalizeIp(address);
+  if (normalized !== undefined) return normalized;
+  if (typeof address !== "string") return undefined;
+  const zone = address.indexOf("%");
+  // No zone, or nothing before it (`%eth0`): no address, and `normalizeIp` has already refused it
+  if (zone <= 0 || zone === address.length - 1) return undefined;
+  // The runtime's own scope was refused only because of its characters: validate the address part alone
+  const rest = address.slice(0, zone);
+  return isIP(rest) === 6 ? normalizeVersion(rest, 6) : undefined;
 };
 
 /** An address that passed the strict parser, with the family its text used (a mapped IPv6 address is family 6). */

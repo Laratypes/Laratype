@@ -300,6 +300,20 @@ describe("trusted proxy for request.ip(): a zone id is a scope on an IPv6 litera
     expect(result.ip).toBe("10.0.0.2")
     expect(result.bucket).toBe(ipBucket("10.0.0.2"))
   })
+
+  it.each(["node", "bun"] as const)("a zoned socket peer is the trusted peer on %s", async (adapter) => {
+    // The runtime reports the interface name, so the peer is fe80::1 and fe80::/10 trusts it; the throttle reads the
+    // same capture, whose resolved client is 203.0.113.9
+    const result = await resolve(["fe80::/10"], adapter, "fe80::1%br_lan", "203.0.113.9")
+    expect(result.ip).toBe("203.0.113.9")
+    expect(result.bucket).toBe(ipBucket("203.0.113.9"))
+  })
+
+  it.each(["node", "bun"] as const)("a zone the socket rule strips still makes a hop malformed on %s", async (adapter) => {
+    // A hop is client text, not the runtime's scope: the zone `isIP` refuses is malformed and the walk answers the
+    // trusted socket, which pins that the hop path did not relax with the socket
+    expect(await resolveIp(["10.0.0.0/8"], adapter, "10.0.0.2", "fe80::1%br_lan")).toBe("10.0.0.2")
+  })
 })
 
 describe("trusted proxy for request.ip(): the 32-entry bound", () => {
@@ -427,7 +441,7 @@ describe("trusted proxy for request.ip(): the config errors", () => {
   ] as ReadonlyArray<[string, string]>)("a valid entry %j boots and trusts %s", async (entry, socket) => {
     expect(() => setConfigs({ http: { trustProxy: [entry] } })).not.toThrow()
     // A distinct client hop only answers when the entry matched the socket: trust that always returned false, or an
-    // entry that never compiled, would answer the socket address instead (CR review, PR #450)
+    // entry that never compiled, would answer the socket address instead
     const { app } = bootApp(nodeConnInfo)
     const response = await app.request("/ip", { headers: { "x-forwarded-for": "203.0.113.7" } }, envFor("node", socket))
     expect(((await response.json()) as { ip: string | null }).ip).toBe("203.0.113.7")

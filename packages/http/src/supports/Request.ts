@@ -5,7 +5,7 @@ import type { InferOut, StandardSchemaV1 } from "@laratype/contract";
 import type { RequestInterface } from "../contracts/Request";
 import { isNil, omit, pick } from "es-toolkit"
 import { has } from "es-toolkit/compat"
-import { normalizeIp } from "./ip";
+import { normalizeSocketIp } from "./ip";
 import { ensureTrustProxy, resolveClientAddress } from "./trustProxy";
 
 /**
@@ -54,7 +54,7 @@ const readAddress = (ctx: Context, getConnInfo: GetConnInfo): string | undefined
     const address = typeof info === "object" && info !== null
       ? (info as { remote?: { address?: unknown } }).remote?.address
       : undefined;
-    return normalizeIp(address)
+    return normalizeSocketIp(address)
   }
   catch {
     return undefined
@@ -125,7 +125,7 @@ export const connInfoSource = (ctx: Context | undefined): ConnInfoSource => {
   if (ctx === undefined) return { registered: false, address: undefined };
   const stored = (ctx as unknown as Partial<ConnInfoContext>).get?.(CONN_INFO)
   if (typeof stored === "function") return { registered: true, address: readAddress(ctx, stored as GetConnInfo) }
-  if (isCaptured(stored)) return { registered: true, address: normalizeIp(stored.address) }
+  if (isCaptured(stored)) return { registered: true, address: normalizeSocketIp(stored.address) }
   return { registered: false, address: undefined };
 }
 

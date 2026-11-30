@@ -241,6 +241,28 @@ describe('request.ip()', () => {
     expect(await ipFor('203.0.113.7%')).toBeUndefined()
   })
 
+  it.each([
+    ['fe80::1%br_lan', 'fe80::1'],
+    ['fe80::1%vEthernet (WSL)', 'fe80::1'],
+    ['::ffff:203.0.113.7%br_lan', '203.0.113.7'],
+  ])('strips a socket zone id the runtime reported, whatever its characters (%s)', async (address, ip) => {
+    // The runtime reports the interface name, so these zones are real scopes even where `net.isIP` refuses them
+    const env = { incoming: { socket: { remoteAddress: address, remotePort: 51234, remoteFamily: 'IPv6' } } }
+    expect(await whoami(bootApp(nodeConnInfo), {}, env)).toEqual({ ip, token: '' })
+    const bun = { requestIP: () => ({ address, family: 'IPv6', port: 51234 }) }
+    expect(await whoami(bootApp(bunConnInfo), {}, bun)).toEqual({ ip, token: '' })
+  })
+
+  it.each(['fe80::1%', '203.0.113.7%br_lan', '203.0.113.7%junk'])(
+    'keeps an empty socket zone or a zone on an IPv4 address no address (%s)',
+    async (address) => {
+      const env = { incoming: { socket: { remoteAddress: address, remotePort: 51234, remoteFamily: 'IPv6' } } }
+      expect(await whoami(bootApp(nodeConnInfo), {}, env)).toEqual({ token: '' })
+      const bun = { requestIP: () => ({ address, family: 'IPv4', port: 51234 }) }
+      expect(await whoami(bootApp(bunConnInfo), {}, bun)).toEqual({ token: '' })
+    },
+  )
+
   it('never reads X-Forwarded-For or X-Real-IP', async () => {
     const headers = { 'X-Forwarded-For': '203.0.113.7', 'X-Real-IP': '203.0.113.8' }
     const env = { incoming: { socket: { remoteAddress: '127.0.0.1', remotePort: 51234, remoteFamily: 'IPv4' } } }

@@ -1,7 +1,7 @@
 import type { Context } from "hono"
 import proxyaddr from "proxy-addr"
 import { registerConfigValidator } from "@laratype/core"
-import { parseIp } from "./ip"
+import { normalizeSocketIp, parseIp } from "./ip"
 
 /**
  * The trusted-proxy setting of docs/v1/http.md › Trusted proxy for request.ip(): `false` (or absent) is off, and every
@@ -195,7 +195,7 @@ const hopsOf = (header: string | undefined): string[] => {
 
 /**
  * The address `request.ip()` answers after the trusted-proxy walk of docs/v1/http.md › Trusted proxy for request.ip():
- * `socket`, normalized by `normalizeIp`, unless the setting is on and the strict socket peer matches the list. Then the
+ * `socket`, normalized by `normalizeSocketIp`, unless the setting is on and the strict socket peer matches the list. Then the
  * `X-Forwarded-For` entries are read once and walked right to left; a strict untrusted hop is the client, a malformed hop
  * gives the trusted hop to its right (the socket when it is the rightmost), and every trusted hop gives the leftmost
  * examined entry. The answer is canonical; with the setting off or the peer untrusted it is the socket as H30 returns it.
@@ -203,7 +203,9 @@ const hopsOf = (header: string | undefined): string[] => {
 export const resolveClientAddress = (ctx: Context, socket: string | undefined): string | undefined => {
   const trust = configuredTrust()
   if (trust === undefined || socket === undefined) return socket
-  const peer = parseIp(socket)
+  // The peer is the runtime's socket address, so its zone follows the socket rule, not the stricter hop rule; parsing
+  // the normalized address makes the trust decision see the same peer address `ip()` reports
+  const peer = parseIp(normalizeSocketIp(socket))
   // No socket address, no trust decision; an untrusted peer ignores the header entirely (a client cannot opt itself in)
   if (peer === undefined || !trust(peer.address, 0)) return socket
   const hops = hopsOf(ctx.req.header("x-forwarded-for"))
