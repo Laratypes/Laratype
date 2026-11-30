@@ -606,6 +606,12 @@ describe('Model.findOneBy() nested entities (A8 round 2)', () => {
     expect(lookups).toEqual([])
   })
 
+  it('refuses a credential key added to a typed array on a json column', async () => {
+    const view = Object.assign(new Uint8Array(1), { password: 'x' })
+    await expect(PkUser.findOneBy({ meta: view } as never)).rejects.toThrow(passwordMessage)
+    expect(lookups).toEqual([])
+  })
+
   it('walks a class-instance embedded value', async () => {
     class CredentialAudit {
       password = 'secret'

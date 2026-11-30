@@ -667,14 +667,15 @@ const assertNoCredential = (
 ): void => {
   if (value === null || typeof value !== "object") return;
   if (depth > MAX_WHERE_DEPTH) throw new Error(whereTooDeep);
-  // A view has no string keys (a typed array only its indexed elements, a DataView none), so it cannot carry a credential
-  // key, and walking a large typed array index by index is pure cost. ArrayBuffer.isView covers a typed array, a
-  // DataView and a Buffer.
-  if (value instanceof FindOperator || value instanceof Date || ArrayBuffer.isView(value)) return;
+  if (value instanceof FindOperator || value instanceof Date) return;
+  // An own credential key refuses a view too: a typed array or Buffer can carry an expando property.
+  if (Object.prototype.hasOwnProperty.call(value, credentialField)) throw new Error(passwordLookup);
+  // A view carries no indexed credential key (a typed array has only its indices, a DataView none), so it returns
+  // before the for...in walk. ArrayBuffer.isView covers a typed array, a DataView and a Buffer.
+  if (ArrayBuffer.isView(value)) return;
   if (seen.has(value)) throw new Error(cyclicWhere);
   seen.add(value);
   try {
-    if (Object.prototype.hasOwnProperty.call(value, credentialField)) throw new Error(passwordLookup);
     for (const key in value) {
       if (key === credentialField) throw new Error(passwordLookup);
       assertNoCredential((value as Record<string, unknown>)[key], credentialField, seen, depth + 1);
@@ -846,7 +847,7 @@ const rewriteWhere = (
       if (Array.isArray(value)) {
         // A json column or a transformer owns its array value: it is checked read-only for a credential key and the same
         // array passes through untouched, so a Date, Decimal, Map or plain object element keeps its identity. An array on
-        // a plain scalar column is not covered yet (#444): it keeps today's per-element walk, which rebuilds an element.
+        // a plain scalar column is not covered yet (A9 #444): it keeps today's per-element walk, which rebuilds an element.
         if (ownsObjects) {
           assertNoCredential(value, credentialField, seen, depth + 1);
           result[key] = value;
