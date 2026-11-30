@@ -783,17 +783,21 @@ export class Container {
   /** Construct `cls`, resolving its constructor params from the deps lookup and `@Inject` records. */
   protected build(cls: Newable, requiredBy?: string): unknown {
     const entry = this.deps.get(cls)
+    // A class can replace `length` with a static field (NaN, a string, a negative or a fractional number), so only
+    // a non-negative integer is a count; the source scan decides otherwise.
+    const engineParams = typeof cls.length === 'number' && Number.isInteger(cls.length) && cls.length >= 0
+      ? cls.length
+      : 0
     // An inherited entry with no slots does not cover a constructor whose defaults hide its params. Only a lookup
     // that implements `hasOwn` can say an entry is inherited; without it, the entry is authoritative.
     const hiddenParams = entry !== undefined
       && entry.slots.length === 0
-      && cls.length === 0
+      && engineParams === 0
       && this.deps.hasOwn?.(cls) === false
     if (!entry || hiddenParams) {
-      // `cls.length` is 0 when every param has a default; the source tells those apart from a no-arg constructor.
-      // It is also a lower bound: a scan that misreads the list must not report fewer params than the engine counted.
-      // A static field can replace `length` with NaN, a string or a negative number, so only a real count is a bound.
-      const engineParams = typeof cls.length === 'number' && Number.isFinite(cls.length) && cls.length >= 0 ? cls.length : 0
+      // `engineParams` is 0 when every param has a default or `length` is not a real count; the source tells those
+      // apart from a no-arg constructor. It is also a lower bound: a scan that misreads the list must not report
+      // fewer params than the engine counted.
       const params = Math.max(leadingConstructorParamCount(cls) ?? 0, engineParams)
       if (params > 0) throw new DiError(errors.noMetadata(cls, requiredBy, params))
       if (!entry) return new cls()

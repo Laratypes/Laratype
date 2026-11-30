@@ -306,6 +306,38 @@ describe('zero-length constructors', () => {
     expect(messageOf(() => new Container().make(Defaults))).toContain('Cannot autowire Defaults: its constructor takes 1 param(s) but no dependency metadata was found.')
   })
 
+  it('ignores a fractional static length in the noMetadata count', () => {
+    class Defaults {
+      constructor(readonly dep = 1) {}
+      static length = 2.5
+    }
+    const message = messageOf(() => new Container().make(Defaults))
+    expect(message).toContain('Cannot autowire Defaults: its constructor takes 1 param(s) but no dependency metadata was found.')
+    expect(message).not.toContain('2.5')
+  })
+
+  it.each([
+    ['a negative number', -1],
+    ['NaN', Number.NaN],
+  ])('fails an inherited empty entry when a static field makes length %s', (_, length) => {
+    class Base {
+      constructor() {}
+    }
+    __laratype_deps(Base, [], { params: [] })
+    const inherited = depsRegistry.get(Base)!
+    class Sub extends Base {
+      constructor(readonly dep = 1) {
+        super()
+      }
+      static length = length
+    }
+    // The lookup reports Base's empty entry for Sub as inherited, which depsRegistry does only for a length that
+    // compares at or below the entry's zero slots; a NaN length needs this explicit lookup to reach hiddenParams.
+    const deps: DepsLookup = { get: (cls) => (cls === Sub ? inherited : undefined), hasOwn: () => false }
+    // Before the fix, Sub.length was -1/NaN, so hiddenParams stayed false and the inherited empty entry built Sub.
+    expect(messageOf(() => new Container({ deps }).make(Sub))).toContain('Cannot autowire Sub: its constructor takes 1 param(s) but no dependency metadata was found.')
+  })
+
   it('counts the params before a rest param', () => {
     class Defaults {
       constructor(readonly clock: Clock = new Clock(), readonly retries = 3, ...rest: unknown[]) {
