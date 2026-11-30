@@ -516,7 +516,7 @@ describe('Model.findOneBy() nested entities (A8 round 2)', () => {
     expect(lastWhere('PkUser')).toEqual({ credentials: { id: 7 } })
   })
 
-  it('passes a value-type object on a column key through unchanged', async () => {
+  it('passes a value-type object on a transformer or json column key through unchanged', async () => {
     const avatar = new Uint8Array([1, 2])
     await expect(PkUser.findOneBy({ avatar } as never)).resolves.toBeNull()
     expect((lastWhere('PkUser') as { avatar: unknown }).avatar).toBe(avatar)
@@ -576,6 +576,34 @@ describe('Model.findOneBy() nested entities (A8 round 2)', () => {
       password = 'secret'
     }
     await expect(PkUser.findOneBy({ meta: new CredentialPayload() } as never)).rejects.toThrow(passwordMessage)
+  })
+
+  it('passes an array on a transformer column through with every element', async () => {
+    class Decimal {
+      constructor(readonly value: string) {}
+    }
+    const date = new Date(0)
+    const decimal = new Decimal('1.5')
+    const amounts = [date, decimal]
+    await expect(PkUser.findOneBy({ amount: amounts } as never)).resolves.toBeNull()
+    const where = lastWhere('PkUser') as { amount: unknown[] }
+    expect(where.amount).toBe(amounts)
+    expect(where.amount[0]).toBe(date)
+    expect(where.amount[1]).toBe(decimal)
+  })
+
+  it('passes an array on a json column through with every object element', async () => {
+    const entries = [{ label: 'first' }, { label: 'second' }]
+    await expect(PkUser.findOneBy({ meta: entries } as never)).resolves.toBeNull()
+    const where = lastWhere('PkUser') as { meta: unknown[] }
+    expect(where.meta).toBe(entries)
+    expect(where.meta[0]).toBe(entries[0])
+    expect(where.meta[1]).toBe(entries[1])
+  })
+
+  it('refuses a credential key inside an array on a json column', async () => {
+    await expect(PkUser.findOneBy({ meta: [{ password: 'secret' }] } as never)).rejects.toThrow(passwordMessage)
+    expect(lookups).toEqual([])
   })
 
   it('walks a class-instance embedded value', async () => {

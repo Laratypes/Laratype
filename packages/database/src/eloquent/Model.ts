@@ -642,6 +642,11 @@ const columnNotEntity = (key: string): string =>
 const columnNotPrimitive = (key: string): string =>
   `[@laratype/database] findOneBy(): \`${key}\` is a column, not a relation: pass the column value, not an object`;
 
+/** Whether a column's configured type is a JSON one: it owns its objects and arrays, so they pass through untouched. */
+const isJsonColumn = (column: ColumnMetadata): boolean =>
+  typeof column.type === "string"
+  && (column.type === "json" || column.type === "jsonb" || column.type === "simple-json");
+
 /** Whether the value's class is registered as an entity in the DataSource (or it is a BaseEntity). */
 const isEntityInstance = (value: object, metadata: EntityMetadata): boolean => {
   if (value instanceof BaseEntity) return true;
@@ -651,8 +656,8 @@ const isEntityInstance = (value: object, metadata: EntityMetadata): boolean => {
 
 /**
  * Checks a value on a column key read-only: an own or inherited-enumerable credential key at any level refuses, but the
- * value itself is never rebuilt, so a typed array, Map, Set, Date, Buffer or library value keeps its identity. Relation
- * and embedded rules are deliberately not applied here: the value is a column value, not a where container.
+ * value itself is never rebuilt, so a typed array, DataView, Map, Set, Date, Buffer or library value keeps its identity.
+ * Relation and embedded rules are deliberately not applied here: the value is a column value, not a where container.
  */
 const assertNoCredential = (
   value: unknown,
@@ -662,7 +667,10 @@ const assertNoCredential = (
 ): void => {
   if (value === null || typeof value !== "object") return;
   if (depth > MAX_WHERE_DEPTH) throw new Error(whereTooDeep);
-  if (value instanceof FindOperator || value instanceof Date || Buffer.isBuffer(value)) return;
+  // A view has no string keys (a typed array only its indexed elements, a DataView none), so it cannot carry a credential
+  // key, and walking a large typed array index by index is pure cost. ArrayBuffer.isView covers a typed array, a
+  // DataView and a Buffer.
+  if (value instanceof FindOperator || value instanceof Date || ArrayBuffer.isView(value)) return;
   if (seen.has(value)) throw new Error(cyclicWhere);
   seen.add(value);
   try {
@@ -780,6 +788,8 @@ const rewriteWhere = (
       const relation = metadata.findRelationWithPropertyPath(path);
       const embedded = metadata.findEmbeddedWithPropertyPath(path);
       const column = metadata.findColumnWithPropertyPath(path);
+      // A json column or a transformer owns its objects and arrays: they pass through untouched after the credential scan
+      const ownsObjects = column !== undefined && (column.transformer !== undefined || isJsonColumn(column));
       if (value instanceof FindOperator || value instanceof Date || Buffer.isBuffer(value)) {
         result[key] = value;
         continue;
@@ -834,6 +844,14 @@ const rewriteWhere = (
         }
       }
       if (Array.isArray(value)) {
+        // A json column or a transformer owns its array value: it is checked read-only for a credential key and the same
+        // array passes through untouched, so a Date, Decimal, Map or plain object element keeps its identity. An array on
+        // a plain scalar column is not covered yet (#444): it keeps today's per-element walk, which rebuilds an element.
+        if (ownsObjects) {
+          assertNoCredential(value, credentialField, seen, depth + 1);
+          result[key] = value;
+          continue;
+        }
         result[key] = rewriteWhere(value, metadata, seen, depth + 1, "");
         continue;
       }
@@ -842,18 +860,12 @@ const rewriteWhere = (
         if (isEntityInstance(value, metadata)) throw new Error(columnNotEntity(key));
         // A plain scalar column takes a primitive (a Date, Buffer or Uint8Array stays a leaf); an object value would
         // reach the driver as a parameter and never match the key. A json column or a transformer owns its objects.
-        const jsonColumn = typeof column?.type === "string"
-          && (column.type === "json" || column.type === "jsonb" || column.type === "simple-json");
-        if (
-          column !== undefined
-          && column.transformer === undefined
-          && !jsonColumn
-          && !(value instanceof Uint8Array)
-        ) {
+        if (column !== undefined && !ownsObjects && !(value instanceof Uint8Array)) {
           throw new Error(columnNotPrimitive(key));
         }
-        // The value is checked read-only for a credential key and passed through untouched: a Map, Set, Decimal,
-        // JSON value or library instance keeps its identity.
+        // The value is checked read-only for a credential key and passed through untouched: a Map, Set, JSON value or
+        // library instance keeps its identity. A Decimal keeps it only on a transformer or json column: on a plain
+        // `decimal` column it is refused above, as columnNotPrimitive documents.
         assertNoCredential(value, credentialField, seen, depth + 1);
         result[key] = value;
         continue;
