@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
+import { TrieRouter } from 'hono/router/trie-router'
 import { splitRoutingPath } from 'hono/utils/url'
 import { Facade } from '@laratype/core'
 import { ModelBindingRegistry } from '@laratype/support'
@@ -461,5 +462,65 @@ describe('the same-route check (H37 #322)', () => {
     expect(() => Route.api(tree, (r) => [r.contract(optional, OkController), r.contract(root, OkController)])).toThrow(
       '[@laratype/http] Route.api: opt.index (GET /api/:a?/:b?) and root.index (GET /api) are the same route',
     )
+  })
+
+  it('matches a bare interior * against an empty segment, as the TrieRouter does', () => {
+    // Hono's TrieRouter advances through an interior * when the request's segment is empty, so GET /a/*/b and
+    // GET /a//b both answer /a//b; the overlap check must not miss that pair
+    const wild = defineContract()({ flat: endpoint.get('/*/b').response(anything) })
+    const wildApi = defineApi({ a: { contract: wild, path: '/a', scopes: [] } })
+    const message = "[@laratype/http] Route.api: r.get('/a//b') can match the same requests as a.flat (GET /a/*/b)"
+    expect(() => Route.api(wildApi, (r) => [r.contract(wild, OkController), r.get('/a//b', () => 'shadowed')])).toThrow(message)
+    expect(() => Route.api(wildApi, (r) => [r.get('/a//b', () => 'shadowed'), r.contract(wild, OkController)])).toThrow(message)
+    // A non-empty literal still overlaps the interior wildcard, as it did before
+    expect(() => Route.api(wildApi, (r) => [r.contract(wild, OkController), r.get('/a/x/b', () => 'shadowed')])).toThrow(
+      "[@laratype/http] Route.api: r.get('/a/x/b') can match the same requests as a.flat (GET /a/*/b)",
+    )
+    // A plain param never matches an empty segment, so /a/:id/b and /a//b can both be served
+    const param = defineContract()({ flat: endpoint.get('/:id/b').response(anything) })
+    const paramApi = defineApi({ a: { contract: param, path: '/a', scopes: [] } })
+    expect(() => Route.api(paramApi, (r) => [r.contract(param, OkController), r.get('/a//b', () => 'shadowed')])).not.toThrow()
+  })
+
+  it('reads a hex escape as the literal it decodes to, outside and inside a class', () => {
+    // /a/:p{...}/b leaves /a//b to the contract when the pattern is one segment, and absorbs the empty segment when
+    // it can span: a plain param never matches an empty segment
+    const message = (pattern: string) =>
+      `[@laratype/http] Route.api: r.get('/a//b') can match the same requests as a.show (GET /a/:p{${pattern}}/b)`
+    for (const pattern of ['\\x31', '[\\x30-\\x39]+', '\\u0041']) {
+      const single = defineContract()({ show: endpoint.get(`/:p{${pattern}}/b`).response(anything) })
+      const singleApi = defineApi({ a: { contract: single, path: '/a', scopes: [] } })
+      expect(() => Route.api(singleApi, (r) => [r.contract(single, OkController), r.get('/a//b', () => 'shadowed')])).not.toThrow()
+    }
+    for (const pattern of ['\\x2f', '\\u002f', '[\\x2c-\\x30]', '\\x2', '\\u002', '\\/']) {
+      const spanning = defineContract()({ show: endpoint.get(`/:p{${pattern}}/b`).response(anything) })
+      const spanningApi = defineApi({ a: { contract: spanning, path: '/a', scopes: [] } })
+      expect(() => Route.api(spanningApi, (r) => [r.contract(spanning, OkController), r.get('/a//b', () => 'shadowed')])).toThrow(
+        message(pattern),
+      )
+    }
+  })
+
+  it('keeps the constrained route first on both Hono routers (hex escape)', async () => {
+    // RegExpRouter refuses this pair and SmartRouter falls back to the TrieRouter, so a *spanning* \x31 would rank the
+    // general route first and answer /items/1 with it; both routers must reach the constrained controller
+    const items = defineContract()({
+      constrained: endpoint.get('/:id{\\x31}').response(anything),
+      general: endpoint.get('/:value').response(anything),
+    })
+    const tree = defineApi({ items: { contract: items, path: '/items', scopes: [] } })
+    class ItemsController extends Controller {
+      constrained() { return { constrained: true } }
+      general() { return { general: true } }
+    }
+    const grouped = Route.api(tree, (r) => [r.contract(items, ItemsController)])
+    const smart = new Hono()
+    grouped.mount(smart)
+    expect(await (await smart.request('/items/1')).json()).toEqual({ constrained: true })
+    expect(await (await smart.request('/items/2')).json()).toEqual({ general: true })
+    const trie = new Hono({ router: new TrieRouter() })
+    grouped.mount(trie)
+    expect(await (await trie.request('/items/1')).json()).toEqual({ constrained: true })
+    expect(await (await trie.request('/items/2')).json()).toEqual({ general: true })
   })
 })

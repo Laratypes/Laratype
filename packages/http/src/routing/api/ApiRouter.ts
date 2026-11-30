@@ -702,11 +702,14 @@ const paramMatchesEmpty = (token: string): boolean => {
   }
 };
 
-/** Whether two single-segment tokens can be the same segment: a param or a `*` matches any non-empty literal. */
+/**
+ * Whether two single-segment tokens can be the same segment: a param or a `*` matches any non-empty literal, and a bare
+ * `*` also an empty one (Hono's TrieRouter advances through an interior `*` when the request's segment is empty).
+ */
 const tokensMatch = (left: string, right: string): boolean => {
   if (left === right) return true;
-  if (left === "") return paramMatchesEmpty(right);
-  if (right === "") return paramMatchesEmpty(left);
+  if (left === "") return right === "*" || paramMatchesEmpty(right);
+  if (right === "") return left === "*" || paramMatchesEmpty(left);
   return !isLiteralToken(left) || !isLiteralToken(right);
 };
 
@@ -721,8 +724,9 @@ const restMatchesEmpty = (tokens: readonly string[], from: number): boolean => {
 /**
  * Whether two registrations can answer the same request path. A literal matches only itself, a param or a `*` any
  * non-empty segment, and a tail wildcard or a regex that can match `/` absorbs any number of segments, none included;
- * an empty segment matches only an empty one. This over-approximates: a regex is never proved disjoint, so it can
- * answer true for two routes Hono keeps apart, and it reads the spans `spansSegments` recognizes.
+ * an empty segment matches only an empty one or a bare `*`, which Hono's TrieRouter advances through. This
+ * over-approximates: a regex is never proved disjoint, so it can answer true for two routes Hono keeps apart, and it
+ * reads the spans `spansSegments` recognizes.
  */
 const registrationsOverlap = (left: readonly string[], right: readonly string[]): boolean => {
   const memo = new Map<string, boolean>();
@@ -964,29 +968,54 @@ const warnUnenforced = (routes: readonly RouteEntry[]) => {
 
 /**
  * Whether a param pattern can match `/` (H37 #322). A pattern counts as one segment only when every piece is
- * allowlisted: a literal character other than `/`, `\d`, `\w`, an escaped literal character, a non-negated class whose
- * items and ranges all exclude `/`, a quantifier, an anchor, or a group whose parts pass. An alternation inside a group
- * passes only when every alternative does (`(?:json|xml)`), while an alternation outside a group counts as spanning:
- * Hono compiles a param pattern bare (`^${p}$` in the TrieRouter), so `acme|zzz` means `^acme` or `zzz$` and can cross
- * a `/`. Everything else counts as spanning: an unescaped `.`, a negated class, `\s`, `\S`, `\W`, `\D`, an unknown
- * escape (`\x2c`, `\u002f`, `\1`), a lookaround, a backreference and any construct this walk does not recognize. The
- * overlap check and
- * `segmentRank` both call it, so a spanning route is never ranked before the contract route it can answer.
+ * allowlisted: a literal character other than `/`, `\d`, `\w`, an escaped literal character, a `\xHH` or `\uHHHH`
+ * escape that decodes to a character other than `/`, a non-negated class whose items and ranges all exclude `/`, a
+ * quantifier, an anchor, or a group whose parts pass. An alternation inside a group passes only when every alternative
+ * does (`(?:json|xml)`), while an alternation outside a group counts as spanning: Hono compiles a param pattern bare
+ * (`^${p}$` in the TrieRouter), so `acme|zzz` means `^acme` or `zzz$` and can cross a `/`. Everything else counts as
+ * spanning: an unescaped `.`, a negated class, `\s`, `\S`, `\W`, `\D`, a `\xHH` or `\uHHHH` that decodes to `/`
+ * (`\x2f`, `\u002f`), `\/`, an unknown escape (`\1`), a malformed `\x`/`\u`, `\u{...}`, a lookaround, a
+ * backreference and any construct this walk does not recognize. The overlap check and `segmentRank` both call it, so
+ * a spanning route is never ranked before the contract route it can answer.
  */
 const spansSegments = (pattern: string): boolean => {
   const SLASH = 0x2f;
   const isDigit = (char: string | undefined) => char !== undefined && char >= "0" && char <= "9";
 
+  /**
+   * The code point and end of a `\xHH` or `\uHHHH` escape at `at`, or undefined for another escape or a malformed one
+   * (too few hex digits, `\u{...}`).
+   */
+  const hexEscape = (at: number): { readonly code: number; readonly next: number } | undefined => {
+    const kind = pattern[at + 1];
+    const digits = kind === "x" ? 2 : kind === "u" ? 4 : 0;
+    if (digits === 0) return undefined;
+    for (let index = 0; index < digits; index++) {
+      const char = pattern[at + 2 + index];
+      if (char === undefined || !/[0-9A-Fa-f]/.test(char)) return undefined;
+    }
+    return { code: Number.parseInt(pattern.slice(at + 2, at + 2 + digits), 16), next: at + 2 + digits };
+  };
+
   /** One class item: a literal code point, the `\d`/`\w` class, or a piece that may match `/`. */
   type ClassItem = { readonly kind: "char"; readonly code: number } | { readonly kind: "class" } | { readonly kind: "unknown" };
 
-  /** Reads one class item; a letter/digit escape other than `\d`/`\w` and `/` is unknown, as is `\/`. */
+  /**
+   * Reads one class item; a `\xHH`/`\uHHHH` is a literal (one that decodes to `/` may span), `\d`/`\w` is the class,
+   * and a letter/digit escape other than those and `/` is unknown, as is `\/`.
+   */
   const readClassItem = (at: number): { readonly item: ClassItem; readonly next: number } => {
     const char = pattern[at]!;
     if (char === "\\") {
       const escaped = pattern[at + 1];
       if (escaped === undefined) return { item: { kind: "unknown" }, next: pattern.length };
       if (escaped === "d" || escaped === "w") return { item: { kind: "class" }, next: at + 2 };
+      const hex = hexEscape(at);
+      if (hex !== undefined) {
+        return hex.code === SLASH
+          ? { item: { kind: "unknown" }, next: hex.next }
+          : { item: { kind: "char", code: hex.code }, next: hex.next };
+      }
       if (/[A-Za-z0-9]/.test(escaped) || escaped === "/") return { item: { kind: "unknown" }, next: at + 2 };
       return { item: { kind: "char", code: escaped.codePointAt(0)! }, next: at + 2 };
     }
@@ -1037,6 +1066,12 @@ const spansSegments = (pattern: string): boolean => {
       if (char === "\\") {
         const escaped = pattern[at + 1];
         if (escaped === undefined) return -1;
+        const hex = hexEscape(at);
+        if (hex !== undefined) {
+          if (hex.code === SLASH) return -1;
+          at = hex.next;
+          continue;
+        }
         if (escaped !== "d" && escaped !== "w" && (/[A-Za-z0-9]/.test(escaped) || escaped === "/")) return -1;
         at += 2;
         continue;
