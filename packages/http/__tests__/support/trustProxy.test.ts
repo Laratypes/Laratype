@@ -309,7 +309,7 @@ describe("trusted proxy for request.ip(): a zone id is a scope on an IPv6 litera
     expect(result.bucket).toBe(ipBucket("203.0.113.9"))
   })
 
-  it.each(["node", "bun"] as const)("a zone the socket rule strips still makes a hop malformed on %s", async (adapter) => {
+  it.each(["node", "bun"] as const)("keeps a hop zone the socket rule strips malformed on %s", async (adapter) => {
     // A hop is client text, not the runtime's scope: the zone `isIP` refuses is malformed and the walk answers the
     // trusted socket, which pins that the hop path did not relax with the socket
     expect(await resolveIp(["10.0.0.0/8"], adapter, "10.0.0.2", "fe80::1%br_lan")).toBe("10.0.0.2")
