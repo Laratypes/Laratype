@@ -103,7 +103,9 @@ Errors are printed by the command, which exits with code 1, prefixed `[sauf type
 - `"<file>" and "<file>" are the same contract ("<path>"): keep one` (`users.ts` and `users/index.ts`)
 - `"<file>" and "<file>" have the same name "<name>" ([x] folders are dropped from names)`
 - `"<file>": a contract needs a name; put it in a named folder (the root index.ts has none)`
-- `"<dir>": "<folder>" is not a valid param folder: use [name]; optional and rest param folders are not supported`
+- `"<dir>": "<folder>" is not a valid param folder: an optional param folder is not supported, because Hono expands an optional param only as the last path segment and a folder param is always followed by more of the path. Fix: use [<name>] for a required param, or put a trailing :<name>? in the endpoint path` (`[x?]` and `[[x]]`)
+- `"<dir>": "<folder>" is not a valid param folder: a rest param folder is not supported. Fix: use [<name>] for a required param, or a * wildcard in the endpoint path (a wildcard adds no param)` (`[...x]`)
+- `"<dir>": "<folder>" is not a valid param folder: use [name]` (`[]`, `[1x]`, `[[1x]]`, `[[]]` and any other malformed name; a malformed name inside double brackets is not an optional folder)
 - `"<dir>": folder name "<name>" may only use letters, digits, "_" and "-"`
 - `"<file>": file name "<stem>" may only use letters, digits, "_" and "-" (use a [x] folder for params)`
 - `config api must be { root?, base? }`, `config api.root must be a folder, relative to the project`, `config api.base must be "" or a path that starts with "/" and does not end with "/", such as "/api"`, `could not load app/config/config.ts (see the error above)`, `app/config/config.ts could not be imported on its own (no Vite or tsconfig path aliases there): <error>` (the config, or a module it imports, failed to import, for example through a path alias). For these import failures (and `must not import $api`), `sauf types:generate` prints a warning instead, `[sauf types:generate] <message>; using --root / --base and the defaults (app/api, /api) instead of config api`, and goes on
@@ -316,7 +318,7 @@ The generated document is `/api/posts`, `/api/users` and `/api/users/{id}`, and 
 
 ### Open questions
 - A2 [#120](https://github.com/Laratypes/Laratype/issues/120): every resolved guard is documented as `http`/`bearer` today, but a session or cookie guard is not a bearer token. A2 decides the real scheme per guard.
-- [#244](https://github.com/Laratypes/Laratype/issues/244): a folder syntax for optional path params. Until then an optional `:id?` is a required OpenAPI path parameter with a description.
+- Resolved: no folder syntax for optional path params, so an optional `:id?` stays a required OpenAPI path parameter with a description ([#244](https://github.com/Laratypes/Laratype/issues/244)).
 
 ### Acceptance
 [#143 Done when](https://github.com/Laratypes/Laratype/issues/143)
