@@ -1,9 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { DI_PLUGIN_NAME, DI_RUNTIME_ID, laratypeDiBun, type DiBunPlugin, type DiBunPluginBuilder } from '../../src/di';
+import { assertDiPlugin } from '../../../../scripts/di-build.js';
 
 /**
  * T4 #116: `laratype:di` as a Bun plugin, enabled in `bun.build.js`, so framework classes resolved by the
@@ -199,4 +201,55 @@ describe('bun.build.js enables the plugin per package', () => {
     expect(dist('core', 'index.esm.js')).not.toMatch(esmHelperImport);
     expect(dist('core', 'index.cjs')).not.toMatch(cjsHelperCall);
   });
+});
+
+/**
+ * #328: fixture packages built in Bun with the real plugin and the same `bun.build.js` wiring (`scripts/di-build.js`),
+ * by `build-fixtures/run-build.mjs`. Not under `fixtures/`: that directory is the transform runner's, which transforms
+ * and snapshots every case in it.
+ */
+const buildFixtures = fileURLToPath(new URL('./build-fixtures', import.meta.url));
+const rootDir = fileURLToPath(new URL('../../../../', import.meta.url));
+const outdirs: string[] = [];
+
+const runBuild = (fixture: string, mode?: 'plain') => {
+  const outdir = mkdtempSync(join(tmpdir(), `laratype-di-${fixture}-`));
+  outdirs.push(outdir);
+  const args = [join(buildFixtures, 'run-build.mjs'), join(buildFixtures, fixture), outdir];
+  if (mode) args.push(mode);
+  const stdout = execFileSync('bun', args, { cwd: rootDir, encoding: 'utf8' });
+  return { outdir, ...JSON.parse(stdout.trim().split('\n').at(-1)!) };
+};
+
+afterAll(() => {
+  for (const outdir of outdirs) rmSync(outdir, { recursive: true, force: true });
+});
+
+describe('an optional peer stays out of the dist (#328)', () => {
+  // The fixture's `Strategy` is a value import used only as a type, from a peer its consumer may not install.
+  it('does not import the peer: the slot is unresolved instead of `() => Strategy`', () => {
+    const { dist } = runBuild('optional-peer');
+    expect(dist['index.esm.js']).toMatch(esmHelperImport);
+    expect(dist['index.esm.js']).toMatch(/unresolved:\s*"Strategy"/);
+    expect(dist['index.esm.js']).not.toContain('@fixture/strategy');
+  }, 30_000);
+
+  // Control: without the optional-peer list the same source imports it, the failure mode #328 fixes.
+  it('imports the peer when the plugin gets no optional-peer list (pre-#328)', () => {
+    const { dist } = runBuild('optional-peer', 'plain');
+    expect(dist['index.esm.js']).toContain('@fixture/strategy');
+  }, 30_000);
+});
+
+describe('a package that imports @laratype/core without the plugin fails the build (#328)', () => {
+  it('names the package and the source file, from the Bun metafile', () => {
+    const { metafile, outdir } = runBuild('core-import');
+    expect(() => assertDiPlugin('@fixture/core-import', metafile, outdir))
+      .toThrow(/@fixture\/core-import imports @laratype\/core in .*build-fixtures\/core-import\/src\/index\.ts, but the laratype:di plugin is not enabled for it\./);
+  }, 30_000);
+
+  it('accepts a type-only import: TypeScript erases it before the metafile is written', () => {
+    const { metafile, outdir } = runBuild('core-type-only');
+    expect(() => assertDiPlugin('@fixture/core-type-only', metafile, outdir)).not.toThrow();
+  }, 30_000);
 });

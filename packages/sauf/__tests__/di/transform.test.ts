@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { transformSync } from '@swc/core';
 import { TraceMap, originalPositionFor } from '@jridgewell/trace-mapping';
-import { DI_DEFAULT_CLASS_NAME, transformDi } from '../../src/di';
+import { DI_DEFAULT_CLASS_NAME, transformDi, type DiTransformOptions } from '../../src/di';
 import { warmupSwcOptions } from './support/pipeline';
 
 // Targeted unit cases: options, pre-checks, source maps, and edge cases that need no runtime.
@@ -9,11 +9,12 @@ import { warmupSwcOptions } from './support/pipeline';
 
 const HEADER ='import { __laratype_deps } from "virtual:laratype/di";\n';
 
-const run = (code: string, id = '/app/src/main.ts') => transformDi(code, id)?.code ?? null;
+const run = (code: string, id = '/app/src/main.ts', options?: DiTransformOptions) =>
+  transformDi(code, id, options)?.code ?? null;
 
 /** Every emitted `__laratype_deps(...)` argument list after the class (statement form). */
-const calls = (code: string, id?: string) => {
-  const out = run(code, id);
+const calls = (code: string, id?: string, options?: DiTransformOptions) => {
+  const out = run(code, id, options);
   if (out === null) return null;
   return [...out.matchAll(/__laratype_deps\((\w+), (.*)\);$/gm)].map(([, name, args]) => `${name}: ${args}`);
 };
@@ -288,6 +289,68 @@ describe('transformDi', () => {
       );
     });
 
+  });
+
+  // #328: `() => OptionalPeerType` would be a runtime import of a package the consumer may not have installed.
+  describe('optional peers', () => {
+    const peers = { optionalPeers: ['@fixture/strategy'] };
+
+    it('leaves a type imported from an optional peer (or its subpath) unresolved', () => {
+      expect(calls(`
+        import { Strategy } from '@fixture/strategy';
+        import { Token } from '@fixture/strategy/token';
+        import * as ns from '@fixture/strategy/ns';
+        import { Repo } from './repo';
+        export class A {
+          constructor(a: Strategy, b: Token, c: ns.Mailer, d: Repo) {}
+        }
+      `, undefined, peers)).toEqual([
+        'A: [{ unresolved: "Strategy", index: 0 }, { unresolved: "Token", index: 1 }, { unresolved: "ns.Mailer", index: 2 }, '
+        + '() => Repo], { params: ["a","b","c","d"] }',
+      ]);
+    });
+
+    it('keeps the value import without the option, or for a package that is not listed', () => {
+      const code = `
+        import { Strategy } from '@fixture/strategy';
+        import { Repo } from './repo';
+        export class A { constructor(a: Strategy, r: Repo) {} }
+      `;
+      expect(calls(code)).toEqual(['A: [() => Strategy, () => Repo], { params: ["a","r"] }']);
+      // A name that only shares a prefix is another package: `@fixture/strategy-extra` is not `@fixture/strategy`.
+      expect(calls(code, undefined, { optionalPeers: ['@fixture/strategy-extra'] }))
+        .toEqual(['A: [() => Strategy, () => Repo], { params: ["a","r"] }']);
+      // An empty or null list is no list: the transform still never throws on the options.
+      expect(calls(code, undefined, { optionalPeers: [] })).toEqual(['A: [() => Strategy, () => Repo], { params: ["a","r"] }']);
+      expect(calls(code, undefined, { optionalPeers: null as unknown as string[] }))
+        .toEqual(['A: [() => Strategy, () => Repo], { params: ["a","r"] }']);
+    });
+
+    it('keeps an @Inject token imported from an optional peer: the source already uses it at runtime', () => {
+      expect(calls(`
+        import { TOKEN } from '@fixture/strategy';
+        import type { Strategy } from '@fixture/strategy';
+        export class A { constructor(@Inject(TOKEN) strategy: Strategy) {} }
+      `, undefined, peers)).toEqual(['A: [() => TOKEN], { params: ["strategy"] }']);
+    });
+
+    it('still injects a local class that shadows an optional peer export: the check keys on the import source', () => {
+      expect(calls(`
+        import { Strategy } from '@fixture/strategy';
+        export function make() {
+          class Strategy {}
+          class A { constructor(s: Strategy) {} }
+          return A;
+        }
+      `, undefined, peers)).toEqual(['A: [() => Strategy], { params: ["s"] }']);
+    });
+
+    it('marks an optional param of an optional peer optional, so the container passes undefined', () => {
+      expect(calls(`
+        import { Strategy } from '@fixture/strategy';
+        export class A { constructor(s?: Strategy) {} }
+      `, undefined, peers)).toEqual(['A: [{ unresolved: "Strategy", index: 0 }], { params: ["s"], optional: [0] }']);
+    });
   });
 
   describe('placement and scopes', () => {
