@@ -6,7 +6,8 @@
   "workspaces": {
     "packages": [
       "packages/*",
-      "examples/*"
+      "examples/*",
+      "bench"
     ],
     "catalog": {
       "vite": "^7.3.8",
@@ -32,12 +33,15 @@
     "url": "git+https://github.com/Laratypes/Laratype.git"
   },
   "scripts": {
+    "bench": "bun bench/run.mjs",
+    "bench:smoke": "bun bench/run.mjs --smoke",
     "bench:types": "node scripts/bench-types/run.mjs",
     "build": "bun bun.build.js",
     "build:type": "tsc -p tsconfig.build.json && rollup -c rollup.dts.config.js",
     "check:dist": "node scripts/check-dist.mjs",
     "check:pkg": "node scripts/check-packages.mjs",
     "check:lint": "biome ci --diagnostic-level=error",
+    "check:lockfile": "node scripts/check-lockfile.mjs",
     "release:changeset": "node scripts/release/cli.js changeset",
     "release:check": "node scripts/release/cli.js check",
     "release:pre": "node scripts/release/cli.js pre",
