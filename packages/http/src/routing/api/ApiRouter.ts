@@ -1,4 +1,5 @@
 import type { Context, Hono, Next } from "hono";
+import { checkOptionalParameter, splitRoutingPath } from "hono/utils/url";
 import { API_NODE, apiRoutes, contractEndpoints, isApiNode, isApiRoot, isEndpoint } from "@laratype/contract";
 import type { API_ROOT, AnyContract, Api, ApiEntry, ApiRoute } from "@laratype/contract";
 import { MetaDataKey } from "@laratype/support";
@@ -422,7 +423,7 @@ const plan = (api: unknown, entries: readonly TreeEntry[], items: readonly ApiRo
     });
   });
   checkBindingKeys(routes, byName, contracts, scopes);
-  checkAdHocPaths(routes, adHoc);
+  checkSameRoutes(routes, adHoc);
   return { routes, adHoc };
 };
 
@@ -580,31 +581,264 @@ const checkBindingKeys = (
 /**
  * The paths a route matches, with param names dropped: `/users/:user/posts/:id{[0-9]+}` → `/users/:/posts/:{[0-9]+}`
  * (a trailing slash counts, for Hono's strict routing). Hono serves a last optional param (`/posts/:id?`) as two
- * routes, `/posts` and `/posts/:`.
+ * routes, `/posts` and `/posts/:`; its `checkOptionalParameter` expands only a path that ends with the `?`, so
+ * `/posts/:id?/` is one route with a param named `id?` and a trailing slash.
  */
 const routeShapes = (path: string): string[] => {
   const parts = segments(path).map((segment) => segment.replace(/^:[^{?]*/, ":"));
   const shape = (list: string[]) => `/${list.join("/")}${path.length > 1 && path.endsWith("/") ? "/" : ""}`;
   const last = parts.at(-1);
-  if (last?.startsWith(":") && last.endsWith("?")) return [shape(parts.slice(0, -1)), shape([...parts.slice(0, -1), last.slice(0, -1)])];
+  if (last?.startsWith(":") && last.endsWith("?") && path.endsWith("?")) {
+    return [shape(parts.slice(0, -1)), shape([...parts.slice(0, -1), last.slice(0, -1)])];
+  }
   return [shape(parts)];
 };
 
+/** A `routeShapes` shape split into its segments; the trailing slash is a flag, not an empty segment. */
+interface RouteShape {
+  readonly segments: readonly string[];
+  readonly trailingSlash: boolean;
+}
+
+const splitShape = (shape: string): RouteShape => {
+  const trailingSlash = shape.length > 1 && shape.endsWith("/");
+  const body = shape === "/" ? "" : shape.slice(1, trailingSlash ? -1 : undefined);
+  return { segments: body === "" ? [] : body.split("/"), trailingSlash };
+};
+
+/** A segment of a shape that `routeShapes` kept as a param: `:id`, `:user` and `:id{[0-9]+}` all match one segment. */
+const isParamSegment = (segment: string) => segment.startsWith(":");
+
 /**
- * Hono answers with the first of two routes with the same method and path, so a second one would never run: an
- * ad-hoc route may not repeat a contract route or another ad-hoc route of the group (`/items/:id` repeats `/items/:item`).
+ * Whether two shapes of one method can answer the same requests (H37 #322): the same number of segments and, pair by
+ * pair, the same literal or a param on at least one side. A param's regex never makes it disjoint: `:id{[0-9]+}` and
+ * `:id` overlap here, as the rule does not try to prove two patterns apart.
  */
-const checkAdHocPaths = (routes: readonly RouteEntry[], adHoc: readonly AdHocRouteEntry[]) => {
-  const served = new Map<string, string>();
-  const serve = (method: string, path: string, name: string) => {
-    // The first one wins, as in Hono: it is the route that answers
-    for (const shape of routeShapes(path)) if (!served.has(`${method} ${shape}`)) served.set(`${method} ${shape}`, name);
+const shapesOverlap = (left: string, right: string): boolean => {
+  const a = splitShape(left);
+  const b = splitShape(right);
+  return (
+    a.trailingSlash === b.trailingSlash &&
+    a.segments.length === b.segments.length &&
+    a.segments.every((segment, index) => {
+      const other = b.segments[index]!;
+      return segment === other || isParamSegment(segment) || isParamSegment(other);
+    })
+  );
+};
+
+/**
+ * The path segments exactly as Hono reads them: `splitRoutingPath` takes a group from a `{` to the FIRST `}` (no
+ * nesting, no escapes) before it splits on `/`, so `:file{.+/.+}` stays one segment and `:x{\{}/me` is two. With
+ * `keepEmpty`, empty segments and a trailing `/` stay (`/a//b` → `["a", "", "b"]`), as Hono serves them; without it
+ * they are dropped, as the route ranking and `routeShapes` read a path.
+ */
+const splitPathSegments = (path: string, keepEmpty: boolean): string[] => {
+  const parts = splitRoutingPath(path);
+  return keepEmpty ? parts : parts.filter((segment) => segment !== "");
+};
+
+/** The segments of a path as Hono reads them: empty segments kept (`/a//b` is served apart from `/a/b`). */
+const pathSegments = (path: string): string[] => splitPathSegments(path, true);
+
+/** Whether the path has an empty segment (`/a//b`, `//a`), which `routeShapes` drops; a trailing slash is not one. */
+const hasEmptySegment = (path: string): boolean => {
+  const parts = pathSegments(path);
+  return parts.some((segment, index) => segment === "" && (index < parts.length - 1 || !path.endsWith("/")));
+};
+
+/** The regex of a `:name{regex}` segment, or `undefined` for a plain param or a literal. */
+const paramPattern = (segment: string): string | undefined => {
+  if (!segment.startsWith(":")) return undefined;
+  const open = segment.indexOf("{");
+  return open === -1 ? undefined : segment.slice(open + 1, segment.lastIndexOf("}"));
+};
+
+/**
+ * Whether Hono serves the path's last token as a wildcard that matches any remainder, `/` included: `*` last, or a
+ * literal segment that ends with it (`/files/*`, `/assets/foo*`). A `*` elsewhere matches one segment (`[^/]+`).
+ */
+const isTailWildcard = (token: string, last: boolean) => last && token.endsWith("*");
+
+/** Whether one token can match a different number of segments: a tail wildcard, or a regex param that can match `/`. */
+const spansTokens = (token: string, last: boolean): boolean => {
+  if (isTailWildcard(token, last)) return true;
+  const pattern = paramPattern(token);
+  return pattern !== undefined && spansSegments(pattern);
+};
+
+/**
+ * The registrations Hono builds for a path: `checkOptionalParameter` owns the expansion a path ending with `?` gets
+ * (`/posts/:id?` → `/posts`, `/posts/:id`), including its rebuild of the path, which drops an empty segment, while a
+ * path Hono registers as written keeps it (`/a//b`). A `?` anywhere else stays in the param name, as Hono reads it.
+ */
+const pathRegistrations = (path: string): string[][] => (checkOptionalParameter(path) ?? [path]).map(pathSegments);
+
+/**
+ * One Hono registration as a shape: param names dropped and a mid-path `?` read as a param, while a constrained pattern
+ * stays (`:id{[0-9]+}` → `:{[0-9]+}`), so two params are the same shape only without a pattern. The trailing slash and
+ * an empty segment stay.
+ */
+const registrationShape = (registration: readonly string[]): string =>
+  `/${registration.map((segment) => segment.replace(/^:[^{]*/, ":")).join("/")}`;
+
+/** The shapes Hono registers for a path, for an exact same-route check. */
+const registrationShapes = (path: string): string[] => pathRegistrations(path).map(registrationShape);
+
+/** A token that matches exactly its own text: no param and no wildcard. An empty segment is a literal. */
+const isLiteralToken = (token: string) => !token.startsWith(":") && !token.includes("*");
+
+/**
+ * Whether a param's regex can match an empty segment (`:x{.*}`, `:x{a*}`): Hono's TrieRouter serves those to `//`. An
+ * invalid pattern is refused at mount, so the check reads it as able to match anything rather than trust it.
+ */
+const paramMatchesEmpty = (token: string): boolean => {
+  const pattern = paramPattern(token);
+  if (pattern === undefined) return false;
+  try {
+    return new RegExp(pattern).test("");
+  } catch {
+    return true;
+  }
+};
+
+/**
+ * Whether two single-segment tokens can be the same segment: a param or a `*` matches any non-empty literal, and a bare
+ * `*` also an empty one (Hono's TrieRouter advances through an interior `*` when the request's segment is empty).
+ */
+const tokensMatch = (left: string, right: string): boolean => {
+  if (left === right) return true;
+  if (left === "") return right === "*" || paramMatchesEmpty(right);
+  if (right === "") return left === "*" || paramMatchesEmpty(left);
+  return !isLiteralToken(left) || !isLiteralToken(right);
+};
+
+/** Whether every token from `from` on can match an empty text: only a tail wildcard or a spanning param can. */
+const restMatchesEmpty = (tokens: readonly string[], from: number): boolean => {
+  for (let index = from; index < tokens.length; index++) {
+    if (!spansTokens(tokens[index]!, index === tokens.length - 1)) return false;
+  }
+  return true;
+};
+
+/**
+ * Whether two registrations can answer the same request path. A literal matches only itself, a param or a `*` any
+ * non-empty segment, and a tail wildcard or a regex that can match `/` absorbs any number of segments, none included;
+ * an empty segment matches only an empty one, a bare `*` (which Hono's TrieRouter advances through) or a regex param
+ * that can match empty. This over-approximates: a regex is never proved disjoint, so it can answer true for two routes
+ * Hono keeps apart, and it reads the spans `spansSegments` recognizes.
+ */
+const registrationsOverlap = (left: readonly string[], right: readonly string[]): boolean => {
+  const memo = new Map<string, boolean>();
+  const overlap = (i: number, j: number): boolean => {
+    const key = `${i}:${j}`;
+    const known = memo.get(key);
+    if (known !== undefined) return known;
+    const a = left[i];
+    const b = right[j];
+    let result: boolean;
+    if (a === undefined && b === undefined) result = true;
+    else if (a === undefined) result = restMatchesEmpty(right, j);
+    else if (b === undefined) result = restMatchesEmpty(left, i);
+    else if (spansTokens(a, i === left.length - 1) || spansTokens(b, j === right.length - 1)) {
+      // The span matches nothing here, or it absorbs the other side's token and keeps going
+      result = overlap(i + 1, j) || overlap(i, j + 1);
+    } else result = tokensMatch(a, b) && overlap(i + 1, j + 1);
+    memo.set(key, result);
+    return result;
   };
-  for (const route of routes) serve(route.method, route.path, route.name);
+  return overlap(0, 0);
+};
+
+/**
+ * Whether a path needs the token walk on top of `routeShapes`: a wildcard, a regex param that can match `/`, an
+ * optional param, or an empty segment (`routeShapes` drops it, Hono serves it apart).
+ */
+const needsTokenWalk = (path: string): boolean => {
+  const parts = pathSegments(path);
+  return parts.some(
+    (segment, index) =>
+      segment === "" || segment.includes("*") || segment.endsWith("?") || spansTokens(segment, index === parts.length - 1),
+  );
+};
+
+/**
+ * The overlap rule of H37 #322: the shapes rule, then the cases `routeShapes` cannot count. Deliberately conservative:
+ * a false positive costs the developer a path change, and a miss would let an ad-hoc route answer a request that a
+ * contract route's scope middleware, policies or auth should see.
+ */
+const pathsOverlap = (left: string, leftShapes: readonly string[], right: string, rightShapes: readonly string[]): boolean => {
+  // routeShapes drops an empty segment: /a//b would read as /a/b, so those paths go through the token walk alone
+  if (
+    !hasEmptySegment(left) &&
+    !hasEmptySegment(right) &&
+    leftShapes.some((shape) => rightShapes.some((other) => shapesOverlap(shape, other)))
+  ) {
+    return true;
+  }
+  if (!needsTokenWalk(left) && !needsTokenWalk(right)) return false;
+  return pathRegistrations(left).some((registration) =>
+    pathRegistrations(right).some((other) => registrationsOverlap(registration, other)),
+  );
+};
+
+/** `r.get('/health')`: an ad-hoc route as the check's messages name it. */
+const adHocLabel = (route: AdHocRouteEntry) => `r.${route.method}('${route.path}')`;
+
+/** `users.show (GET /api/users/:id)`: a contract route as the check's messages name it. */
+const contractLabel = (route: RouteEntry) => `${route.name} (${route.method.toUpperCase()} ${route.path})`;
+
+/**
+ * Hono answers with the first of two routes that match the same requests, so a second one would never run, and a route
+ * it shadows loses its scope middleware, policies and auth. One check runs over every route of the group (H37 #322):
+ * two contract routes with the same method and a Hono registration of the same shape are refused (an exact repeat, not
+ * a mere overlap), and an ad-hoc route may not repeat or overlap a contract route or another ad-hoc route.
+ */
+const checkSameRoutes = (routes: readonly RouteEntry[], adHoc: readonly AdHocRouteEntry[]) => {
+  const contracts = routes.map((route) => ({
+    route,
+    shapes: routeShapes(route.path),
+    registrations: registrationShapes(route.path),
+  }));
+  // The first one wins, as in Hono: it is the route that answers
+  const served = new Map<string, RouteEntry>();
+  for (const { route, registrations } of contracts) {
+    for (const shape of registrations) {
+      const key = `${route.method} ${shape}`;
+      const first = served.get(key);
+      if (first !== undefined) fail(`${contractLabel(first)} and ${contractLabel(route)} are the same route`);
+      served.set(key, route);
+    }
+  }
+
+  const earlier: { readonly route: AdHocRouteEntry; readonly shapes: readonly string[]; readonly registrations: readonly string[] }[] = [];
   for (const route of adHoc) {
-    const other = routeShapes(route.path).map((shape) => served.get(`${route.method} ${shape}`)).find((name) => name !== undefined);
-    if (other !== undefined) fail(`r.${route.method}('${route.path}') is the same route as ${other}`);
-    serve(route.method, route.path, `another r.${route.method}('${route.path}')`);
+    const shapes = routeShapes(route.path);
+    const registrations = registrationShapes(route.path);
+    const repeatedContract = contracts.find(
+      ({ route: contract, registrations: contractRegistrations }) =>
+        contract.method === route.method && registrations.some((shape) => contractRegistrations.includes(shape)),
+    );
+    if (repeatedContract !== undefined) fail(`${adHocLabel(route)} is the same route as ${repeatedContract.route.name}`);
+    const repeatedAdHoc = earlier.find(
+      ({ route: other, registrations: otherRegistrations }) =>
+        other.method === route.method && registrations.some((shape) => otherRegistrations.includes(shape)),
+    );
+    if (repeatedAdHoc !== undefined) fail(`${adHocLabel(route)} is the same route as another ${adHocLabel(repeatedAdHoc.route)}`);
+    const overlappingContract = contracts.find(
+      ({ route: contract, shapes: contractShapes }) =>
+        contract.method === route.method && pathsOverlap(route.path, shapes, contract.path, contractShapes),
+    );
+    if (overlappingContract !== undefined) {
+      fail(`${adHocLabel(route)} can match the same requests as ${contractLabel(overlappingContract.route)}`);
+    }
+    const overlappingAdHoc = earlier.find(
+      ({ route: other, shapes: otherShapes }) => other.method === route.method && pathsOverlap(route.path, shapes, other.path, otherShapes),
+    );
+    if (overlappingAdHoc !== undefined) {
+      fail(`${adHocLabel(route)} can match the same requests as another ${adHocLabel(overlappingAdHoc.route)}`);
+    }
+    earlier.push({ route, shapes, registrations });
   }
 };
 
@@ -732,8 +966,165 @@ const warnUnenforced = (routes: readonly RouteEntry[]) => {
   console.warn(`[@laratype/http] Route.api: ${UNENFORCED_NOTICE}, so these routes skip those checks: ${list.join(", ")}`);
 };
 
-/** Whether a param pattern can match `/`: an unescaped `.`, a `/`, a negated class `[^...]`, or `\S`, `\W`, `\D`. */
-const spansSegments = (pattern: string) => /(^|[^\\])\.|\/|\[\^|\\[SWD]/.test(pattern);
+/**
+ * Whether a param pattern can match `/` (H37 #322). A pattern counts as one segment only when every piece is
+ * allowlisted: a literal character other than `/`, `\d`, `\w`, an escaped literal character, a `\xHH` or `\uHHHH`
+ * escape that decodes to a character other than `/`, a non-negated class whose items and ranges all exclude `/`, a
+ * quantifier, an anchor, or a group whose parts pass. An alternation inside a group passes only when every alternative
+ * does (`(?:json|xml)`), while an alternation outside a group counts as spanning: Hono compiles a param pattern bare
+ * (`^${p}$` in the TrieRouter), so `acme|zzz` means `^acme` or `zzz$` and can cross a `/`. Everything else counts as
+ * spanning: an unescaped `.`, a negated class, `\s`, `\S`, `\W`, `\D`, a `\xHH` or `\uHHHH` that decodes to `/`
+ * (`\x2f`, `\u002f`), `\/`, an unknown escape (`\1`), a malformed `\x`/`\u`, `\u{...}`, a lookaround, a
+ * backreference and any construct this walk does not recognize. The overlap check and `segmentRank` both call it, so
+ * a spanning route is never ranked before the contract route it can answer.
+ */
+const spansSegments = (pattern: string): boolean => {
+  const SLASH = 0x2f;
+  const isDigit = (char: string | undefined) => char !== undefined && char >= "0" && char <= "9";
+
+  /**
+   * The code point and end of a `\xHH` or `\uHHHH` escape at `at`, or undefined for another escape or a malformed one
+   * (too few hex digits, `\u{...}`).
+   */
+  const hexEscape = (at: number): { readonly code: number; readonly next: number } | undefined => {
+    const kind = pattern[at + 1];
+    const digits = kind === "x" ? 2 : kind === "u" ? 4 : 0;
+    if (digits === 0) return undefined;
+    for (let index = 0; index < digits; index++) {
+      const char = pattern[at + 2 + index];
+      if (char === undefined || !/[0-9A-Fa-f]/.test(char)) return undefined;
+    }
+    return { code: Number.parseInt(pattern.slice(at + 2, at + 2 + digits), 16), next: at + 2 + digits };
+  };
+
+  /** One class item: a literal code point, the `\d`/`\w` class, or a piece that may match `/`. */
+  type ClassItem = { readonly kind: "char"; readonly code: number } | { readonly kind: "class" } | { readonly kind: "unknown" };
+
+  /**
+   * Reads one class item; a `\xHH`/`\uHHHH` is a literal (one that decodes to `/` may span), `\d`/`\w` is the class,
+   * and a letter/digit escape other than those and `/` is unknown, as is `\/`.
+   */
+  const readClassItem = (at: number): { readonly item: ClassItem; readonly next: number } => {
+    const char = pattern[at]!;
+    if (char === "\\") {
+      const escaped = pattern[at + 1];
+      if (escaped === undefined) return { item: { kind: "unknown" }, next: pattern.length };
+      if (escaped === "d" || escaped === "w") return { item: { kind: "class" }, next: at + 2 };
+      const hex = hexEscape(at);
+      if (hex !== undefined) {
+        return hex.code === SLASH
+          ? { item: { kind: "unknown" }, next: hex.next }
+          : { item: { kind: "char", code: hex.code }, next: hex.next };
+      }
+      if (/[A-Za-z0-9]/.test(escaped) || escaped === "/") return { item: { kind: "unknown" }, next: at + 2 };
+      return { item: { kind: "char", code: escaped.codePointAt(0)! }, next: at + 2 };
+    }
+    const code = pattern.codePointAt(at)!;
+    if (code === SLASH) return { item: { kind: "unknown" }, next: at + 1 };
+    return { item: { kind: "char", code }, next: at + (code > 0xffff ? 2 : 1) };
+  };
+
+  /** The index after a class, or -1 when it is negated, malformed or may include `/` by its endpoints. */
+  const classEnd = (start: number): number => {
+    if (pattern[start] === "^") return -1;
+    if (pattern[start] === "]") return start + 1;
+    let at = start;
+    while (at < pattern.length) {
+      const first = readClassItem(at);
+      if (first.item.kind === "unknown") return -1;
+      at = first.next;
+      if (pattern[at] === "-" && at + 1 < pattern.length && pattern[at + 1] !== "]") {
+        const second = readClassItem(at + 1);
+        if (first.item.kind !== "char" || second.item.kind !== "char") return -1;
+        // `[,-0]` and `[.-/]` include U+002F; a reversed range is invalid, so read it as spanning too
+        if (first.item.code > second.item.code || (first.item.code <= SLASH && SLASH <= second.item.code)) return -1;
+        at = second.next;
+      }
+      if (pattern[at] === "]") return at + 1;
+    }
+    return -1;
+  };
+
+  /** The index after a quantifier, or -1 when a brace does not spell `{n}`, `{n,}` or `{n,m}`. */
+  const quantifierEnd = (at: number): number => {
+    let index = at + 1;
+    if (!isDigit(pattern[index])) return -1;
+    while (isDigit(pattern[index])) index++;
+    if (pattern[index] === "}") return index + 1;
+    if (pattern[index] !== ",") return -1;
+    index++;
+    while (isDigit(pattern[index])) index++;
+    return pattern[index] === "}" ? index + 1 : -1;
+  };
+
+  /** One sequence up to `|`, `)` or the end, or -1 when a piece may match `/` or is not recognized. */
+  const sequenceEnd = (start: number): number => {
+    let at = start;
+    while (at < pattern.length) {
+      const char = pattern[at]!;
+      if (char === "|" || char === ")") return at;
+      if (char === "\\") {
+        const escaped = pattern[at + 1];
+        if (escaped === undefined) return -1;
+        const hex = hexEscape(at);
+        if (hex !== undefined) {
+          if (hex.code === SLASH) return -1;
+          at = hex.next;
+          continue;
+        }
+        if (escaped !== "d" && escaped !== "w" && (/[A-Za-z0-9]/.test(escaped) || escaped === "/")) return -1;
+        at += 2;
+        continue;
+      }
+      if (char === "[") {
+        at = classEnd(at + 1);
+        if (at < 0) return -1;
+        continue;
+      }
+      if (char === "(") {
+        // A plain group or a non-capturing `(?:`; a lookaround, a named group and every other `(?` may span
+        if (pattern[at + 1] === "?") {
+          if (pattern[at + 2] !== ":") return -1;
+          at += 3;
+        } else at += 1;
+        at = alternationEnd(at, true);
+        if (at < 0) return -1;
+        at += 1;
+        continue;
+      }
+      if (char === "." || char === "/" || char === "]" || char === "}") return -1;
+      if (char === "{") {
+        at = quantifierEnd(at);
+        if (at < 0) return -1;
+        continue;
+      }
+      // A literal character other than `/`, an anchor, or a quantifier; none of them can match a slash
+      at += 1;
+    }
+    return at;
+  };
+
+  /**
+   * Every alternative of one level; the index at the closing `)` (or the end), or -1 when any part may span. A `|` at
+   * depth 0 is refused: Hono compiles the pattern bare, so `a|b` is `^a` or `b$` and can reach across a `/`.
+   */
+  function alternationEnd(start: number, inGroup: boolean): number {
+    let at = start;
+    for (;;) {
+      at = sequenceEnd(at);
+      if (at < 0) return -1;
+      if (at >= pattern.length) return inGroup ? -1 : at;
+      if (pattern[at] === "|") {
+        if (!inGroup) return -1;
+        at += 1;
+        continue;
+      }
+      return inGroup ? at : -1;
+    }
+  }
+
+  return alternationEnd(0, false) < 0;
+};
 
 /**
  * 0 for a static segment, 0.5 for a param constrained to one segment (`:id{[0-9]+}`, more specific than a plain one),
@@ -741,29 +1132,12 @@ const spansSegments = (pattern: string) => /(^|[^\\])\.|\/|\[\^|\\[SWD]/.test(pa
  */
 const segmentRank = (segment: string) => {
   if (!segment.startsWith(":")) return segment.includes("*") ? 2 : 0;
-  const open = segment.indexOf("{");
-  if (open === -1) return 1;
-  return spansSegments(segment.slice(open + 1, segment.lastIndexOf("}"))) ? 1.5 : 0.5;
+  const pattern = paramPattern(segment);
+  return pattern === undefined ? 1 : spansSegments(pattern) ? 1.5 : 0.5;
 };
 
-/** The path segments, keeping a `/` inside a regex pattern (`:file{.+/.+}`) in its segment, as the contract types do. */
-const segments = (path: string): string[] => {
-  const out: string[] = [];
-  let depth = 0;
-  let current = "";
-  for (const char of path) {
-    if (char === "/" && depth === 0) {
-      if (current) out.push(current);
-      current = "";
-      continue;
-    }
-    if (char === "{") depth++;
-    else if (char === "}") depth = Math.max(0, depth - 1);
-    current += char;
-  }
-  if (current) out.push(current);
-  return out;
-};
+/** The path segments as the route ranking and `routeShapes` read them: a `/` inside a pattern stays in its segment. */
+const segments = (path: string): string[] => splitPathSegments(path, false);
 
 /**
  * The routes sorted so a static segment comes before a param or a wildcard at the same position, comparing the
