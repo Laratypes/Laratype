@@ -1,3 +1,4 @@
+import { createCipheriv, randomBytes } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,6 +10,7 @@ describe('loadEnv', () => {
   const dirs: string[] = []
   // The runner sets NODE_ENV, and K4's loader reads it: every test starts from none and restores the original after
   const savedNodeEnv = process.env.NODE_ENV
+  const savedSecret = process.env.SECRET
   const tmp = () => {
     const dir = mkdtempSync(join(tmpdir(), 'laratype-env-'))
     dirs.push(dir)
@@ -22,8 +24,21 @@ describe('loadEnv', () => {
   afterEach(() => {
     if (savedNodeEnv === undefined) delete process.env.NODE_ENV
     else process.env.NODE_ENV = savedNodeEnv
+    if (savedSecret === undefined) delete process.env.SECRET
+    else process.env.SECRET = savedSecret
     vi.restoreAllMocks()
     for (const name of [
+      'DOTENV_KEY',
+      'DOTENV_FAST',
+      'DOTENV_CONFIG_FAST',
+      'DOTENV_CONFIG_QUIET',
+      'DOTENV_CONFIG_DEBUG',
+      'DOTENV_CONFIG_ENCODING',
+      'K4_VAULT_SECRET',
+      'K4_FAST_MULTILINE',
+      'K4_FAST_JUNK',
+      'K4_UTF8_VALUE',
+      'K4_NULL_DIR',
       'H1_OTHER_SECRET',
       'H1_OWN_VALUE',
       'H1_BRACKET_VALUE',
@@ -91,7 +106,19 @@ describe('loadEnv', () => {
   })
 
   it('rejects a non-string projectDir, as path.resolve did before', () => {
-    expect(() => loadEnv(123 as unknown as string)).toThrow(TypeError)
+    // `undefined` and `null` are the documented "current directory" input (`??`); every other non-string is a TypeError
+    for (const value of [123, Number.NaN, Number.POSITIVE_INFINITY, {}, [], { length: 1e9 }]) {
+      expect(() => loadEnv(value as unknown as string)).toThrow(TypeError)
+    }
+  })
+
+  it('treats a null projectDir like an omitted one: the current directory', () => {
+    const project = tmp()
+    writeFileSync(join(project, '.env'), 'K4_NULL_DIR=loaded\n')
+    vi.spyOn(process, 'cwd').mockReturnValue(project)
+
+    expect(loadEnv(null as unknown as string)).toBe(join(project, '.env'))
+    expect(process.env.K4_NULL_DIR).toBe('loaded')
   })
 
   it('keeps .env over .env.local over .env.<mode>', () => {
@@ -219,7 +246,8 @@ describe('loadEnv', () => {
     writeFileSync(join(project, '.env'), 'NODE_ENV=from-file\nSECRET=from-file\n')
     const names = ['NODE_ENV', 'SECRET', 'DOTENV_CONFIG_OVERRIDE', 'DOTENV_DEBUG'] as const
     const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]))
-    const config = vi.spyOn(dotenv, 'config')
+    const config = vi.spyOn(dotenv, 'configDotenv')
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
     const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
     try {
       process.env.NODE_ENV = 'preset'
@@ -228,9 +256,11 @@ describe('loadEnv', () => {
       process.env.DOTENV_DEBUG = '1'
 
       expect(loadEnv(project)).toBe(join(project, '.env'))
-      // The explicit options win over DOTENV_CONFIG_OVERRIDE and DOTENV_DEBUG, on 16 and after the bump
+      // The explicit options win over DOTENV_CONFIG_OVERRIDE and DOTENV_DEBUG, and the config dotenv call never
+      // reads a vault or switches parser
       expect(process.env.NODE_ENV).toBe('preset')
       expect(process.env.SECRET).toBe('preset-secret')
+      expect(stdout).not.toHaveBeenCalled()
       expect(stderr).not.toHaveBeenCalled()
       expect(config).toHaveBeenCalledWith({
         path: join(project, '.env'),
@@ -238,7 +268,134 @@ describe('loadEnv', () => {
         override: false,
         debug: false,
         encoding: 'utf8',
+        fast: false,
       })
+    }
+    finally {
+      for (const name of names) {
+        if (saved[name] === undefined) delete process.env[name]
+        else process.env[name] = saved[name]
+      }
+    }
+  })
+
+  it('ignores DOTENV_KEY and never reads a .env.vault next to the env file', () => {
+    const project = tmp()
+    writeFileSync(join(project, '.env'), 'NODE_ENV=from-file\nSECRET=from-file\n')
+    // A real vault entry: dotenv 16 pushes it through config() whenever DOTENV_KEY is set, so the value below
+    // reaches process.env with the old call, and the file is never read with configDotenv()
+    const key = randomBytes(32)
+    const nonce = randomBytes(12)
+    const cipher = createCipheriv('aes-256-gcm', key, nonce)
+    const ciphertext = Buffer.concat([
+      cipher.update('K4_VAULT_SECRET=vault-secret\n', 'utf8'),
+      cipher.final(),
+      cipher.getAuthTag(),
+    ])
+    writeFileSync(join(project, '.env.vault'), [
+      '#/-------------------[DOTENV_PUBLIC_KEY]--------------------/',
+      '#/ public key: not used by the loader /',
+      '#/----------------------------------------------------------/',
+      `DOTENV_VAULT_DEVELOPMENT="${Buffer.concat([nonce, ciphertext]).toString('base64')}"`,
+      '',
+    ].join('\n'))
+    const names = ['NODE_ENV', 'SECRET', 'DOTENV_KEY', 'K4_VAULT_SECRET'] as const
+    const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]))
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    try {
+      process.env.NODE_ENV = 'preset'
+      process.env.SECRET = 'preset-secret'
+      process.env.DOTENV_KEY = `dotenv://:${key.toString('hex')}@dotenvx.com/vault/.env.vault?environment=development`
+
+      expect(loadEnv(project)).toBe(join(project, '.env'))
+      expect(process.env.NODE_ENV).toBe('preset')
+      expect(process.env.SECRET).toBe('preset-secret')
+      expect(process.env.K4_VAULT_SECRET).toBeUndefined()
+      expect(stdout).not.toHaveBeenCalled()
+      expect(stderr).not.toHaveBeenCalled()
+    }
+    finally {
+      for (const name of names) {
+        if (saved[name] === undefined) delete process.env[name]
+        else process.env[name] = saved[name]
+      }
+    }
+  })
+
+  it('pins the classic parser, whatever DOTENV_FAST and DOTENV_CONFIG_FAST say', () => {
+    const project = tmp()
+    // Values the fast scanner read differently from the classic parser before dotenv 18.0.2 (dotenv #1043): an empty
+    // value continued by a quoted multi-line value, and junk after a closing quote
+    const content = [
+      'K4_FAST_MULTILINE=',
+      '',
+      '"first',
+      'second"',
+      'K4_FAST_JUNK="abc" oops',
+      '',
+    ].join('\n')
+    writeFileSync(join(project, '.env'), content)
+    // dotenv.parse with no options is the classic (fast: false) parser
+    const expected = dotenv.parse(content)
+    const names = ['NODE_ENV', 'SECRET', 'DOTENV_FAST', 'DOTENV_CONFIG_FAST', 'K4_FAST_MULTILINE', 'K4_FAST_JUNK'] as const
+    const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]))
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    try {
+      process.env.NODE_ENV = 'preset'
+      process.env.SECRET = 'preset-secret'
+      for (const combination of [['DOTENV_FAST'], ['DOTENV_CONFIG_FAST'], ['DOTENV_FAST', 'DOTENV_CONFIG_FAST']]) {
+        delete process.env.DOTENV_FAST
+        delete process.env.DOTENV_CONFIG_FAST
+        delete process.env.K4_FAST_MULTILINE
+        delete process.env.K4_FAST_JUNK
+        for (const name of combination) process.env[name] = 'true'
+
+        expect(loadEnv(project)).toBe(join(project, '.env'))
+        expect(process.env.K4_FAST_MULTILINE).toBe(expected.K4_FAST_MULTILINE)
+        expect(process.env.K4_FAST_JUNK).toBe(expected.K4_FAST_JUNK)
+        expect(process.env.NODE_ENV).toBe('preset')
+        expect(process.env.SECRET).toBe('preset-secret')
+      }
+      expect(stdout).not.toHaveBeenCalled()
+      expect(stderr).not.toHaveBeenCalled()
+    }
+    finally {
+      for (const name of names) {
+        if (saved[name] === undefined) delete process.env[name]
+        else process.env[name] = saved[name]
+      }
+    }
+  })
+
+  it('keeps quiet, debug and encoding explicit, whatever DOTENV_CONFIG_* says', () => {
+    const project = tmp()
+    writeFileSync(join(project, '.env'), 'NODE_ENV=from-file\nSECRET=from-file\nK4_UTF8_VALUE=café ✓\n')
+    const names = [
+      'NODE_ENV',
+      'SECRET',
+      'DOTENV_CONFIG_QUIET',
+      'DOTENV_CONFIG_DEBUG',
+      'DOTENV_CONFIG_ENCODING',
+      'K4_UTF8_VALUE',
+    ] as const
+    const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]))
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    try {
+      process.env.NODE_ENV = 'preset'
+      process.env.SECRET = 'preset-secret'
+      process.env.DOTENV_CONFIG_QUIET = 'false'
+      process.env.DOTENV_CONFIG_DEBUG = 'true'
+      process.env.DOTENV_CONFIG_ENCODING = 'latin1'
+
+      expect(loadEnv(project)).toBe(join(project, '.env'))
+      expect(process.env.K4_UTF8_VALUE).toBe('café ✓')
+      expect(process.env.NODE_ENV).toBe('preset')
+      expect(process.env.SECRET).toBe('preset-secret')
+      expect(stdout).not.toHaveBeenCalled()
+      expect(stderr).not.toHaveBeenCalled()
     }
     finally {
       for (const name of names) {

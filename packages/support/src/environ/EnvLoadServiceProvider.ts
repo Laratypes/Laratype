@@ -93,12 +93,19 @@ export function loadEnv(projectDir?: string): string | undefined {
   // directory's `.env`, another project's with a projectDir) never runs
   if (path === undefined) return undefined;
 
-  const { error } = dotenv.config({
+  // `configDotenv()`, never `config()`: on 16, `config()` reads `DOTENV_KEY`, decrypts a `.env.vault`, and warns on
+  // stdout even with `quiet: true`; `configDotenv()` only reads `path`. Every option is explicit so the `DOTENV_*` /
+  // `DOTENV_CONFIG_*` variables that 18 reads cannot change it: `path` is the file selected above (never dotenv's own
+  // fallback to the current directory's `.env`), `quiet: true` with `debug: false` keeps stdout and stderr silent,
+  // `override: false` keeps the values already set, `encoding: 'utf8'` overrides a `DOTENV_CONFIG_ENCODING`, and
+  // `fast: false` pins the classic parser over 18's opt-in scanner (`DOTENV_FAST`).
+  const { error } = dotenv.configDotenv({
     path,
     quiet: true,
     override: false,
     debug: false,
     encoding: 'utf8',
+    fast: false,
   });
 
   if (error) {
