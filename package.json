@@ -6,11 +6,12 @@
   "workspaces": {
     "packages": [
       "packages/*",
-      "examples/*"
+      "examples/*",
+      "bench"
     ],
     "catalog": {
       "vite": "^7.3.8",
-      "hono": "^4.13.18",
+      "hono": "^4.13.23",
       "zod": "^4.6.6"
     }
   },
@@ -25,19 +26,23 @@
     "nanoid": "3.3.20",
     "glob": "10.5.0",
     "minimatch": "9.0.9",
-    "brace-expansion": "2.1.8"
+    "brace-expansion": "2.1.8",
+    "cross-spawn": "7.1.2"
   },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Laratypes/Laratype.git"
   },
   "scripts": {
+    "bench": "bun bench/run.mjs",
+    "bench:smoke": "bun bench/run.mjs --smoke",
     "bench:types": "node scripts/bench-types/run.mjs",
     "build": "bun bun.build.js",
     "build:type": "tsc -p tsconfig.build.json && rollup -c rollup.dts.config.js",
     "check:dist": "node scripts/check-dist.mjs",
     "check:pkg": "node scripts/check-packages.mjs",
     "check:lint": "biome ci --diagnostic-level=error",
+    "check:lockfile": "node scripts/check-lockfile.mjs",
     "release:changeset": "node scripts/release/cli.js changeset",
     "release:check": "node scripts/release/cli.js check",
     "release:pre": "node scripts/release/cli.js pre",

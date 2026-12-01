@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import dotenv from 'dotenv'
 import { loadEnv } from '../src/environ'
 
 describe('loadEnv', () => {
@@ -210,6 +211,40 @@ describe('loadEnv', () => {
       expect(loadEnv(project)).toBe(join(project, '.env.production'))
       expect(process.env.K4_FALLBACK_LEAKED).toBeUndefined()
       expect(process.env.K4_FALLBACK_SAFE).toBe('production')
+    }
+  })
+
+  it('passes explicit dotenv options, so DOTENV_* variables cannot override platform values or log', () => {
+    const project = tmp()
+    writeFileSync(join(project, '.env'), 'NODE_ENV=from-file\nSECRET=from-file\n')
+    const names = ['NODE_ENV', 'SECRET', 'DOTENV_CONFIG_OVERRIDE', 'DOTENV_DEBUG'] as const
+    const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]))
+    const config = vi.spyOn(dotenv, 'config')
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    try {
+      process.env.NODE_ENV = 'preset'
+      process.env.SECRET = 'preset-secret'
+      process.env.DOTENV_CONFIG_OVERRIDE = 'true'
+      process.env.DOTENV_DEBUG = '1'
+
+      expect(loadEnv(project)).toBe(join(project, '.env'))
+      // The explicit options win over DOTENV_CONFIG_OVERRIDE and DOTENV_DEBUG, on 16 and after the bump
+      expect(process.env.NODE_ENV).toBe('preset')
+      expect(process.env.SECRET).toBe('preset-secret')
+      expect(stderr).not.toHaveBeenCalled()
+      expect(config).toHaveBeenCalledWith({
+        path: join(project, '.env'),
+        quiet: true,
+        override: false,
+        debug: false,
+        encoding: 'utf8',
+      })
+    }
+    finally {
+      for (const name of names) {
+        if (saved[name] === undefined) delete process.env[name]
+        else process.env[name] = saved[name]
+      }
     }
   })
 })

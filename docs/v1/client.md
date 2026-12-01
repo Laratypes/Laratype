@@ -22,7 +22,7 @@ Decision record: S2 [#85](https://github.com/Laratypes/Laratype/issues/85), [DEC
 | [Path-style calls](#path-style-calls) | proposed: PR [#389](https://github.com/Laratypes/Laratype/pull/389) @ 3ec3396 ([#140](https://github.com/Laratypes/Laratype/issues/140)); `validateResponses` refused at compile time and at `createPathClient`: PR [#390](https://github.com/Laratypes/Laratype/pull/390) @ da9cbbcc (CL6 [#159](https://github.com/Laratypes/Laratype/issues/159)) |
 | [Separate-repo FE (generated manifest)](#separate-repo-fe-generated-manifest) | merged ([#133](https://github.com/Laratypes/Laratype/issues/133)); `createClient(manifest)` merged ([#109](https://github.com/Laratypes/Laratype/issues/109)); the manifest route fields and their validation proposed: PR [#402](https://github.com/Laratypes/Laratype/pull/402) @ 6042bd34 (CL8 [#259](https://github.com/Laratypes/Laratype/issues/259)) |
 | [Bundle budget](#bundle-budget) | planned → #132 |
-| [TanStack Query adapter](#tanstack-query-adapter) | planned → #141 |
+| [TanStack Query adapter](#tanstack-query-adapter) | proposed: PR [#436](https://github.com/Laratypes/Laratype/pull/436) @ 9a5beb50 ([#141](https://github.com/Laratypes/Laratype/issues/141), CL5) |
 | [Dev-mode response validation](#dev-mode-response-validation) | proposed: PR [#390](https://github.com/Laratypes/Laratype/pull/390) @ da9cbbcc ([#159](https://github.com/Laratypes/Laratype/issues/159)) |
 
 ---
@@ -159,7 +159,7 @@ if (result.ok) result.data.title                     // see Result union
 - **The manifest is validated at `createClient` (CL8 [#259](https://github.com/Laratypes/Laratype/issues/259)):** the manifest and each route must be a plain object (`Object.prototype` or no prototype); a Map, Set, class instance or array is refused, and so is a route object that isn't plain. Every route field is read once into the client, so a Proxy or a getter cannot change its answer later; unknown fields are ignored, and non-enumerable and symbol keys are not route names. The method must be a known `Method`; the path must pass the contract's own path check (one leading `/`, not `//` or `/\`, no control characters); `status`, when present, an integer from 100 to 599 and 2xx; `response`, when present, a boolean and `false` for a 204/205; `errors`, when present, an array of non-empty code strings or `{ status, code }` objects (status 400–599, non-empty code, at most 1000 entries). **The key is authoritative:** the emitter writes no `name` on a route, and a hand-edited route whose own `name` differs from its key is refused, naming both. A route name without a `.`, with an empty segment or with a control character is refused. Diagnostics JSON-escape a string and cut every echoed value at 120 characters; `NaN` and `Infinity` print as themselves.
 - **URLs** are the contracts' full paths (`/api/users/:user/posts/:post`), built with [`buildUrl`](./contract.md#url-builder). `baseUrl` is only the origin; it defaults to `""` (same origin) and trailing slashes are stripped. It must be an absolute URL with `://` or a path starting with `/`: anything else (`localhost:3000/api`, `api`, a protocol-relative `//host/api`) throws `[@laratype/client] createClient: baseUrl "<baseUrl>" must be an absolute URL (https://…) or a path starting with /`, and so does a query, a hash, a backslash or any whitespace or control character. `baseUrl` is parsed with `URL` once per client and `baseUrl` string (against a sentinel origin, so a path stays a path); every call with the same value reuses the split, from a small bounded cache, and a changed `options.baseUrl` is split again. The path is normalized (`/a/./b/../c` is `/a/c`) and the origin is the parsed one. An invalid URL (a bad port), credentials (`https://user:pass@…`) or a scheme other than `http`/`https` throws, at `createClient` and at a call if `options.baseUrl` is changed later. The S2 reference `baseUrl: "/api"` no longer applies. A single contract has no folder prefix, so its endpoint paths are appended to `baseUrl`, and its params are only its own. `buildUrl` fills the route path alone, then the result is joined to `baseUrl`'s path with the server's `joinPath`, so `baseUrl` is never parsed as route syntax (a `:tenant` in it stays as it is). `joinPath` always puts a `/` between the two, so a route path that doesn't start with `/` (a hand-edited manifest, a forged endpoint) can't extend the host: `':tenant/x'` with `{ tenant: '.evil.com' }` under `https://api.example.com` is `https://api.example.com/.evil.com/x`, not `https://api.example.com.evil.com/x` (#257). A path `baseUrl` and the joined pathname are checked with the [URL builder's one origin rule](./contract.md#url-builder), the same `leavesOrigin` the contract uses, not a second implementation: a path that URL parsing reads as another host (`//host/api`, `/\evil.com`, a tab or CR inside it) throws. [`buildUrl`](./contract.md#url-builder) already refuses a route path that URL parsing reads as another host (`//evil.com`, `/\evil.com`, `/<tab>/evil.com`), and under a same-origin `baseUrl` (no origin) the joined pathname is checked with the same rule, which catches a route path that only becomes another host once `/` is put before it (`<tab>/evil.com`); the call rejects with `[@laratype/client] route path "<path>" would leave the page's origin: "<joined path>"`. A route path of `/` is `baseUrl` itself (`https://host/api/users`, not `.../users/`, which strict routing answers with 404).
 - **Call input** (`CallInput<E>`):
-  - `params`: every param of the full path, `[x]` folder params included. Values are `string | number` and are encoded with `encodeURIComponent`. A missing required param is a type error and throws before `fetch` is called. A `/` is `%2F` by default; a regex param whose pattern needs a literal `/` (`:file{.+/.+}`) is split per segment, each segment encoded on its own, so the server reads the value whole; a top-level `|` in a pattern throws only when the split would be sent and Hono's two routers read it differently (`a|.+/.+` with `admin/all`), while a value without `/` keeps the encoded form; a split that is used rejects an empty, `.` or `..` segment, and a value the pattern rejects in both forms is sent encoded and reaches the server as one segment (a 404, not a throw). A pattern Hono cannot route (a `}` before a `/`, `:f{a{2}/x}`) throws, naming the path. A `*` wildcard segment cannot be built: `buildUrl` refuses it (a type error in its own `params`, and a throw naming the path), so a call to a route with one rejects before `fetch`; a wildcard contributes no param of its own, so a path with only one has empty typed `params` ([contract.md › URL builder](./contract.md#url-builder)).
+  - `params`: every param of the full path, `[x]` folder params included. Values are `string | number` and are encoded with `encodeURIComponent`. A missing required param is a type error and throws before `fetch` is called. A `/` is `%2F` by default; a regex param whose pattern needs a literal `/` (`:file{.+/.+}`) is split per segment, each segment encoded on its own, so the server reads the value whole; a top-level `|` in a pattern throws when the split would be sent and either trie form reads it differently (`a|.+/.+` with `admin/all`), while a value without `/` keeps the encoded form; a split that is used rejects an empty, `.` or `..` segment, and a value the pattern rejects in both forms is sent encoded and reaches the server as one segment (a 404, not a throw). A pattern Hono cannot route (a `}` before a `/`, `:f{a{2}/x}`) throws, naming the path. A `*` wildcard segment cannot be built: `buildUrl` refuses it (a type error in its own `params`, and a throw naming the path), so a call to a route with one rejects before `fetch`; a wildcard contributes no param of its own, so a path with only one has empty typed `params` ([contract.md › URL builder](./contract.md#url-builder)).
   - `query`: the query schema input, serialized by `buildUrl`. A `Date` value (alone or in an array) is typed `Date | string`, since `buildUrl` sends it as its ISO string. `buildUrl` takes flat values only: the query itself must be a plain object of keys (a `null` prototype or any realm's `Object.prototype`, so a vm or iframe object passes), so an array, a `Map`, a `URLSearchParams`, a `Date` or a class instance rejects before `fetch` (these are refused at runtime only: the type cannot express plainness), and a schema input with a nested object is accepted by the type but rejects before `fetch` with `buildUrl`'s `query "<key>"` error, since there is no `a[b]=1` serialization. Every query value reaches the server as a string (a repeated key as an array), and converting it is the schema's job (H3, PR [#301](https://github.com/Laratypes/Laratype/pull/301)), so a number, boolean or date field needs a coercing schema (`z.coerce.number()`, `z.coerce.date()`).
   - `body`: the [JSON-safe input](#json-safe-request-input) of the body schema, sent as `JSON.stringify(body)` with `content-type: application/json` unless a `content-type` is set: the call's own `headers` win, then `options.headers`, then the `application/json` default.
   - `headers`: the headers schema input plus any `Record<string, string>`. They override `options.headers`. A schema header that `options.headers` always sends, with a value the schema accepts, is optional in every call (names compare case-insensitively): `createClient(appApi, { headers: { 'x-api-key': key } })` makes a required `x-api-key` optional. `createClient` infers the type of `options.headers` as `const` (a literal value such as `'2'` keeps its literal type, with no `as const`), and `ProvidedHeaders` keeps its literal keys that are required in every member of a union, with their value types: an optional key (also under `exactOptionalPropertyTypes`), a key in only some members, `string` or a pattern key (`` `x-${string}` ``) provides nothing, and so do a `Headers` and an array of pairs, so required schema headers stay required. A provided value the schema rejects (`'1'` for `z.literal('2')`, or any `string` for it) leaves the header required too, and so does a `headers` function ([Options and hooks](#options-and-hooks)): its headers are known only when it runs. The manifest client can't infer the headers type next to the explicit `AppApi`, so it is the second type argument of a second overload, where `options.headers` is required, must send those headers and may send others: `createClient<AppApi, { 'x-api-key': string }>(manifest, { headers: { 'x-api-key': key } })`. The type trusts `options.headers` as given at `createClient`, and so does the client: a `headers` value is read once at `createClient` and copied, so adding, changing or removing a header on that object later changes nothing; a token that changes after `createClient` needs the function form ([Options and hooks](#options-and-hooks)).
@@ -482,10 +482,110 @@ planned → [#132](https://github.com/Laratypes/Laratype/issues/132) (B8). The r
 ## TanStack Query adapter
 
 ### Status
-planned → [#141](https://github.com/Laratypes/Laratype/issues/141) (CL5, `@laratype/client-query`).
+proposed: PR [#436](https://github.com/Laratypes/Laratype/pull/436) @ 9a5beb50 ([#141](https://github.com/Laratypes/Laratype/issues/141), CL5). The issue's "Vue and React adapters" task is met by one options API that `@tanstack/vue-query` and `@tanstack/react-query` both consume: `packages/client-query/__tests__/vue.test.ts` and `react.test.ts` each render a component with a mocked fetch, and `query.test-d.ts` checks that both frameworks infer the data, variables and error types from the options. Wrapper hooks would be a follow-up. `examples/fullstack-vue` ([#136](https://github.com/Laratypes/Laratype/issues/136)) uses it in an app: its users list is one `useQuery` on the generated key, and its create form is one `useMutation` whose typed 422 the component narrows (the example's type-check test asserts both).
 
-### Design (non-binding)
-Vue and React adapters, generated query keys, and mutations with typed errors. Used in `examples/fullstack-vue` ([#136](https://github.com/Laratypes/Laratype/issues/136)).
+### Public API
+[`packages/client-query/src/index.ts`](https://github.com/Laratypes/Laratype/blob/9a5beb50/packages/client-query/src/index.ts)
+
+```ts
+export const PACKAGE_NAME = "@laratype/client-query" as const
+
+export function createQueryApi<C extends ClientShape<C>>(client: C & CheckClient<C>): QueryTree<C>
+
+export class ClientQueryError<F extends ClientFailureResult = ClientFailureResult> extends Error {
+  readonly result: F;                          // narrow result.code / result.unexpected, as a failed call's
+  readonly status: F["status"];                // 0 for a network failure or an abort before the headers
+  readonly code: F["code"];                    // undefined when the result is unexpected
+  constructor(name: string, result: F);
+}
+export const CLIENT_QUERY_ERROR: unique symbol;   // Symbol.for brand, for an error from another copy
+export function isClientQueryError(value: unknown): value is ClientQueryError;
+export class ClientQueryApiError extends Error;   // a misuse of createQueryApi, not a failed call
+
+export type QueryKey = readonly unknown[];
+export type ClientFailureResult = ClientFailure<EndpointShape> | UnexpectedResult;
+export type AnyEndpointCall = (...input: any[]) => Promise<any>;
+export type ClientShape<C>;                    // every leaf is an endpoint call, every other value a node
+export type QueryKeyOf<F, Segments>;           // ['laratype', ...segments, input?]
+export type QueryTree<C, Prefix = []>;         // the client tree, every node with its key prefix
+export interface QueryEndpoint<F extends AnyEndpointCall, Segments extends readonly string[]> {
+  readonly queryKey: (...input: Parameters<F>) => QueryKeyOf<F, Segments>;
+  readonly queryOptions: (...input: Parameters<F>) => ClientQueryOptions<...>;   // `{ error }` without a response schema
+  readonly mutationOptions: () => ClientMutationOptions<...>;                     // `{ mutationFn }`
+}
+export interface ClientQueryContext<Key extends QueryKey = QueryKey> {
+  readonly queryKey: Key; readonly signal: AbortSignal; readonly meta?: unknown;
+}
+export interface ClientQueryOptions<Data, Error, Key extends QueryKey = QueryKey> {
+  readonly queryKey: Key;
+  readonly queryFn: (context: ClientQueryContext<Key>) => Promise<Data>;
+  readonly retry?: boolean | number | ((failureCount: number, error: Error) => boolean);   // TError anchor
+}
+export interface ClientMutationOptions<Data, Error, Variables> {
+  readonly mutationFn: (variables: Variables) => Promise<Data>;
+  readonly onError?: (error: Error, variables: Variables, context: unknown) => unknown;   // TError anchor
+}
+```
+
+```ts
+import { createClient } from "@laratype/client"
+import { createQueryApi } from "@laratype/client-query"
+import { useMutation, useQuery } from "@tanstack/vue-query"   // or "@tanstack/react-query"
+
+const api = createClient(appApi)
+const q = createQueryApi(api)
+
+const users = useQuery(q.users.index.queryOptions({ query: { page: 2 } }))
+const store = useMutation(q.users.store.mutationOptions())
+store.mutate({ body: { name: "Ada", email: "ada@example.com" } })
+
+queryClient.invalidateQueries({ queryKey: q.users.posts.queryKey })
+```
+
+### Invariants
+- **Wraps a `createClient` client**, from any of its four inputs (the `appApi`, an API node, a contract, the manifest). `createQueryApi` walks the client tree once and mirrors it: a node keeps the client's name and lists its endpoints and child nodes; an endpoint has `queryKey`, `queryOptions` and `mutationOptions`. Nodes have a null prototype and every node and endpoint is frozen, as the client's nodes are. Keys are relative to the client root, so `createQueryApi(createClient(appApi.users))` gets local names.
+- **Query keys:** `["laratype", ...nameSegments]` for the root and every node, and `["laratype", ...nameSegments, input]` for an endpoint. `input` is the call input without `signal` and without `undefined` entries, so `queryKey()`, `queryKey({})` and `queryKey({ query: undefined })` are the same key; it is left out when empty. TanStack hashes plain-object keys sorted, so `{ params, query }` order does not matter. Two endpoints of **one** `createQueryApi` tree never collide, since their name segments are part of the key. Keys are unique only within that tree: they do not include the client's `baseUrl`, its `options.headers` or the node it was built from. So two node clients (`createClient(appApi.users)` and `createClient(appApi.users.posts)`), or two full-tree clients for different principals or backends, produce the same key for `index` / `users.index`. A per-call `headers` input goes into the key verbatim, so a token passed per call shows up in the devtools and in any persisted cache: send credentials through `createClient`'s `headers` option, never per call. The key holds a deep copy of that input, taken when the key is built, so mutating the input object afterwards (a Vue `reactive` filter, say) changes neither the key nor a refetch. A node's key prefixes its endpoints' keys, so `queryClient.invalidateQueries({ queryKey: q.users.posts.queryKey })` invalidates a folder.
+- **One `QueryClient` per client root and principal.** Never share a `QueryClient` between node clients or between backends. When the principal changes (logout, login as another user), call `queryClient.clear()`, or create a new `QueryClient`, so one user's cached data is never served to the next.
+- **Query options:** `{ queryKey, queryFn }` and nothing else: no `retry`, `staleTime` or `gcTime` of its own, so the `QueryClient`'s defaults apply. `queryFn` runs the endpoint and resolves the success data (`ResponseData<E>`, `undefined` only for an endpoint without a response schema, which `queryOptions` refuses). An `ok: false` result throws `ClientQueryError`. `queryFn` calls the endpoint with the deep snapshot the key holds, so the request always agrees with the key even if the caller mutates its input between calls. TanStack's `context.signal` is passed to the call when the input has no signal of its own; a call input's own signal wins. The type declares `retry` only as the position TanStack infers `TError` from (no other field of `UseQueryOptions` carries it): the runtime sets no retry.
+- **Mutation options:** `{ mutationFn }`, with the endpoint's call input as the variables, so `mutate(input)` and `mutateAsync(input)` are typed. An endpoint whose input is all optional (no body, no required header) takes `mutate()` without an argument. `mutationFn` resolves the success data and throws `ClientQueryError` on `ok: false`.
+- **Typed errors:** a failed result becomes `ClientQueryError`, which holds that exact result variant in `result`, so `error.result.code`, `error.result.error` and `error.result.unexpected` narrow as a failed call does, and `error.status` / `error.code` are shortcuts. `isClientQueryError` checks a `Symbol.for` brand, so an error thrown by another copy of the package is still recognized. A call that *rejects* (a programming error: a missing param, a body JSON cannot carry, no `fetch`) rejects as it is, so the error channel is `ClientQueryError<...> | Error`: guard with `isClientQueryError` before reading `result`, and a predicate typed to the endpoint's failure (as `examples/fullstack-vue` does) keeps its exact body.
+- **No response schema**: the endpoint's data is `undefined`, which TanStack refuses at runtime (`Query data cannot be undefined`), so its `queryOptions` is a type-level diagnostic (`{ error }`) instead. `mutationOptions` works for it.
+- **Structural types, no TanStack import:** the shipped `.d.ts` imports nothing from `@tanstack/query-core`: `ClientQueryOptions`, `ClientMutationOptions` and `ClientQueryContext` describe the options structurally, so an app keeps the TanStack copy it already has (v5) and pnpm's strict resolution needs no extra install. Vue and React both infer data, variables and error from them (`query.test-d.ts`).
+- **Bundle:** the runtime is 0.9 KiB gzip (ESM `dist/index.esm.js`, `@tanstack/*` excluded). It is a separate opt-in package, so it is **outside** the 5 kB budget of `@laratype/client` + `@laratype/contract` ([Bundle budget](#bundle-budget)).
+- **Browser-pure:** no `node:*`, no runtime dependency and no runtime import of `@laratype/client` or `@laratype/contract` (both are type-only), as the client.
+
+### Diagnostics
+- `[@laratype/client-query] createQueryApi: expected the client from createClient`
+- `[@laratype/client-query] createQueryApi: "<name>" is not an endpoint or a node: expected the client from createClient`
+- `[@laratype/client-query] createQueryApi: "<name>" is named "queryKey", which a node query key uses`
+- `[@laratype/client-query] "<name>" failed with code "<CODE>" (status <status>)` (a declared error; `<name>` is the route name relative to the client root)
+- `[@laratype/client-query] "<name>" failed unexpectedly (status <status>)` (a network failure or an abort before the headers: status `0`; an undeclared status or code, or a body that is not JSON)
+- Type-level (`packages/client-query/__tests__/query.test-d.ts`):
+  - a value that is not a client: `TS2322: Type 'number' is not assignable to type 'never'.`
+  - one endpoint call: `TS2345: Argument of type '(input: { params: { user: string | number; }; headers?: HeaderValues | undefined; signal?: AbortSignal | undefined; }) => Promise<ClientResult<EndpointTypes<Endpoint<"get", "/:user", undefined, ... 5 more ..., DefaultCaps>, { ...; }>>>' is not assignable to parameter of type '((input: { params: { user: string | number; }; headers?: HeaderValues | undefined; signal?: AbortSignal | undefined; }) => Promise<ClientResult<EndpointTypes<Endpoint<"get", "/:user", undefined, ... 5 more ..., DefaultCaps>, { ...; }>>>) & { ...; }'.`
+  - a missing required param: `TS2741: Property 'user' is missing in type '{}' but required in type '{ user: string | number; }'.`
+  - a missing body: `TS2345: Argument of type '{}' is not assignable to parameter of type '{ body: { name: string; }; headers?: HeaderValues | undefined; signal?: AbortSignal | undefined; }'.` (`Property 'body' is missing in type '{}' but required in type '{ body: { name: string; }; headers?: HeaderValues | undefined; signal?: AbortSignal | undefined; }'.`)
+  - a missing header: `TS2345: Argument of type '{}' is not assignable to parameter of type '{ headers: { 'x-tenant': string; } & HeaderValues; signal?: AbortSignal | undefined; }'.` (`Property 'headers' is missing in type '{}' but required in type '{ headers: { 'x-tenant': string; } & HeaderValues; signal?: AbortSignal | undefined; }'.`)
+  - an unknown input key: `TS2353: Object literal may only specify known properties, and 'nope' does not exist in type '{ params: { user: string | number; }; headers?: HeaderValues | undefined; signal?: AbortSignal | undefined; }'.`
+  - `queryOptions` on an endpoint without a response schema: `TS2339: Property 'queryKey' does not exist on type '{ readonly error: "queryOptions: the endpoint has no response schema, so its data is undefined"; }'.`
+
+### Example
+[`examples/client/proposed/client-query.ts`](./examples/client/proposed/client-query.ts) is the API in one file.
+[`examples/fullstack-vue`](../../examples/fullstack-vue) uses it in an app: `src/api.ts` builds `q` once, the users list
+is `useQuery(q.users.index.queryOptions())`, and the create form is `useMutation(q.users.store.mutationOptions())`,
+whose `onError` narrows `err.result.code` to the declared `422 VALIDATION_ERROR`.
+
+### Non-goals
+- No wrapper hooks: `useQuery(q.users.index.queryOptions(...))` and `useMutation(q.users.store.mutationOptions())` are the
+  integration. Adding `./vue` and `./react` entries is a follow-up.
+- No TanStack Query v4 coverage: the structural options are tested with `@tanstack/vue-query` and
+  `@tanstack/react-query` 5.105.2 only.
+- No `@tanstack/query-core` dependency or peer in the shipped types: `ClientQueryOptions`, `ClientMutationOptions` and
+  `ClientQueryContext` are structural, so an app keeps the TanStack copy it already has.
+
+### Open questions
+- Whether a per-call `headers` input stays in the query key, where a token would reach the devtools and any persisted
+  cache: [#141](https://github.com/Laratypes/Laratype/issues/141).
 
 ### Acceptance
 [#141 Done when](https://github.com/Laratypes/Laratype/issues/141)

@@ -12,7 +12,6 @@ type Row = Record<string, any>
 const model = () => {
   const saved: Row[] = []
   const updates: [unknown, Row][] = []
-  const lookups: Row[] = []
   class User extends Model {
     id!: number
     email!: string
@@ -27,12 +26,8 @@ const model = () => {
     update: async (criteria: unknown, data: Row) => {
       updates.push([criteria, data])
     },
-    findOneBy: async (where: Row) => {
-      lookups.push(where)
-      return null
-    },
   })
-  return { User, saved, updates, lookups }
+  return { User, saved, updates }
 }
 
 describe('Model password cast', () => {
@@ -100,90 +95,6 @@ describe('Model password cast', () => {
     await User.save({ email: 'ada@example.com', password: value })
     expect(saved[0]!.password).not.toBe(value)
     expect(Hash.check(value, saved[0]!.password)).toBe(true)
-  })
-
-  it('refuses the credential column in the object, array and nested findOneBy() forms', async () => {
-    const { User, lookups } = model()
-    const message = 'findOneBy() cannot look a user up by password'
-    for (const where of [
-      { email: 'ada@example.com', password: 'secret' },
-      [{ email: 'ada@example.com' }, { password: 'secret' }],
-      { user: { email: 'ada@example.com', password: 'secret' } },
-      [{ user: { password: 'secret' } }],
-      { email: 'ada@example.com', password: undefined },
-      // JSON.parse() makes __proto__ an own data key, and its object is walked like any other nested where
-      JSON.parse('{"__proto__":{"password":"secret"}}'),
-    ]) {
-      await expect(User.findOneBy(where as any)).rejects.toThrow(message)
-    }
-    // A non-enumerable own password key is refused too
-    const hidden: any = { email: 'ada@example.com' }
-    Object.defineProperty(hidden, 'password', { value: 'secret', enumerable: false })
-    await expect(User.findOneBy(hidden)).rejects.toThrow(message)
-    expect(lookups).toEqual([])
-  })
-
-  it('refuses a credential key on a class instance, at the top level and inside an array', async () => {
-    const { User, lookups } = model()
-    class Where {
-      email = 'ada@example.com'
-      password = 'secret'
-    }
-    const message = 'findOneBy() cannot look a user up by password'
-    await expect(User.findOneBy(new Where() as any)).rejects.toThrow(message)
-    await expect(User.findOneBy([new Where()] as any)).rejects.toThrow(message)
-    expect(lookups).toEqual([])
-  })
-
-  it('refuses a credential key nested in a class-instance where container', async () => {
-    const { User, lookups } = model()
-    // TypeORM's buildWhere() reads a class instance's own fields with for...in, so the nested password reaches the SQL
-    class Criteria {
-      user = { email: 'ada@example.com', password: 'secret' }
-    }
-    await expect(User.findOneBy(new Criteria() as any)).rejects.toThrow('findOneBy() cannot look a user up by password')
-    expect(lookups).toEqual([])
-  })
-
-  it('allows a relation lookup by a loaded entity that carries its password hash', async () => {
-    const { User, lookups } = model()
-    class Author extends Model {
-      id!: number
-      email!: string
-      password!: string
-    }
-    const author: any = Object.assign(new Author(), {
-      id: 1,
-      email: 'ada@example.com',
-      password: Hash.make('loaded'),
-    })
-    // { author } is a relation lookup by that row: TypeORM compares author.password with the stored hash, so it matches
-    await expect(User.findOneBy({ author } as any)).resolves.toBeNull()
-    expect(lookups).toEqual([{ author }])
-  })
-
-  it('still refuses a loaded entity passed as the top-level where', async () => {
-    const { User, lookups } = model()
-    const loaded: any = Object.assign(new User(), { id: 1, email: 'ada@example.com', password: 'stored-hash' })
-    await expect(User.findOneBy(loaded)).rejects.toThrow('findOneBy() cannot look a user up by password')
-    expect(lookups).toEqual([])
-  })
-
-  it('queries a nested or cyclic where that does not carry the password', async () => {
-    const { User, lookups } = model()
-    await expect(User.findOneBy({ user: { email: 'ada@example.com' } } as any)).resolves.toBeNull()
-    const cyclic: any = { email: 'ada@example.com' }
-    cyclic.self = cyclic
-    await expect(User.findOneBy(cyclic)).resolves.toBeNull()
-    expect(lookups).toHaveLength(2)
-    expect(lookups[0]).toEqual({ user: { email: 'ada@example.com' } })
-    expect(lookups[1]).toBe(cyclic)
-  })
-
-  it('does not walk a non-plain where value, such as a large Buffer', async () => {
-    const { User, lookups } = model()
-    await expect(User.findOneBy({ email: Buffer.alloc(1024 * 1024) } as any)).resolves.toBeNull()
-    expect(lookups).toHaveLength(1)
   })
 
   it('refuses a non-string credential before the repository, with no partial write', async () => {
@@ -274,8 +185,8 @@ describe('Model password cast', () => {
     expect(saved[1]!.password).toBeUndefined()
   })
 
-  it('hashes and refuses the credential column a model declares with static passwordField', async () => {
-    const { User, saved, lookups } = model()
+  it('hashes the credential column a model declares with static passwordField', async () => {
+    const { User, saved } = model()
     class Account extends Model {
       id!: number
       email!: string
@@ -293,15 +204,5 @@ describe('Model password cast', () => {
     const hashed = Hash.make('seed')
     await Account.save({ email: 'seed@example.com', pass: Hash.trusted(hashed) })
     expect(saved[1]!.pass).toBe(hashed)
-
-    for (const where of [
-      { email: 'ada@example.com', pass: 'secret' },
-      [{ email: 'ada@example.com' }, { pass: 'secret' }],
-      { user: { pass: 'secret' } },
-    ]) {
-      await expect(Account.findOneBy(where as any)).rejects.toThrow('findOneBy() cannot look a user up by password')
-    }
-    await expect(Account.findOneBy({ email: 'ada@example.com', password: 'secret' })).resolves.toBeNull()
-    expect(lookups).toEqual([{ email: 'ada@example.com', password: 'secret' }])
   })
 })

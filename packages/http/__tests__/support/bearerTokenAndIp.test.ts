@@ -231,9 +231,37 @@ describe('request.ip()', () => {
   it('strips an IPv6 zone id and returns a plain IPv6 address unchanged', async () => {
     expect(await ipFor('fe80::1%eth0')).toBe('fe80::1')
     expect(await ipFor('fe80::1%3')).toBe('fe80::1')
+    expect(await ipFor('::ffff:203.0.113.7%eth0')).toBe('203.0.113.7')
     expect(await ipFor('2001:db8::1')).toBe('2001:db8::1')
     expect(await ipFor('::1')).toBe('::1')
+    // A zone is a scope on an IPv6 literal only, and an empty one is no zone at all: no address, never the text before it
     expect(await ipFor('%eth0')).toBeUndefined()
+    expect(await ipFor('fe80::1%')).toBeUndefined()
+    expect(await ipFor('203.0.113.7%junk')).toBeUndefined()
+    expect(await ipFor('203.0.113.7%')).toBeUndefined()
+  })
+
+  it.each([
+    ['fe80::1%br_lan', 'fe80::1'],
+    ['fe80::1%vEthernet (WSL)', 'fe80::1'],
+    ['::ffff:203.0.113.7%br_lan', '203.0.113.7'],
+  ])('strips a socket zone id the runtime reported, whatever its characters (%s)', async (address, ip) => {
+    // The runtime reports the interface name, so these zones are real scopes even where `net.isIP` refuses them
+    const env = { incoming: { socket: { remoteAddress: address, remotePort: 51234, remoteFamily: 'IPv6' } } }
+    expect(await whoami(bootApp(nodeConnInfo), {}, env)).toEqual({ ip, token: '' })
+    const bun = { requestIP: () => ({ address, family: 'IPv6', port: 51234 }) }
+    expect(await whoami(bootApp(bunConnInfo), {}, bun)).toEqual({ ip, token: '' })
+  })
+
+  it.each([
+    { address: 'fe80::1%', why: 'an empty zone' },
+    { address: '203.0.113.7%br_lan', why: 'a zone on an IPv4 address' },
+    { address: '203.0.113.7%junk', why: 'a zone on an IPv4 address' },
+  ])('answers no address for a socket with $why ($address)', async ({ address }) => {
+    const env = { incoming: { socket: { remoteAddress: address, remotePort: 51234, remoteFamily: 'IPv6' } } }
+    expect(await whoami(bootApp(nodeConnInfo), {}, env)).toEqual({ token: '' })
+    const bun = { requestIP: () => ({ address, family: 'IPv4', port: 51234 }) }
+    expect(await whoami(bootApp(bunConnInfo), {}, bun)).toEqual({ token: '' })
   })
 
   it('never reads X-Forwarded-For or X-Real-IP', async () => {

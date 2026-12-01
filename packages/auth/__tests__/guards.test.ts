@@ -5,12 +5,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
+import dotenv from 'dotenv'
 import jsonwebtoken from 'jsonwebtoken'
 import LocalStrategy from 'passport-local'
 import { config, Container, depsRegistry, Facade } from '@laratype/core'
 import { bootProviders, ConfigLoadServiceProvider, ContextApi, EnvLoadServiceProvider, HTTP_APP, Hash, InternalException, ModelBindingRegistry, ServiceProvider, setAppManifest, type AppManifest, type LaratypeConfig } from '@laratype/support'
 import { Controller, Middleware, RequestKernel, ResponseKernel, type Request } from '@laratype/http'
-import { AUTH_CONFIG, Auth, AuthGuard, AuthManager, AuthVerification, Passport, PassportGuard, PassportServiceProvider, PassportStrategy, TokenGuard } from '../src'
+import { AUTH_CONFIG, Auth, AuthGuard, AuthManager, AuthVerification, PASSPORT, Passport, PassportGuard, PassportServiceProvider, PassportStrategy, TokenGuard } from '../src'
 
 const passwordColumn = { propertyPath: 'password', isSelect: false }
 const repository = { metadata: { primaryColumns: [{ propertyName: 'id' }], findColumnWithPropertyName: (name: string) => (name === 'password' ? passwordColumn : undefined) } }
@@ -87,8 +88,8 @@ const authConfig = {
 
 const entry = (name: string, value: unknown) => ({ name, path: `app/${name}.ts`, load: async () => ({ default: value }) })
 
-const manifest = (withTokenModel = true): AppManifest => ({
-  configs: [entry('auth', authConfig)],
+const manifest = (withTokenModel = true, auth: LaratypeConfig.Auth = authConfig): AppManifest => ({
+  configs: [entry('auth', auth)],
   models: withTokenModel ? [entry('PersonalAccessToken', PersonalAccessToken)] : [],
   routes: [], commands: [], migrations: [], seeders: [], factories: [], modules: [], lang: [],
 })
@@ -102,6 +103,13 @@ class LocalAuthentication extends Middleware {
 class AdminLocalAuthentication extends Middleware {
   async handle(_: Request, res: any, next: any) {
     return (await Passport.authenticate('admin', {}))(res, next)
+  }
+}
+
+class CallbackAuthentication extends Middleware {
+  async handle(_: Request, res: any, next: any) {
+    // passport's (strategy, callback) form: the second argument is the callback, not options
+    return (await Passport.authenticate('web', (user: any) => ({ callbackUser: user?.email })))(res, next)
   }
 }
 
@@ -138,8 +146,8 @@ class LoginController extends Controller {
   }
 }
 
-const boot = async (withTokenModel = true) => {
-  setAppManifest(manifest(withTokenModel))
+const boot = async (withTokenModel = true, auth: LaratypeConfig.Auth = authConfig) => {
+  setAppManifest(manifest(withTokenModel, auth))
   const container = new Container({ deps: depsRegistry })
   const app = new Hono()
   container.instance(HTTP_APP, app)
@@ -149,6 +157,7 @@ const boot = async (withTokenModel = true) => {
   container.instance(ModelBindingRegistry, registry)
   await bootProviders(container, [RequestKernel, PassportServiceProvider, ResponseKernel])
   app.post('/login', RequestKernel.handle({ method: 'post', path: '/login', controller: [LoginController, 'login'], middleware: [LocalAuthentication] }))
+  app.post('/login/callback', RequestKernel.handle({ method: 'post', path: '/login/callback', controller: [LoginController, 'login'], middleware: [CallbackAuthentication] }))
   app.post('/login/manual', RequestKernel.handle({ method: 'post', path: '/login/manual', controller: [LoginController, 'manualLogin'] }))
   app.post('/admin/login', RequestKernel.handle({ method: 'post', path: '/admin/login', controller: [LoginController, 'adminLogin'], middleware: [AdminLocalAuthentication] }))
   app.post('/admin/login/again', RequestKernel.handle({ method: 'post', path: '/admin/login/again', controller: [LoginController, 'adminRelogin'], middleware: [AdminLocalAuthentication] }))
@@ -182,6 +191,18 @@ afterAll(() => {
 })
 
 describe('PassportServiceProvider', () => {
+  /** Clears env keys for one test and returns the restore, so an inherited value never makes a load look applied. */
+  const isolateEnv = (...names: string[]) => {
+    const saved = Object.fromEntries(names.map(name => [name, process.env[name]]))
+    for (const name of names) delete process.env[name]
+    return () => {
+      for (const name of names) {
+        if (saved[name] === undefined) delete process.env[name]
+        else process.env[name] = saved[name]
+      }
+    }
+  }
+
   it('binds AUTH_CONFIG and an AuthManager singleton', async () => {
     const { container } = await boot()
     expect(container.make(AUTH_CONFIG)).toBe(authConfig)
@@ -190,6 +211,7 @@ describe('PassportServiceProvider', () => {
   })
 
   it('loads the env file before app/config/auth.ts', async () => {
+    const restoreEnv = isolateEnv('A4_AUTH_ENV')
     const dir = mkdtempSync(join(tmpdir(), 'laratype-auth-env-'))
     writeFileSync(join(dir, '.env'), 'A4_AUTH_ENV=loaded\n')
     vi.spyOn(process, 'cwd').mockReturnValue(dir)
@@ -211,7 +233,72 @@ describe('PassportServiceProvider', () => {
       expect(seen).toBe('loaded')
     }
     finally {
-      delete process.env.A4_AUTH_ENV
+      restoreEnv()
+      delete (globalThis as any).__laratype_env_file
+      delete (globalThis as any).__laratype_configs
+      delete (globalThis as any).__laratype_config
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('loads the env file itself when a provider list puts PassportServiceProvider first', async () => {
+    const restoreEnv = isolateEnv('A7_AUTH_ENV_ORDER')
+    const dir = mkdtempSync(join(tmpdir(), 'laratype-auth-env-'))
+    writeFileSync(join(dir, '.env'), 'A7_AUTH_ENV_ORDER=loaded\n')
+    vi.spyOn(process, 'cwd').mockReturnValue(dir)
+    const load = vi.spyOn(dotenv, 'config')
+    try {
+      let seen: string | undefined
+      setAppManifest({
+        ...manifest(),
+        configs: [{
+          name: 'auth',
+          path: 'app/config/auth.ts',
+          load: async () => {
+            seen = process.env.A7_AUTH_ENV_ORDER
+            return { default: authConfig }
+          },
+        }],
+      })
+      const container = new Container({ deps: depsRegistry })
+      // The reverse of the kernel's order: PassportServiceProvider reads app/config/auth.ts before EnvLoadServiceProvider
+      // registers, so it must load the env file itself (A7 #338 round 1)
+      await bootProviders(container, [PassportServiceProvider, EnvLoadServiceProvider])
+      expect(seen).toBe('loaded')
+      // ... and EnvLoadServiceProvider's register() is the idempotent second call
+      expect(load).toHaveBeenCalledOnce()
+    }
+    finally {
+      restoreEnv()
+      delete (globalThis as any).__laratype_env_file
+      delete (globalThis as any).__laratype_configs
+      delete (globalThis as any).__laratype_config
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('loads the env file once, in EnvLoadServiceProvider.register(), before every register()', async () => {
+    const restoreEnv = isolateEnv('A7_AUTH_ENV')
+    const dir = mkdtempSync(join(tmpdir(), 'laratype-auth-env-'))
+    writeFileSync(join(dir, '.env'), 'A7_AUTH_ENV=loaded\n')
+    vi.spyOn(process, 'cwd').mockReturnValue(dir)
+    const load = vi.spyOn(dotenv, 'config')
+    try {
+      // A provider later in the list still sees the value: EnvLoadServiceProvider.register() runs first, and
+      // bootProviders() awaits each register() before the next one (D4)
+      let seen: string | undefined
+      class Probe extends ServiceProvider {
+        register() { seen = process.env.A7_AUTH_ENV }
+      }
+      setAppManifest(manifest())
+      const container = new Container({ deps: depsRegistry })
+      await bootProviders(container, [EnvLoadServiceProvider, Probe, PassportServiceProvider])
+      expect(seen).toBe('loaded')
+      // PassportServiceProvider.register() no longer loads it a second time (A7 #338)
+      expect(load).toHaveBeenCalledOnce()
+    }
+    finally {
+      restoreEnv()
       delete (globalThis as any).__laratype_env_file
       delete (globalThis as any).__laratype_configs
       delete (globalThis as any).__laratype_config
@@ -236,29 +323,103 @@ describe('PassportServiceProvider', () => {
     }
   })
 
-  it('registers the strategy of each passport guard under its name', async () => {
-    const use = vi.spyOn(Passport.passport, 'use')
-    await boot()
-    expect(use.mock.calls.map(([name]) => name)).toEqual(['web', 'admin'])
+  /** The app's passport instance, with the private `_strategy()` the assertions read. */
+  const passportOf = (container: Container) => container.make(PASSPORT) as unknown as {
+    _strategy(name: string): unknown
+    unuse(name: string): unknown
+  }
+
+  it('registers the strategy of each passport guard under its name on the app instance', async () => {
+    const { container } = await boot()
+    const instance = passportOf(container)
+    expect(instance._strategy('web')).toBeDefined()
+    expect(instance._strategy('admin')).toBeDefined()
+    // A guard without a strategy is a TokenGuard: passport has nothing under its name
+    expect(instance._strategy('api')).toBeUndefined()
+    // The module-global stays empty: strategies no longer leak out of the app (A7 #338)
+    expect(Passport.passport._strategy('web')).toBeUndefined()
   })
 
-  it('unregisters the strategies this boot added in down()', async () => {
-    const unuse = vi.spyOn(Passport.passport, 'unuse')
+  it('unregisters the strategies this boot added from its own instance in down()', async () => {
     setAppManifest(manifest())
     const container = new Container({ deps: depsRegistry })
     container.instance(HTTP_APP, new Hono())
     const cleanups = await bootProviders(container, [PassportServiceProvider])
+    const instance = passportOf(container)
+    const unuse = vi.spyOn(instance, 'unuse')
 
     await Promise.all(cleanups.map((down) => down()))
 
-    // A dev restart or a second test boot starts from passport's defaults, not the previous credentials
+    // A dev restart or a second test boot starts from this app's defaults, not the previous credentials
     expect(unuse.mock.calls.map(([name]) => name)).toEqual(['web', 'admin'])
-    expect(Passport.passport._strategy('web')).toBeUndefined()
-    expect(Passport.passport._strategy('admin')).toBeUndefined()
+    expect(instance._strategy('web')).toBeUndefined()
+    expect(instance._strategy('admin')).toBeUndefined()
 
     // down() clears its list, so calling the cleanup again unregisters nothing
     await Promise.all(cleanups.map((down) => down()))
     expect(unuse).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps two apps in one process apart, with a guard removed from one config absent there', async () => {
+    const first = await boot()
+    // The same guard name with another provider, and no admin: the earlier boot must not decide this app's strategies
+    const second = await boot(true, {
+      default: { guard: 'web' },
+      guards: { web: { ...local, provider: Admin, verification: 'jwt' } },
+    })
+    const firstPassport = passportOf(first.container)
+    const secondPassport = passportOf(second.container)
+
+    expect(firstPassport).not.toBe(secondPassport)
+    expect(firstPassport._strategy('web')).toBeDefined()
+    expect(secondPassport._strategy('web')).toBeDefined()
+    expect(firstPassport._strategy('web')).not.toBe(secondPassport._strategy('web'))
+    // admin was removed from the second app's config: its instance never got it, and the first's kept it
+    expect(firstPassport._strategy('admin')).toBeDefined()
+    expect(secondPassport._strategy('admin')).toBeUndefined()
+
+    // Each app logs in through its own "web" strategy: if the second boot replaced it, the first app's User login
+    // would look the user up in Admin
+    make(User, 1, 'ada@example.com')
+    make(Admin, 2, 'root@example.com')
+    const userLogin = await post(first.app, '/login', { email: 'ada@example.com', password: 'secret' })
+    expect((await userLogin.json()).user).toMatchObject({ id: 1, email: 'ada@example.com' })
+    const adminLogin = await post(second.app, '/login', { email: 'root@example.com', password: 'secret' })
+    expect((await adminLogin.json()).user).toMatchObject({ id: 2, email: 'root@example.com' })
+  })
+
+  it('boots the same app twice: the second boot gets its own instance, and the first down() leaves it alone', async () => {
+    setAppManifest(manifest())
+    const container = new Container({ deps: depsRegistry })
+    container.instance(HTTP_APP, new Hono())
+    const firstCleanups = await bootProviders(container, [PassportServiceProvider])
+    const first = passportOf(container)
+    const secondCleanups = await bootProviders(container, [PassportServiceProvider])
+    const second = passportOf(container)
+
+    expect(second).not.toBe(first)
+    expect(second._strategy('web')).toBeDefined()
+
+    // A dev restart runs the previous boot's down(): it removes that boot's strategies only
+    await Promise.all(firstCleanups.map((down) => down()))
+    expect(first._strategy('web')).toBeUndefined()
+    expect(second._strategy('web')).toBeDefined()
+    expect(second._strategy('admin')).toBeDefined()
+
+    await Promise.all(secondCleanups.map((down) => down()))
+    expect(second._strategy('web')).toBeUndefined()
+  })
+
+  it('registers only own guards: a key inherited through the guards prototype is not a guard', async () => {
+    // AuthManager.guard() already treats an inherited key as undefined; the boot loop must not fail on it
+    const guards = Object.assign(
+      Object.create({ inherited: { ...local, provider: User, verification: 'jwt' } }),
+      { web: { ...local, provider: User, verification: 'jwt' } },
+    ) as LaratypeConfig.Auth['guards']
+    const { container } = await boot(true, { default: { guard: 'web' }, guards })
+    const instance = passportOf(container)
+    expect(instance._strategy('web')).toBeDefined()
+    expect(instance._strategy('inherited')).toBeUndefined()
   })
 
   it('fails the boot without app/config/auth.ts', async () => {
@@ -277,6 +438,447 @@ describe('PassportServiceProvider', () => {
     }
     await bootProviders(container, [PassportServiceProvider, Probe])
     expect(seen).toEqual([authConfig, container.make(AuthManager)])
+  })
+})
+
+describe('module-global strategies (A7 #338 round 1)', () => {
+  afterEach(() => {
+    // The module-global is shared by every boot in the process: leave no 0.5 strategy behind
+    for (const name of ['github', 'web']) Passport.passport.unuse(name)
+  })
+
+  it('runs a strategy registered only on the module-global', async () => {
+    class GithubStrategy {
+      authenticate(this: any) { this.success({ id: 42, provider: 'github' }) }
+    }
+    class GlobalAuthentication extends Middleware {
+      async handle(_: Request, res: any, next: any) {
+        return (await Passport.authenticate('github', {}))(res, next)
+      }
+    }
+    // A 0.5-style provider registers its strategy directly on the global export
+    Passport.passport.use('github', new GithubStrategy() as any)
+    const { app } = await boot()
+    app.get('/global', RequestKernel.handle({ method: 'get', path: '/global', controller: [LoginController, 'me'], middleware: [GlobalAuthentication] }))
+
+    const response = await app.request('/global')
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ user: { id: 42, provider: 'github' } })
+  })
+
+  it('runs the app guard strategy over a same-named module-global one', async () => {
+    const globalRan = vi.fn()
+    class GlobalWeb {
+      authenticate(this: any) { globalRan(); this.success({ id: 99 }) }
+    }
+    Passport.passport.use('web', new GlobalWeb() as any)
+    const { app } = await boot()
+    make(User, 1, 'ada@example.com')
+
+    const login = await post(app, '/login', { email: 'ada@example.com', password: 'secret' })
+    expect((await login.json()).user).toMatchObject({ id: 1, email: 'ada@example.com' })
+    // The app instance has "web": the module-global's same-named strategy never runs
+    expect(globalRan).not.toHaveBeenCalled()
+  })
+
+  it('runs a Strategy object passed directly on the app instance', async () => {
+    class DirectStrategy {
+      name = 'direct'
+      authenticate(this: any) { this.success({ id: 7 }) }
+    }
+    const direct = new DirectStrategy()
+    class DirectAuthentication extends Middleware {
+      async handle(_: Request, res: any, next: any) {
+        return (await Passport.authenticate(direct as any, {}))(res, next)
+      }
+    }
+    const { app } = await boot()
+    app.get('/direct', RequestKernel.handle({ method: 'get', path: '/direct', controller: [LoginController, 'me'], middleware: [DirectAuthentication] }))
+
+    expect(await (await app.request('/direct')).json()).toEqual({ user: { id: 7 } })
+    // A direct Strategy object gets a per-request child too, never the callbacks themselves
+    expect(Object.prototype.hasOwnProperty.call(direct, 'success')).toBe(false)
+  })
+})
+
+describe('passport middleware (A7 #338 round 2)', () => {
+  /** The parts of a Hono request `Passport.authenticate()` reads (`getHttpRequest()`). */
+  const requestOf = (body: Record<string, unknown>) => ({
+    method: () => 'POST',
+    headers: () => ({}),
+    query: () => ({}),
+    all: () => body,
+    protocol: () => 'http:',
+  }) as unknown as Request
+
+  /** Runs one `Passport.authenticate()` call in its own request store, the way a request does. */
+  const run = (
+    container: Container,
+    strategy: string | string[] | any,
+    body: Record<string, unknown> = {},
+    options: any = {},
+  ) => ContextApi.run(
+    { request: requestOf(body), user: undefined, modelBindings: {}, container } as any,
+    async () => {
+      const nextCalls: unknown[] = []
+      // The pipeline's rule: an `Error` is the error path; anything else means the handler ran
+      let handlerRan = false
+      const next = (value?: unknown) => {
+        nextCalls.push(value)
+        if (value instanceof Error) return value
+        handlerRan = true
+        return { user: ContextApi.getUser(), next: value }
+      }
+      const middleware = await Passport.authenticate(strategy, options)
+      const result = await (middleware as any)({} as any, next)
+      return { result, nextCalls, handlerRan }
+    },
+  ) as Promise<{ result: any, nextCalls: unknown[], handlerRan: boolean }>
+
+  /** Fails after `ms` instead of hanging the suite when a request never settles. */
+  const within = <T>(promise: Promise<T>, ms = 1000) => new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`did not settle within ${ms} ms`)), ms)
+    promise.then(
+      (value) => { clearTimeout(timer); resolve(value) },
+      (error) => { clearTimeout(timer); reject(error) },
+    )
+  })
+
+  it('gives each overlapping request its own strategy callbacks', async () => {
+    const { container } = await boot()
+    const strategy = new (class DelayedStrategy {
+      name = 'delayed'
+      validDelay = 50
+      badDelay = 100
+      authenticate(this: any, req: any) {
+        const { email, password } = req.body
+        const valid = password === 'secret'
+        setTimeout(() => {
+          if (valid) this.success({ email })
+          else this.fail({ message: 'bad credentials' })
+        }, valid ? this.validDelay : this.badDelay)
+      }
+    })()
+    ;(container.make(PASSPORT) as any).use('delayed', strategy)
+
+    // The security probe's shape: a valid request and a bad one in flight together, in both settlement orders
+    const probe = async (validDelay: number, badDelay: number) => {
+      strategy.validDelay = validDelay
+      strategy.badDelay = badDelay
+      const [victim, attacker] = await Promise.all([
+        run(container, 'delayed', { email: 'victim@example.com', password: 'secret' }),
+        run(container, 'delayed', { email: 'attacker@example.com', password: 'wrong' }),
+      ])
+      // Each handler sees its own user; the failing request never reaches the handler
+      expect(victim.result.user).toMatchObject({ email: 'victim@example.com' })
+      expect(attacker.result).toEqual({ challenge: { message: 'bad credentials' } })
+      expect(attacker.nextCalls).toEqual([])
+    }
+    await probe(50, 100)
+    await probe(100, 50)
+
+    // The registered instance never got a request's callbacks
+    expect(Object.prototype.hasOwnProperty.call(strategy, 'success')).toBe(false)
+  })
+
+  it('settles once when a strategy calls back more than once', async () => {
+    const { container } = await boot()
+    ;(container.make(PASSPORT) as any).use('twice', {
+      authenticate(this: any) {
+        this.success({ id: 1 })
+        this.success({ id: 2 })
+        this.fail({ message: 'late' })
+        this.pass()
+      },
+    })
+    const { result, nextCalls } = await run(container, 'twice')
+    expect(result.user).toMatchObject({ id: 1 })
+    expect(nextCalls).toHaveLength(1)
+  })
+
+  it('passes without logging a user in', async () => {
+    const { container } = await boot()
+    ;(container.make(PASSPORT) as any).use('passing', { authenticate(this: any) { this.pass() } })
+    const { result, nextCalls } = await run(container, 'passing')
+    expect(nextCalls).toHaveLength(1)
+    expect(result.user).toBeUndefined()
+  })
+
+  it('fails a synchronous strategy throw instead of hanging', async () => {
+    const { container } = await boot()
+    ;(container.make(PASSPORT) as any).use('throwing', {
+      authenticate() { throw new Error('strategy boom') },
+    })
+    const { nextCalls } = await run(container, 'throwing')
+    expect(nextCalls).toHaveLength(1)
+    expect(nextCalls[0]).toBeInstanceOf(Error)
+    expect((nextCalls[0] as Error).message).toBe('strategy boom')
+  })
+
+  it('fails when the user callback throws instead of hanging', async () => {
+    const { container } = await boot()
+    ;(container.make(PASSPORT) as any).use('immediate', { authenticate(this: any) { this.success({ id: 3 }) } })
+    const { nextCalls } = await run(container, 'immediate', {}, () => { throw new Error('callback boom') })
+    expect(nextCalls).toHaveLength(1)
+    expect(nextCalls[0]).toBeInstanceOf(Error)
+    expect((nextCalls[0] as Error).message).toBe('callback boom')
+  })
+
+  it("fails an unknown strategy name with passport's error, not a TypeError", async () => {
+    const { container } = await boot()
+    const { nextCalls } = await run(container, 'missing')
+    expect(nextCalls).toHaveLength(1)
+    expect(nextCalls[0]).toBeInstanceOf(Error)
+    expect((nextCalls[0] as Error).message).toBe('Unknown authentication strategy "missing"')
+  })
+
+  it('hands an unknown strategy name to the callback when one is given', async () => {
+    const { container } = await boot()
+    const callback = vi.fn()
+    await run(container, 'missing', {}, callback)
+    expect(callback).toHaveBeenCalledWith(expect.objectContaining({ message: 'Unknown authentication strategy "missing"' }))
+  })
+
+  it('tries a name list in order, stops at success/error/redirect and uses the last failure', async () => {
+    const { container } = await boot()
+    const instance = container.make(PASSPORT) as any
+    instance.use('first', { authenticate(this: any) { this.fail({ message: 'first failed' }) } })
+    instance.use('second', { authenticate(this: any) { this.success({ id: 2 }) } })
+    instance.use('third', { authenticate(this: any) { this.fail({ message: 'third failed' }) } })
+    instance.use('errored', { authenticate(this: any) { this.error(new Error('second layer error')) } })
+    instance.use('redirected', { authenticate(this: any) { this.redirect('/login', 302) } })
+
+    // The first name fails, the second succeeds: the chain stops at the success
+    const success = await run(container, ['first', 'second'])
+    expect(success.result.user).toMatchObject({ id: 2 })
+    expect(success.nextCalls).toHaveLength(1)
+
+    // Every name fails: the last failure is the answer, and next() never runs
+    const failed = await run(container, ['first', 'third'])
+    expect(failed.result).toEqual({ challenge: { message: 'third failed' } })
+    expect(failed.nextCalls).toEqual([])
+
+    // An error stops the chain before a later name would succeed
+    const errored = await run(container, ['first', 'errored', 'second'])
+    expect(errored.nextCalls).toHaveLength(1)
+    expect((errored.nextCalls[0] as Error).message).toBe('second layer error')
+
+    // A redirect stops it too
+    const redirected = await run(container, ['first', 'redirected', 'second'])
+    expect(redirected.nextCalls).toEqual([])
+  })
+
+  it('resolves each name of a list on the instance that has it', async () => {
+    const { container } = await boot()
+    ;(Passport.passport as any).use('global-layer', {
+      authenticate(this: any) { this.fail({ message: 'global failed' }) },
+    })
+    try {
+      ;(container.make(PASSPORT) as any).use('app-layer', {
+        authenticate(this: any) { this.success({ id: 5 }) },
+      })
+      // Names on different instances run in one chain: each resolves on its own instance (round 1's per-name rule)
+      const { result } = await run(container, ['global-layer', 'app-layer'])
+      expect(result.user).toMatchObject({ id: 5 })
+    }
+    finally {
+      Passport.passport.unuse('global-layer')
+    }
+  })
+
+  it('routes an async strategy rejection to next(err) without an unhandled rejection', async () => {
+    const { container } = await boot()
+    ;(container.make(PASSPORT) as any).use('async-reject', {
+      async authenticate() { await null; throw new Error('async boom') },
+    })
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      const { nextCalls } = await within(run(container, 'async-reject'))
+      expect(nextCalls).toHaveLength(1)
+      expect(nextCalls[0]).toBeInstanceOf(Error)
+      expect((nextCalls[0] as Error).message).toBe('async boom')
+      // A turn for any rejection the adapter failed to observe
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(unhandled).toEqual([])
+    }
+    finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
+
+  it('hands an async strategy rejection to the callback when one is given', async () => {
+    const { container } = await boot()
+    ;(container.make(PASSPORT) as any).use('async-reject-callback', {
+      async authenticate() { await null; throw new Error('async callback boom') },
+    })
+    const callback = vi.fn()
+    await within(run(container, 'async-reject-callback', {}, callback))
+    expect(callback).toHaveBeenCalledWith(expect.objectContaining({ message: 'async callback boom' }))
+  })
+
+  it('routes a throw in an async success action to next(err) instead of hanging', async () => {
+    const { container } = await boot()
+    ;(container.make(PASSPORT) as any).use('async-success', {
+      async authenticate(this: any) { await null; this.success({ id: 9 }) },
+    })
+    // The success action throws from login/setAuthenticatedUser, after the layer already decided
+    const setUser = vi.spyOn(ContextApi, 'setUser').mockImplementation(() => { throw new Error('login boom') })
+    try {
+      const { nextCalls } = await within(run(container, 'async-success'))
+      expect(nextCalls).toHaveLength(1)
+      expect(nextCalls[0]).toBeInstanceOf(Error)
+      expect((nextCalls[0] as Error).message).toBe('login boom')
+    }
+    finally {
+      setUser.mockRestore()
+    }
+  })
+
+  describe('error normalization (A7 #338)', () => {
+    const failures: Array<[string, { authenticate: (this: any) => unknown }, string]> = [
+      ['a synchronous throw of a string', { authenticate() { throw 'bad token' } }, 'bad token'],
+      ['an async throw of a string', { async authenticate() { await null; throw 'bad token' } }, 'bad token'],
+      ['a thrown object', { authenticate() { throw { status: 401 } } }, 'Authentication strategy failed'],
+      ['a rejection with undefined', { authenticate() { return Promise.reject() } }, 'Authentication strategy failed'],
+      ['this.error(string)', { authenticate(this: any) { this.error('x') } }, 'x'],
+      ['this.error(undefined)', { authenticate(this: any) { this.error(undefined) } }, 'Authentication strategy failed'],
+    ]
+
+    it.each(failures)('normalizes %s to an Error before next()', async (_name, strategy, message) => {
+      const { container } = await boot()
+      ;(container.make(PASSPORT) as any).use('non-error', strategy)
+      const { nextCalls, handlerRan } = await run(container, 'non-error')
+      // The pipeline's error path ran and the handler did not
+      expect(nextCalls).toHaveLength(1)
+      expect(nextCalls[0]).toBeInstanceOf(Error)
+      expect((nextCalls[0] as Error).message).toBe(message)
+      expect(handlerRan).toBe(false)
+    })
+
+    it('calls a throwing success callback once and sends an Error to next()', async () => {
+      const { container } = await boot()
+      ;(container.make(PASSPORT) as any).use('callback-throws', { authenticate(this: any) { this.success({ id: 3 }) } })
+      const callback = vi.fn(() => { throw new Error('callback boom') })
+      const { nextCalls, handlerRan } = await run(container, 'callback-throws', {}, callback)
+      // The callback decides the answer itself: its throw takes the error path, without a second call
+      expect(callback).toHaveBeenCalledTimes(1)
+      expect(nextCalls).toHaveLength(1)
+      expect(nextCalls[0]).toBeInstanceOf(Error)
+      expect((nextCalls[0] as Error).message).toBe('callback boom')
+      expect(handlerRan).toBe(false)
+    })
+
+    it('gives an error callback the raw value and does not call it again when it throws', async () => {
+      const { container } = await boot()
+      ;(container.make(PASSPORT) as any).use('error-callback-throws', { authenticate(this: any) { this.error('x') } })
+      const callback = vi.fn(() => { throw new Error('callback boom') })
+      const { nextCalls } = await run(container, 'error-callback-throws', {}, callback)
+      expect(callback).toHaveBeenCalledTimes(1)
+      expect(callback).toHaveBeenCalledWith('x')
+      expect(nextCalls).toHaveLength(1)
+      expect(nextCalls[0]).toBeInstanceOf(Error)
+      expect((nextCalls[0] as Error).message).toBe('callback boom')
+    })
+
+    it('does not swallow a next() that throws on the error path', async () => {
+      const { container } = await boot()
+      ;(container.make(PASSPORT) as any).use('next-throws', { authenticate() { throw 'bad token' } })
+      const thrown = new Error('next boom')
+      const nextCalls: unknown[] = []
+      const next = (value?: unknown) => {
+        nextCalls.push(value)
+        throw thrown
+      }
+      const call = ContextApi.run(
+        { request: requestOf({}), user: undefined, modelBindings: {}, container } as any,
+        async () => {
+          const middleware = await Passport.authenticate('next-throws', {})
+          return (middleware as any)({} as any, next)
+        },
+      ) as unknown as Promise<unknown>
+      await expect(call).rejects.toBe(thrown)
+      expect(nextCalls).toHaveLength(1)
+      expect(nextCalls[0]).toBeInstanceOf(Error)
+      expect((nextCalls[0] as Error).message).toBe('bad token')
+    })
+
+    it("ignores a rejection after fail(), so the next name's success stands", async () => {
+      const { container } = await boot()
+      const instance = container.make(PASSPORT) as any
+      let rejectFirst!: (error: unknown) => void
+      let releaseSecond!: () => void
+      let secondStarted!: () => void
+      const started = new Promise<void>((resolve) => { secondStarted = resolve })
+      const release = new Promise<void>((resolve) => { releaseSecond = resolve })
+      instance.use('fail-then-reject', {
+        authenticate(this: any) {
+          const pending = new Promise((_, reject) => { rejectFirst = reject })
+          this.fail({ message: 'first failed' })
+          return pending
+        },
+      })
+      instance.use('second-slow', {
+        authenticate(this: any) {
+          secondStarted()
+          // The continuation keeps this request's store, so the success logs its user in
+          return release.then(() => { this.success({ id: 2 }) })
+        },
+      })
+
+      const pending = run(container, ['fail-then-reject', 'second-slow'])
+      await started
+      // The first layer rejects while the second is still running: the late rejection must not override the success
+      rejectFirst(new Error('late boom'))
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      releaseSecond()
+      const { result, nextCalls, handlerRan } = await within(pending)
+      expect(result.user).toMatchObject({ id: 2 })
+      expect(nextCalls).toHaveLength(1)
+      expect(handlerRan).toBe(true)
+    })
+
+    it('passes an Error failure through as the same instance', async () => {
+      const { container } = await boot()
+      const error = new Error('db')
+      ;(container.make(PASSPORT) as any).use('error-instance', { authenticate() { throw error } })
+      const { nextCalls, handlerRan } = await run(container, 'error-instance')
+      expect(nextCalls).toHaveLength(1)
+      expect(nextCalls[0]).toBe(error)
+      expect(handlerRan).toBe(false)
+    })
+
+    it("ignores a synchronous throw after fail(), so the next name's success stands", async () => {
+      const { container } = await boot()
+      const instance = container.make(PASSPORT) as any
+      let releaseSecond!: () => void
+      let secondStarted!: () => void
+      const started = new Promise<void>((resolve) => { secondStarted = resolve })
+      const release = new Promise<void>((resolve) => { releaseSecond = resolve })
+      instance.use('fail-then-throw', {
+        authenticate(this: any) {
+          this.fail({ message: 'first failed' })
+          throw new Error('after fail')
+        },
+      })
+      instance.use('second-slow', {
+        authenticate(this: any) {
+          secondStarted()
+          // The continuation keeps this request's store, so the success logs its user in
+          return release.then(() => { this.success({ id: 2 }) })
+        },
+      })
+
+      const pending = run(container, ['fail-then-throw', 'second-slow'])
+      await started
+      // The first layer throws while the second is still running: the throw must not preempt the next name
+      releaseSecond()
+      const { result, nextCalls, handlerRan } = await within(pending)
+      expect(result.user).toMatchObject({ id: 2 })
+      expect(nextCalls).toHaveLength(1)
+      expect(handlerRan).toBe(true)
+    })
   })
 })
 
@@ -629,6 +1231,15 @@ describe('auth flows of examples/basic', () => {
     expect(response.status).toBe(200)
     expect((await response.json()).user).toMatchObject({ id: ada.id, email: ada.email })
     expect(PersonalAccessToken.rows[0].save).toHaveBeenCalledOnce()
+  })
+
+  it('runs a strategy through the (name, callback) form of Passport.authenticate()', async () => {
+    const { app } = await boot()
+    make(User, 1, 'ada@example.com')
+    // The second argument is the callback, not options: Passport.authenticate() normalizes it before the app instance
+    // runs the strategy (A7 #338)
+    const login = await post(app, '/login/callback', { email: 'ada@example.com', password: 'secret' })
+    expect(await login.json()).toEqual({ callbackUser: 'ada@example.com' })
   })
 
   it('answers the strategy challenge for wrong credentials', async () => {

@@ -12,6 +12,7 @@ export { default as Controller } from "./controller/Controller"
 export { default as Middleware } from "./middleware/Middleware"
 export { defineMiddleware, isTypedMiddleware } from "./middleware/defineMiddleware"
 export type { CorsConfig } from "./middleware/cors"
+export type { HttpBodyLimitConfig, HttpConfig, TrustProxy } from "./supports/trustProxy"
 export type {
   AnyTypedMiddleware, MiddlewareItem, TypedMiddleware, TypedMiddlewareHandler
 } from "./middleware/defineMiddleware"

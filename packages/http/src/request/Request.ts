@@ -20,6 +20,7 @@ import type { AnyInterceptor } from "../interceptor/defineInterceptor";
 import { mountCors } from "../middleware/cors";
 import { resolveRouteBindings } from "../routing/api/bindings";
 import type { RouteBindingInput } from "../routing/api/bindings";
+import { ensureTrustProxy } from "../supports/trustProxy";
 
 /** The Hono variable holding the request scope of the app container, set by `RequestKernel.boot()`. */
 const CONTAINER = "laratype.container";
@@ -616,6 +617,9 @@ export default class Request extends AppServiceProvider {
   }
 
   public boot(): void {
+    // A config load that ran before this package was imported left no compiled trust list (H35 #320 round 1): validate
+    // it here, the http boot that always follows the config load, so an invalid http.trustProxy fails the boot
+    ensureTrustProxy();
     // First, before the routes are mounted (an app provider's boot) and before the request scope: a preflight is
     // answered before routing and before the body read, and the headers Hono sets before next() reach error responses
     mountCors(this.apps);
