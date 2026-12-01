@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { appContainer, Container, DiError, Facade, peekAppContainer, token } from '@laratype/core'
 import type { Token } from '@laratype/core'
+import { FALLBACK_WARNED } from '../src/facade'
 
 abstract class Greeter {
   abstract greet(name: string): string
@@ -190,13 +191,20 @@ describe('Facade', () => {
 })
 
 describe('appContainer', () => {
-  const FALLBACK_WARNED = Symbol.for('laratype.di.fallbackWarned')
+  const fallbackWarned = (): true | undefined => (globalThis as { [FALLBACK_WARNED]?: true })[FALLBACK_WARNED]
+
+  beforeEach(() => {
+    // Vitest itself sets NODE_ENV=test and VITEST=true: the warning tests start from a dev run
+    vi.stubEnv('NODE_ENV', 'development')
+    vi.stubEnv('VITEST', '')
+  })
 
   afterEach(() => {
     Facade.setFacadeApplication(undefined)
     delete (globalThis as { [FALLBACK_WARNED]?: true })[FALLBACK_WARNED]
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
   })
 
   it('returns the container set by setFacadeApplication(), and peek() never allocates a fallback', () => {
@@ -306,10 +314,84 @@ describe('appContainer', () => {
     expect(second).not.toBe(first)
     expect(appContainer()).toBe(second)
   })
+
+  it('is silent under NODE_ENV=test without setting the once flag, so a later dev run warns', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.stubGlobal('__PROD__', false)
+    vi.stubEnv('NODE_ENV', 'test')
+    appContainer()
+    expect(warn).not.toHaveBeenCalled()
+    expect(fallbackWarned()).toBeUndefined()
+    // Only an app container resets the flag; the silent call set none, so this dev call must warn
+    Facade.setFacadeApplication(undefined)
+    vi.stubEnv('NODE_ENV', 'development')
+    appContainer()
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('is silent when VITEST is set without setting the once flag, so a later dev run warns', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.stubGlobal('__PROD__', false)
+    vi.stubEnv('VITEST', 'true')
+    appContainer()
+    expect(warn).not.toHaveBeenCalled()
+    expect(fallbackWarned()).toBeUndefined()
+    Facade.setFacadeApplication(undefined)
+    vi.stubEnv('VITEST', '')
+    appContainer()
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('treats any non-empty VITEST as set, the string "false" included', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.stubGlobal('__PROD__', false)
+    vi.stubEnv('VITEST', 'false')
+    appContainer()
+    expect(warn).not.toHaveBeenCalled()
+    expect(fallbackWarned()).toBeUndefined()
+  })
+
+  it('warns in dev when there is no process global', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.stubGlobal('__PROD__', false)
+    vi.stubGlobal('process', undefined)
+    appContainer()
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('warns again after an app container is set, even when it is cleared again', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.stubGlobal('__PROD__', false)
+    expect(appContainer()).toBeInstanceOf(Container)
+    expect(warn).toHaveBeenCalledTimes(1)
+    Facade.setFacadeApplication(new Container())
+    Facade.setFacadeApplication(undefined)
+    appContainer()
+    expect(warn).toHaveBeenCalledTimes(2)
+    expect(String(warn.mock.calls[1]![0])).toContain('No app container')
+  })
+
+  it('does not warn again when only setFacadeApplication(undefined) cleared the fallback', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.stubGlobal('__PROD__', false)
+    appContainer()
+    expect(warn).toHaveBeenCalledTimes(1)
+    Facade.setFacadeApplication(undefined)
+    expect(appContainer()).toBeInstanceOf(Container)
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not warn when NODE_ENV is production', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.stubGlobal('__PROD__', undefined)
+    vi.stubEnv('NODE_ENV', 'production')
+    appContainer()
+    expect(warn).not.toHaveBeenCalled()
+    expect(fallbackWarned()).toBeUndefined()
+  })
 })
 
 describe('setFacadeApplication() dropped fakes', () => {
-  const FALLBACK_WARNED = Symbol.for('laratype.di.fallbackWarned')
   const FAKES_DROPPED = Symbol.for('laratype.di.fakesDropped')
 
   afterEach(() => {
