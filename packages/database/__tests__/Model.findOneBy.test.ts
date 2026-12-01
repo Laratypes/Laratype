@@ -1,6 +1,6 @@
-// A8 #350 follow-up round 2: a nested entity in findOneBy() is matched by its primary key only. Real TypeORM metadata
-// (buildMetadatas(), no database) resolves the relations, and a repository stub records the where object the override
-// hands to TypeORM.
+// A8 #350 follow-up round 2 and A9 #444: a nested entity in findOneBy() is matched by its primary key only, and every
+// where shape that TypeORM would skip is refused before the query. Real TypeORM metadata (buildMetadatas(), no database)
+// resolves the relations, and a repository stub records the where object the override hands to TypeORM.
 import 'reflect-metadata'
 import crypto from 'node:crypto'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -359,7 +359,7 @@ afterAll(async () => {
   if (dataSource?.isInitialized) await dataSource.destroy()
 })
 
-describe('Model.findOneBy() nested entities (A8 round 2)', () => {
+describe('Model.findOneBy() where rules (A8 and A9)', () => {
   it('refuses an unsaved entity with a hash-shaped password: no primary key', async () => {
     const author = PkUser.create({
       email: 'ada@example.com',
