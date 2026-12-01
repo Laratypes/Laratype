@@ -72,9 +72,23 @@ describe('scanFiles', () => {
     expect(() => scanFiles(['[id]/index.ts'], '/api')).toThrow(/a contract needs a name/);
   });
 
-  it.each([['[[user]]'], ['[user?]'], ['[...rest]'], ['[]'], ['[1x]']])('rejects the param folder %s', (folder) => {
+  it.each([['[[user]]'], ['[user?]']])('rejects the optional param folder %s, naming the trailing :user? fix', (folder) => {
     expect(() => scanFiles([`users/${folder}/posts.ts`], '/api')).toThrow(
-      `"users/${folder}": "${folder}" is not a valid param folder: use [name]; optional and rest param folders are not supported`,
+      `"users/${folder}": "${folder}" is not a valid param folder: an optional param folder is not supported, because Hono expands an optional param only as the last path segment and a folder param is always followed by more of the path. ` +
+        'Fix: use [user] for a required param, or put a trailing :user? in the endpoint path',
+    );
+  });
+
+  it('rejects the rest param folder [...rest]', () => {
+    expect(() => scanFiles(['users/[...rest]/posts.ts'], '/api')).toThrow(
+      '"users/[...rest]": "[...rest]" is not a valid param folder: a rest param folder is not supported. ' +
+        'Fix: use [rest] for a required param, or a * wildcard in the endpoint path (a wildcard adds no param)',
+    );
+  });
+
+  it.each([['[]'], ['[1x]'], ['[[1x]]'], ['[[]]']])('rejects the malformed param folder %s with the generic message', (folder) => {
+    expect(() => scanFiles([`users/${folder}/posts.ts`], '/api')).toThrow(
+      `"users/${folder}": "${folder}" is not a valid param folder: use [name]`,
     );
   });
 
@@ -83,7 +97,7 @@ describe('scanFiles', () => {
     expect(() => scanFiles(['my users/list.ts'], '/api')).toThrow(/folder name "my users" may only use letters, digits/);
   });
 
-  it('quotes every name it echoes, so control characters and ANSI escapes never reach the terminal raw', () => {
+  it('quotes every name it echoes, so a quote, a control character or a lone surrogate never reaches the terminal raw', () => {
     const messageOf = (files: string[], base = '/api') => {
       try {
         scanFiles(files, base);
@@ -100,6 +114,19 @@ describe('scanFiles', () => {
     const ansi = messageOf(['\u001b[31musers\u001b[0m/list.ts']);
     expect(ansi).toContain('folder name "\\u001b[31musers\\u001b[0m"');
     expect(ansi).not.toContain('\u001b');
+
+    const quote = messageOf(['users/[a"b]/posts.ts']);
+    expect(quote).toContain('"users/[a\\"b]": "[a\\"b]" is not a valid param folder: use [name]');
+    expect(quote).not.toContain('\n');
+
+    const folderControl = messageOf(['users/[a\u0001b]/posts.ts']);
+    expect(folderControl).toContain('"[a\\u0001b]"');
+    expect(folderControl).not.toContain('\u0001');
+
+    // JSON.stringify escapes a lone surrogate as \ud800, so it never reaches the terminal raw
+    const loneSurrogate = messageOf(['users/[a\uD800b]/posts.ts']);
+    expect(loneSurrogate).toContain('"[a\\ud800b]"');
+    expect(loneSurrogate).not.toContain('\uD800');
 
     const base = messageOf(['users.ts'], 'api\u001b[31m');
     expect(base).toContain('base "api\\u001b[31m"');

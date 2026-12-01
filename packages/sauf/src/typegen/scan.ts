@@ -55,6 +55,8 @@ export class ScanError extends Error {
 
 const SCOPE_FILE = "_scope.ts";
 const PARAM = /^\[([A-Za-z_][A-Za-z0-9_]*)\]$/;
+const OPTIONAL_PARAM = /^(?:\[\[([A-Za-z_][A-Za-z0-9_]*)\]\]|\[([A-Za-z_][A-Za-z0-9_]*)\?\])$/;
+const REST_PARAM = /^\[\.\.\.([A-Za-z_][A-Za-z0-9_]*)\]$/;
 const SEGMENT = /^[A-Za-z0-9_-]+$/;
 
 /** The URL base of the root: `""` or a path that starts with `/` and does not end with `/`. Shared by the scan and config `api.base`. */
@@ -87,11 +89,36 @@ interface Segment {
   url: string;
 }
 
+/**
+ * The scan error of a bracketed folder that is not `[name]` (docs/v1/contract.md › Contract folder tree): Hono expands
+ * an optional param only as the last path segment, and a folder param is always followed by more of the path, so an
+ * optional folder would be mid-path and lose the param (or 404). A `*` wildcard adds no param, so rest has no syntax.
+ */
+const paramFolderError = (folder: string, dir: string): ScanError => {
+  const prefix = `${JSON.stringify(dir)}: ${JSON.stringify(folder)} is not a valid param folder`;
+  const optional = OPTIONAL_PARAM.exec(folder);
+  const name = optional?.[1] ?? optional?.[2];
+  if (name !== undefined) {
+    return new ScanError(
+      `${prefix}: an optional param folder is not supported, because Hono expands an optional param only as the last path segment and a folder param is always followed by more of the path. ` +
+        `Fix: use [${name}] for a required param, or put a trailing :${name}? in the endpoint path`,
+    );
+  }
+  const restName = REST_PARAM.exec(folder)?.[1];
+  if (restName !== undefined) {
+    return new ScanError(
+      `${prefix}: a rest param folder is not supported. ` +
+        `Fix: use [${restName}] for a required param, or a * wildcard in the endpoint path (a wildcard adds no param)`,
+    );
+  }
+  return new ScanError(`${prefix}: use [name]`);
+};
+
 /** `users` → name `users`, URL `/users`; `[user]` → no name, URL `/:user`. */
 const folderSegment = (folder: string, dir: string): Segment => {
   if (folder.startsWith("[")) {
     const param = PARAM.exec(folder);
-    if (!param) throw new ScanError(`${JSON.stringify(dir)}: ${JSON.stringify(folder)} is not a valid param folder: use [name]; optional and rest param folders are not supported`);
+    if (!param) throw paramFolderError(folder, dir);
     return { name: undefined, url: `/:${param[1]}` };
   }
   if (!SEGMENT.test(folder)) throw new ScanError(`${JSON.stringify(dir)}: folder name ${JSON.stringify(folder)} may only use letters, digits, "_" and "-"`);
