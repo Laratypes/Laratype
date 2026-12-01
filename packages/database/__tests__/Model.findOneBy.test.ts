@@ -601,6 +601,27 @@ describe('Model.findOneBy() nested entities (A8 round 2)', () => {
     expect(where.meta[1]).toBe(entries[1])
   })
 
+  it('treats a json or transformer object value as one condition, not a nested where', async () => {
+    const meta = { nested: null, list: [null] }
+    await expect(PkUser.findOneBy({ meta } as never)).resolves.toBeNull()
+    expect((lastWhere('PkUser') as { meta: unknown }).meta).toBe(meta)
+
+    const empty = {}
+    await expect(PkUser.findOneBy({ meta: empty } as never)).resolves.toBeNull()
+    expect((lastWhere('PkUser') as { meta: unknown }).meta).toBe(empty)
+
+    const array = [null, { id: 1 }]
+    await expect(PkUser.findOneBy({ meta: array } as never)).resolves.toBeNull()
+    expect((lastWhere('PkUser') as { meta: unknown }).meta).toBe(array)
+
+    await expect(PkPost.findOneBy({ author: { meta } } as never)).resolves.toBeNull()
+    expect(lastWhere('PkPost')).toEqual({ author: { meta } })
+
+    const amount = { value: null }
+    await expect(PkUser.findOneBy({ amount } as never)).resolves.toBeNull()
+    expect((lastWhere('PkUser') as { amount: unknown }).amount).toBe(amount)
+  })
+
   it('refuses a credential key inside an array on a json column', async () => {
     await expect(PkUser.findOneBy({ meta: [{ password: 'secret' }] } as never)).rejects.toThrow(passwordMessage)
     expect(lookups).toEqual([])

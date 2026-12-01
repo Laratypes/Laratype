@@ -670,9 +670,11 @@ const columnNotEntity = (key: string): string =>
 const columnNotPrimitive = (key: string): string =>
   `[@laratype/database] findOneBy(): \`${key}\` is a column, not a relation: pass the column value, not an object`;
 
-/** The counters of one rewrite: the ancestor chain for a cycle, and every container it has visited. */
+/** The counters of one rewrite: the ancestor chain for a cycle, every container it has visited, and column-value leaves. */
 interface WhereState {
   readonly seen: WeakSet<object>;
+  /** A json or transformer column value passed through untouched: it is one condition, never a where container. */
+  readonly leaves: WeakSet<object>;
   nodes: number;
 }
 
@@ -807,12 +809,13 @@ const entityIdMap = (metadata: EntityMetadata, entity: object): Record<string, u
 };
 
 /** Whether a rewritten relation where has a leaf TypeORM will not skip: null and undefined are skipped, a FindOperator is set. */
-const hasSetCondition = (where: unknown): boolean => {
+const hasSetCondition = (where: unknown, leaves: WeakSet<object>): boolean => {
   if (where === null || where === undefined) return false;
-  if (Array.isArray(where)) return where.some(hasSetCondition);
+  if (typeof where === "object" && leaves.has(where)) return true;
+  if (Array.isArray(where)) return where.some((entry) => hasSetCondition(entry, leaves));
   if (typeof where !== "object") return true;
   if (!isPlainObject(where)) return true;
-  return Object.keys(where).some((key) => hasSetCondition((where as Record<string, unknown>)[key]));
+  return Object.keys(where).some((key) => hasSetCondition((where as Record<string, unknown>)[key], leaves));
 };
 
 /** A relation's metadata, derived from the lookup the rewrite already uses. */
@@ -879,7 +882,7 @@ const rewriteRelationOperatorValue = (
   }
   if (isPlainObject(value)) {
     const rewritten = rewriteWhere(value, metadata, state, depth + 1, "", label);
-    if (!hasSetCondition(rewritten) || !hasOnlyPrimaryKeys(metadata, value)) {
+    if (!hasSetCondition(rewritten, state.leaves) || !hasOnlyPrimaryKeys(metadata, value)) {
       throw new Error(relationOperatorKeyOnly(label));
     }
     const key = typeof rewritten === "object" && rewritten !== null
@@ -987,7 +990,7 @@ const rewriteRelationElement = (
   if (typeof value !== "object") throw new Error(relationNotWhere(label));
   if (isPlainObject(value)) {
     const rewritten = rewriteWhere(value, relation.inverseEntityMetadata, state, depth + 1, "", label);
-    if (!hasSetCondition(rewritten)) throw new Error(nestedEntityKeyOnly);
+    if (!hasSetCondition(rewritten, state.leaves)) throw new Error(nestedEntityKeyOnly);
     return rewritten;
   }
   if (isEntityInstance(value, relation.inverseEntityMetadata)) {
@@ -1017,7 +1020,7 @@ const rewriteRelationValue = (
     rewritten[index] = rewriteRelationElement(value[index], relation, state, depth + 1, label);
   }
   for (let index = 0; index < rewritten.length; index += 1) {
-    if (!hasSetCondition(rewritten[index])) throw new Error(nestedEntityKeyOnly);
+    if (!hasSetCondition(rewritten[index], state.leaves)) throw new Error(nestedEntityKeyOnly);
   }
   return rewritten;
 };
@@ -1093,7 +1096,7 @@ const rewriteWhere = (
           throw new Error(whereNotObject(branchLabel, entry));
         }
         const branch = rewriteWhere(entry, metadata, state, depth + 1, prefix, branchLabel);
-        if (!hasSetCondition(branch)) throw new Error(emptyWhere);
+        if (!hasSetCondition(branch, state.leaves)) throw new Error(emptyWhere);
         rewritten[index] = branch;
       }
       return rewritten;
@@ -1144,6 +1147,7 @@ const rewriteWhere = (
         // scalar column an element must be a leaf: `[{}]` on an INT column reaches the driver as `'[object Object]'`.
         if (ownsObjects) {
           assertNoCredential(value, credentialField, state, depth + 1);
+          state.leaves.add(value);
           entries.push([key, value]);
           continue;
         }
@@ -1171,6 +1175,7 @@ const rewriteWhere = (
         // library instance keeps its identity. A Decimal keeps it only on a transformer or json column: on a plain
         // `decimal` column it is refused above, as columnNotPrimitive documents.
         assertNoCredential(value, credentialField, state, depth + 1);
+        if (ownsObjects) state.leaves.add(value);
         entries.push([key, value]);
         continue;
       }
@@ -1193,9 +1198,9 @@ const rewriteWhereRoot = (where: unknown, metadata: EntityMetadata): unknown => 
     || Buffer.isBuffer(where) || ArrayBuffer.isView(where)) {
     throw new Error(whereNotObject("", where));
   }
-  const state: WhereState = { seen: new WeakSet(), nodes: 0 };
+  const state: WhereState = { seen: new WeakSet(), leaves: new WeakSet(), nodes: 0 };
   const rewritten = rewriteWhere(where, metadata, state, 1, "", "");
-  if (!hasSetCondition(rewritten)) throw new Error(emptyWhere);
+  if (!hasSetCondition(rewritten, state.leaves)) throw new Error(emptyWhere);
   return rewritten;
 };
 

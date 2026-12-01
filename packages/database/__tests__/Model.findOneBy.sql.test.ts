@@ -439,6 +439,11 @@ describe('Model.findOneBy() where shapes over real SQL (A9)', () => {
     expect(lastSql()).toContain('`ownerId` = 1, 2')
   })
 
+  it('binds a json column value with null leaves as one condition', async () => {
+    await expect(SqlPost.findOneBy({ meta: { nested: null } } as never)).resolves.toBeNull()
+    expect(lastSql()).toContain('`meta` = ')
+  })
+
   it('takes only a Uint8Array on a binary column and refuses every other view', async () => {
     const bytes = new Uint8Array([1, 2])
     await expect(SqlPost.findOneBy({ avatar: bytes } as never)).resolves.toBeNull()
