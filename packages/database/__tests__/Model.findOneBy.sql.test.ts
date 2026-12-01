@@ -299,6 +299,7 @@ describe("Model.findOneBy() where shapes over real SQL (A9)", () => {
       [Not(author), ["`authorId` != 7"]],
       [Equal(author), ["`authorId` = 7"]],
       [Not(Equal(author)), ["NOT(", "`authorId` = 7"]],
+      [And(Equal(author), Not(other)), ["`authorId` = 7", "`authorId` != 8"]],
       [Between(author, other), ["`authorId` BETWEEN 7 AND 8"]],
     ];
     for (const [operator, expected] of cases) {
