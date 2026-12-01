@@ -363,6 +363,10 @@ describe("Model.findOneBy() where shapes over real SQL (A9)", () => {
       [{ author: { id: null } }, "author.id"],
       [{ author: { id: undefined } }, "author.id"],
       [{ comments: [{ post: null }] }, "comments.post"],
+      [{ id: In(null as never) }, "id"],
+      [{ id: In(undefined as never) }, "id"],
+      [{ author: In(null as never) }, "author"],
+      [{ author: Equal(undefined as never) }, "author"],
     ] as const) {
       const message = await refusedMessage(SqlPost.findOneBy(where as never));
       expect(message).toContain(`cannot filter "${path}" with`);

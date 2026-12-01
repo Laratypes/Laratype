@@ -687,6 +687,11 @@ describe('Model.findOneBy() where rules (A8 and A9)', () => {
       await expect(PkUser.findOneBy(where as never)).rejects.toThrow(empty)
     }
     await expect(PkUser.findOneBy([] as never)).rejects.toThrow(empty)
+    for (const where of [42, 'ada'] as const) {
+      await expect(PkUser.findOneBy(where as never)).rejects.toThrow(
+        '[@laratype/database] findOneBy() takes a where object, got',
+      )
+    }
     expect(lookups).toEqual([])
   })
 
@@ -877,6 +882,7 @@ describe('Model.findOneBy() where rules (A8 and A9)', () => {
       throw new Error('DataSource is not initialized')
     }
     await expect(PkUninitialised.findOneBy({ password: 'secret' } as never)).rejects.toThrow(passwordMessage)
+    await expect(PkUninitialised.findOneBy([{ password: 'secret' }] as never)).rejects.toThrow(passwordMessage)
   })
 
   it('builds the rewritten where as a plain object, keeping a __proto__ key as data', async () => {
@@ -896,6 +902,17 @@ describe('Model.findOneBy() where rules (A8 and A9)', () => {
     let over: Record<string, unknown> = { label: 'leaf' }
     for (let level = 0; level < 13; level += 1) over = { a: over, b: over }
     await expect(PkUser.findOneBy({ meta: over } as never)).rejects.toThrow(
+      '[@laratype/database] findOneBy() cannot rewrite a where with more than 10000 objects',
+    )
+
+    // The rewrite itself: a self-relation array whose shared parent expands on every level
+    let relationTree: Record<string, unknown> = { id: 1 }
+    for (let level = 0; level < 6; level += 1) relationTree = { parent: [relationTree, relationTree, relationTree, relationTree] }
+    await expect(PkNode.findOneBy(relationTree as never)).resolves.toBeNull()
+
+    let wideTree: Record<string, unknown> = { id: 1 }
+    for (let level = 0; level < 7; level += 1) wideTree = { parent: [wideTree, wideTree, wideTree, wideTree] }
+    await expect(PkNode.findOneBy(wideTree as never)).rejects.toThrow(
       '[@laratype/database] findOneBy() cannot rewrite a where with more than 10000 objects',
     )
   })
