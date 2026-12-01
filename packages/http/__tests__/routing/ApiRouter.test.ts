@@ -3,6 +3,7 @@ import 'reflect-metadata'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
+import { TrieRouter } from 'hono/router/trie-router'
 import { Facade } from '@laratype/core'
 import { ModelBindingRegistry } from '@laratype/support'
 import { defineApi, defineContract, defineScope, endpoint } from '@laratype/contract'
@@ -122,6 +123,22 @@ describe('Route.api', () => {
     const { app } = mount(Route.api(tree, (r) => [r.contract(bySlug, SlugController), r.contract(byId, IdController)]))
     expect(await (await app.request('/api/posts/42')).json()).toEqual({ id: '42' })
     expect(await (await app.request('/api/posts/abc')).json()).toEqual({ slug: 'abc' })
+  })
+
+  it('a slash escape still spans, so it ranks after a plain param', async () => {
+    // a\x2fraw is a/raw: the spanning route ranks after the child's plain param, which answers /api/files/a/raw.
+    // The TrieRouter serves the first registration, so a 0.5 rank would hand the request to the spanning route
+    const spanning = defineContract()({ show: endpoint.get('/:path{a\\x2fraw}').response(anything) })
+    const raw = defineContract()({ index: endpoint.get('/').response(anything) })
+    const tree = defineApi({
+      files: { contract: spanning, path: '/api/files', scopes: [] },
+      'files.raw': { contract: raw, path: '/api/files/:id/raw', scopes: [] },
+    })
+    class FilesController extends Controller { show(_req: unknown, { path }: { path: string }) { return { path } } }
+    class RawController extends Controller { index(_req: unknown, { id }: { id: string }) { return { raw: id } } }
+    const app = new Hono({ router: new TrieRouter() })
+    Route.api(tree, (r) => [r.contract(spanning, FilesController), r.contract(raw, RawController)]).mount(app)
+    expect(await (await app.request('/api/files/a/raw')).json()).toEqual({ raw: 'a' })
   })
 
   it('a tree node mounts its contract, so two contracts of the same shape can be told apart', async () => {
