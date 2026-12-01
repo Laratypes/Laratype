@@ -3,7 +3,21 @@
 // and the model's repository is a real one whose findOneBy() records the query builder the rewrite hands to TypeORM.
 import "reflect-metadata";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { DataSource, EntitySchema, And, Equal, In, IsNull, Not, type SelectQueryBuilder } from "typeorm";
+import {
+  DataSource,
+  EntitySchema,
+  And,
+  Any,
+  ArrayContainedBy,
+  ArrayContains,
+  ArrayOverlap,
+  Between,
+  Equal,
+  In,
+  IsNull,
+  Not,
+  type SelectQueryBuilder,
+} from "typeorm";
 import { format } from "mysql2";
 import Model from "../src/eloquent/Model";
 
@@ -257,8 +271,8 @@ describe("Model.findOneBy() where shapes over real SQL (A9)", () => {
       const message = await refusedMessage(SqlPost.findOneBy({ author } as never));
       expect(message).toContain(relationMessage);
     }
-    const message = await refusedMessage(SqlComment.findOneBy({ post: [1] } as never));
-    expect(message).toContain(relationMessage);
+    expect(await refusedMessage(SqlComment.findOneBy({ post: [1] } as never))).toContain(relationMessage);
+    expect(await refusedMessage(SqlPost.findOneBy({ comments: [1] } as never))).toContain(relationMessage);
     expect(queries).toEqual([]);
   });
 
@@ -278,11 +292,14 @@ describe("Model.findOneBy() where shapes over real SQL (A9)", () => {
 
   it("rewrites a FindOperator that wraps an entity to the join column key", async () => {
     const author = Object.assign(new SqlUser(), { id: 7, password: "hunter2", resetToken: "secret" });
+    const other = Object.assign(new SqlUser(), { id: 8, password: "hunter2" });
     const cases: Array<[unknown, string[]]> = [
       [In([author]), ["`authorId` IN (7)"]],
+      [In([author, other]), ["`authorId` IN (7, 8)"]],
       [Not(author), ["`authorId` != 7"]],
       [Equal(author), ["`authorId` = 7"]],
       [Not(Equal(author)), ["NOT(", "`authorId` = 7"]],
+      [Between(author, other), ["`authorId` BETWEEN 7 AND 8"]],
     ];
     for (const [operator, expected] of cases) {
       await expect(SqlPost.findOneBy({ author: operator } as never)).resolves.toBeNull();
@@ -301,6 +318,16 @@ describe("Model.findOneBy() where shapes over real SQL (A9)", () => {
     const message = await refusedMessage(SqlPost.findOneBy({ author: In([{ email: "ada" }]) } as never));
     expect(message).toContain("takes the related row's primary key, not a where object");
     expect(queries).toHaveLength(1);
+  });
+
+  it("rewrites Any and ArrayContains operators that wrap an entity", async () => {
+    const author = Object.assign(new SqlUser(), { id: 7, password: "hunter2" });
+    for (const operator of [Any([author]), ArrayContains([author]), ArrayContainedBy([author]), ArrayOverlap([author])]) {
+      await expect(SqlPost.findOneBy({ author: operator } as never)).resolves.toBeNull();
+      const sql = lastSql();
+      expect(sql).not.toContain("[object Object]");
+      expect(sql).not.toContain("hunter2");
+    }
   });
 
   it("keeps IsNull() on a relation and a column", async () => {
@@ -450,6 +477,11 @@ describe("Model.findOneBy() where shapes over real SQL (A9)", () => {
     expect(await refusedMessage(SqlPost.findOneBy({ ownerId: bytes } as never))).toContain(
       "`ownerId` is a column, not a relation: pass the column value, not an object",
     );
+    for (const view of [new Uint16Array([1]), new DataView(new ArrayBuffer(1))]) {
+      expect(await refusedMessage(SqlPost.findOneBy({ ownerId: view } as never))).toContain(
+        "`ownerId` is a column, not a relation: pass the column value, not an object",
+      );
+    }
     expect(queries).toHaveLength(1);
   });
 

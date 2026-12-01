@@ -917,7 +917,7 @@ const rewriteRelationOperator = (
   }
   if (!operator.useParameter) return operator;
   const value = operator.value;
-  if (operator.multipleParameters) {
+  if (operator.multipleParameters || Array.isArray(value)) {
     if (!Array.isArray(value)) return operator;
     let changed = false;
     const rewritten = new Array<unknown>(value.length);
