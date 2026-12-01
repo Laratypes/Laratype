@@ -971,8 +971,9 @@ const warnUnenforced = (routes: readonly RouteEntry[]) => {
  * allowlisted: a literal character other than `/`, `\d`, `\w`, an escaped literal character, a `\xHH` or `\uHHHH`
  * escape that decodes to a character other than `/`, a non-negated class whose items and ranges all exclude `/`, a
  * quantifier, an anchor, or a group whose parts pass. An alternation inside a group passes only when every alternative
- * does (`(?:json|xml)`), while an alternation outside a group counts as spanning: Hono compiles a param pattern bare
- * (`^${p}$` in the TrieRouter), so `acme|zzz` means `^acme` or `zzz$` and can cross a `/`. Everything else counts as
+ * does (`(?:json|xml)`), while an alternation outside a group counts as spanning: Hono 4.13.22 and older compiled a
+ * param pattern bare (`^${p}$`), so `acme|zzz` meant `^acme` or `zzz$` and could cross a `/`. 4.13.23, the peer floor,
+ * compiles `^(?:${p})$`, so this read is conservative (a false positive at worst). Everything else counts as
  * spanning: an unescaped `.`, a negated class, `\s`, `\S`, `\W`, `\D`, a `\xHH` or `\uHHHH` that decodes to `/`
  * (`\x2f`, `\u002f`), `\/`, an unknown escape (`\1`), a malformed `\x`/`\u`, `\u{...}`, a lookaround, a
  * backreference and any construct this walk does not recognize. The overlap check and `segmentRank` both call it, so
@@ -1106,7 +1107,8 @@ const spansSegments = (pattern: string): boolean => {
 
   /**
    * Every alternative of one level; the index at the closing `)` (or the end), or -1 when any part may span. A `|` at
-   * depth 0 is refused: Hono compiles the pattern bare, so `a|b` is `^a` or `b$` and can reach across a `/`.
+   * depth 0 is refused: Hono 4.13.22 and older compiled the pattern bare, so `a|b` was `^a` or `b$` and could reach
+   * across a `/`. 4.13.23 groups it; the refusal is kept as a conservative read.
    */
   function alternationEnd(start: number, inGroup: boolean): number {
     let at = start;
