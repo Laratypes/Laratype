@@ -32,11 +32,13 @@
     "@laratype/core": "workspace:*",
     "@laratype/support": "workspace:*",
     "@laratype/validation": "workspace:*",
-    "es-toolkit": "^1.53.2"
+    "es-toolkit": "^1.53.2",
+    "proxy-addr": "2.0.8"
   },
   "devDependencies": {
-    "zod": "catalog:",
-    "hono": "catalog:"
+    "@types/proxy-addr": "2.0.3",
+    "hono": "catalog:",
+    "zod": "catalog:"
   },
   "buildOptions": {},
   "files": [

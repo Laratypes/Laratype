@@ -67,14 +67,32 @@ export type ConfigValue<P extends string, T = AppConfigs> = P extends ReservedKe
 /** Kept on globalThis: every package dist inlines its own copy of @laratype/core (see `HTTP_APP`, remove after #188). */
 const store = globalThis as { __laratype_configs?: Readonly<Record<string, unknown>> }
 
+/** A framework package's check of a config load, run by `setConfigs` before the store is filled: a throw fails the boot. */
+export type ConfigValidator = (configs: Readonly<Record<string, unknown>>) => void
+
+/** The registered checks, kept on globalThis like the store, so two copies of this package share one list. */
+const validators = globalThis as { __laratype_configValidators?: ConfigValidator[] }
+
 /** Types a config file (`app/config/<name>.ts`): literal values stay literal, so driver names are typed. */
 export const defineConfig = <const T extends object>(config: T): T => config
+
+/**
+ * Registers a check that runs on every config load, before `setConfigs` fills the store, so an invalid config fails the
+ * boot instead of a request. A framework package validates its own config file this way (H35 #320). Not for app code;
+ * kept on globalThis like the store, so every copy of this package registers one check.
+ * @internal
+ */
+export const registerConfigValidator = (validate: ConfigValidator): void => {
+  const registered = validators.__laratype_configValidators ?? (validators.__laratype_configValidators = [])
+  if (!registered.includes(validate)) registered.push(validate)
+}
 
 /**
  * Called once at boot by `ConfigLoadServiceProvider` with every config file, by file name. Not for app code.
  * @internal
  */
 export const setConfigs = (configs: Readonly<Record<string, unknown>>): void => {
+  for (const validate of validators.__laratype_configValidators ?? []) validate(configs)
   store.__laratype_configs = configs
 }
 
