@@ -670,11 +670,12 @@ const columnNotEntity = (key: string): string =>
 const columnNotPrimitive = (key: string): string =>
   `[@laratype/database] findOneBy(): \`${key}\` is a column, not a relation: pass the column value, not an object`;
 
-/** The counters of one rewrite: the ancestor chain for a cycle, every container it has visited, and column-value leaves. */
+/** The counters of one rewrite: the ancestor chain for a cycle, the containers it added, and how many it visited. */
 interface WhereState {
   readonly seen: WeakSet<object>;
   /** A json or transformer column value passed through untouched: it is one condition, never a where container. */
   readonly leaves: WeakSet<object>;
+  /** How many containers the rewrite has visited so far, against the node budget. */
   nodes: number;
 }
 
@@ -819,7 +820,7 @@ const hasSetCondition = (where: unknown, leaves: WeakSet<object>): boolean => {
 };
 
 /** A relation's metadata, derived from the lookup the rewrite already uses. */
-type RelationMetadata = NonNullable<ReturnType<EntityMetadata["findRelationWithPropertyPath"]>>;
+type WhereRelation = NonNullable<ReturnType<EntityMetadata["findRelationWithPropertyPath"]>>;
 
 /**
  * The single scalar value an operator on a relation compares: the related row's key. `undefined` when the key is
@@ -845,7 +846,7 @@ const hasOnlyPrimaryKeys = (metadata: EntityMetadata, value: object): boolean =>
 const operatorWithValue = (operator: FindOperator<unknown>, value: unknown): FindOperator<unknown> =>
   new FindOperator(
     operator.type,
-    value as never,
+    value,
     operator.useParameter,
     operator.multipleParameters,
     operator.getSql,
@@ -941,17 +942,17 @@ const rewriteColumnOperator = (
   key: string,
   label: string,
   depth: number,
-): FindOperator<unknown> => {
+): void => {
   if (depth > MAX_WHERE_DEPTH) throw new Error(whereTooDeep);
-  if (!operator.useParameter) return operator;
+  if (!operator.useParameter) return;
   const child = operator.child;
   if (child !== undefined) {
     rewriteColumnOperator(child, column, key, label, depth + 1);
-    return operator;
+    return;
   }
   const value = operator.value;
   if (operator.multipleParameters) {
-    if (!Array.isArray(value)) return operator;
+    if (!Array.isArray(value)) return;
     for (let index = 0; index < value.length; index += 1) {
       const element = value[index];
       if (element instanceof FindOperator) {
@@ -962,11 +963,10 @@ const rewriteColumnOperator = (
       if (element === null || element === undefined) throw new Error(nullWhere(label, element));
       if (!isColumnLeaf(element, column)) throw new Error(columnNotPrimitive(key));
     }
-    return operator;
+    return;
   }
   if (value === null || value === undefined) throw new Error(nullWhere(label, value));
   if (!isColumnLeaf(value, column)) throw new Error(columnNotPrimitive(key));
-  return operator;
 };
 
 /**
@@ -977,7 +977,7 @@ const rewriteColumnOperator = (
  */
 const rewriteRelationElement = (
   value: unknown,
-  relation: RelationMetadata,
+  relation: WhereRelation,
   state: WhereState,
   depth: number,
   label: string,
@@ -1008,7 +1008,7 @@ const rewriteRelationElement = (
  */
 const rewriteRelationValue = (
   value: unknown,
-  relation: RelationMetadata,
+  relation: WhereRelation,
   state: WhereState,
   depth: number,
   label: string,
@@ -1128,9 +1128,10 @@ const rewriteWhere = (
       }
       if (value instanceof FindOperator) {
         // A scalar column checks the operator's value; a json or transformer column owns its value
-        entries.push([key, column !== undefined && !ownsObjects
-          ? rewriteColumnOperator(value, column, key, keyLabel, depth + 1)
-          : value]);
+        if (column !== undefined && !ownsObjects) {
+          rewriteColumnOperator(value, column, key, keyLabel, depth + 1);
+        }
+        entries.push([key, value]);
         continue;
       }
       if (value instanceof Date || Buffer.isBuffer(value)) {
