@@ -917,6 +917,7 @@ const rewriteRelationOperator = (
   }
   if (!operator.useParameter) return operator;
   const value = operator.value;
+  if (value === null || value === undefined) throw new Error(nullWhere(label, value));
   if (operator.multipleParameters || Array.isArray(value)) {
     if (!Array.isArray(value)) return operator;
     let changed = false;
@@ -951,6 +952,7 @@ const rewriteColumnOperator = (
     return;
   }
   const value = operator.value;
+  if (value === null || value === undefined) throw new Error(nullWhere(label, value));
   if (operator.multipleParameters) {
     if (!Array.isArray(value)) return;
     for (let index = 0; index < value.length; index += 1) {
@@ -1456,10 +1458,13 @@ export default class Model extends BaseEntity {
 
   // Not cast: a salted password hash never matches in a where clause; check it with Hash.check() after the lookup
   static async findOneBy(where: any): Promise<any> {
-    // The credential column is a model setting: a top-level lookup by it is refused before the metadata read.
+    // The credential column is a model setting: a top-level lookup by it is refused before the metadata read, and a root
+    // OR array is checked here too because each branch is a where object of this model.
     const credentialField = typeof this.passwordField === "string" ? this.passwordField : "password";
-    if (where !== null && typeof where === "object" && !Array.isArray(where)
-      && Object.prototype.hasOwnProperty.call(where, credentialField)) {
+    const hasCredential = (value: unknown): boolean =>
+      value !== null && typeof value === "object" && !Array.isArray(value)
+      && Object.prototype.hasOwnProperty.call(value, credentialField);
+    if (hasCredential(where) || (Array.isArray(where) && where.some(hasCredential))) {
       throw new Error(passwordLookup);
     }
     // A nested entity is matched by its key only: its other columns (a credential, a reset token) never reach the SQL,
