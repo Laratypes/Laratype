@@ -4,8 +4,8 @@ import type { Strategy } from 'passport'
 import type { Request } from '@laratype/http'
 import type { Container } from '@laratype/core'
 import type { LaratypeConfig } from '@laratype/support'
-import { AUTH_CONFIG, AuthManager } from '../src'
-import type { GuardConfig, PassportGuard, TokenGuard } from '../src'
+import { AUTH_CONFIG, AuthManager, PASSPORT } from '../src'
+import type { GuardConfig, PassportGuard, PassportInstance, TokenGuard } from '../src'
 
 declare class User { id: number }
 declare const strategy: typeof Strategy
@@ -18,11 +18,17 @@ describe('container bindings', () => {
     expectTypeOf<GuardConfig>().toEqualTypeOf<LaratypeConfig.Auth['guards'][string]>()
   })
 
+  test('PASSPORT resolves the app passport instance (A7 #338)', () => {
+    expectTypeOf(container.make(PASSPORT)).toEqualTypeOf<PassportInstance>()
+  })
+
   test('negatives', () => {
     // @ts-expect-error AUTH_CONFIG takes the auth config
     container.instance(AUTH_CONFIG, { guards: {} })
     // @ts-expect-error AuthManager takes an AuthManager
     container.instance(AuthManager, {})
+    // @ts-expect-error PASSPORT takes a passport Authenticator
+    container.instance(PASSPORT, {})
   })
 })
 
