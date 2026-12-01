@@ -1,7 +1,7 @@
 ---
 area: http
 packages: ["@laratype/http"]
-issues: [84, 104, 105, 106, 107, 108, 112, 117, 118, 121, 122, 123, 138, 139, 157, 162, 163, 164, 184, 229, 269, 288, 299, 336, 341, 342]
+issues: [84, 104, 105, 106, 107, 108, 112, 117, 118, 121, 122, 123, 138, 139, 157, 162, 163, 164, 184, 229, 269, 288, 299, 321, 336, 341, 342]
 verified-against: Laratype@d70daa7 (+ spike PR #197 @ 4c558fd)
 last-verified: 2026-10-09
 ---
@@ -34,7 +34,7 @@ Decision record: S1 [#84](https://github.com/Laratypes/Laratype/issues/84), [DEC
 | [Rate limiting](#rate-limiting) | merged @ 9934cf2d (PR #305, H17); H30 text: PR [#400](https://github.com/Laratypes/Laratype/pull/400) @ 5fba1d5d; H34 [#319](https://github.com/Laratypes/Laratype/issues/319) follow-ups proposed: PR [#417](https://github.com/Laratypes/Laratype/pull/417) @ cf9994a2 |
 | [Resources](#resources) | merged (PR [#309](https://github.com/Laratypes/Laratype/pull/309), H9); refused keys and generic `when()`: merged @ c93aebf (PR [#334](https://github.com/Laratypes/Laratype/pull/334), H38); page-level keys, runtime `then` and the type-level `toJSON`: proposed: PR [#441](https://github.com/Laratypes/Laratype/pull/441) @ [7598d7b](https://github.com/Laratypes/Laratype/commit/7598d7ba) (H42 [#339](https://github.com/Laratypes/Laratype/issues/339)) |
 | [Interceptors](#interceptors) | merged @ 23ef6862 (PR [#415](https://github.com/Laratypes/Laratype/pull/415), H11 [#138](https://github.com/Laratypes/Laratype/issues/138)) |
-| [Ad-hoc routes](#ad-hoc-routes) | proposed: PR #306 @ 9df674f; string body `text/plain` and `nosniff` merged @ e8633c9 (PR [#384](https://github.com/Laratypes/Laratype/pull/384)) (H41 [#336](https://github.com/Laratypes/Laratype/issues/336)); `Route.prefix(...)` and `group(...)` planned → [#321](https://github.com/Laratypes/Laratype/issues/321); `.name()` proposed: PR [#391](https://github.com/Laratypes/Laratype/pull/391) @ 952dae91 |
+| [Ad-hoc routes](#ad-hoc-routes) | proposed: PR #306 @ 9df674f; string body `text/plain` and `nosniff` merged @ e8633c9 (PR [#384](https://github.com/Laratypes/Laratype/pull/384)) (H41 [#336](https://github.com/Laratypes/Laratype/issues/336)); `r.prefix()` and `r.group()` planned → [#321](https://github.com/Laratypes/Laratype/issues/321) ([Prefixes and groups](#prefixes-and-groups-on-ad-hoc-routes)); `.name()` proposed: PR [#391](https://github.com/Laratypes/Laratype/pull/391) @ 952dae91 |
 | [Route names and URLs](#route-names-and-urls) | proposed: PR [#391](https://github.com/Laratypes/Laratype/pull/391) @ 952dae91 |
 | [CORS](#cors) | proposed: PR [#386](https://github.com/Laratypes/Laratype/pull/386) @ [c40f616](https://github.com/Laratypes/Laratype/commit/c40f616) (H15 [#164](https://github.com/Laratypes/Laratype/issues/164)) |
 | [Undeclared-error check](#undeclared-error-check) | proposed: PR [#392](https://github.com/Laratypes/Laratype/pull/392) @ [bc10401](https://github.com/Laratypes/Laratype/commit/bc10401) (X3 [#157](https://github.com/Laratypes/Laratype/issues/157)); `sauf test` coverage split out → [#387](https://github.com/Laratypes/Laratype/issues/387) |
@@ -322,7 +322,7 @@ The tree comes from `$api` ([contract.md › Contract folder tree](./contract.md
 - **Contract or tree node.** `r.contract()` takes the contract or its tree node (`r.contract(appApi.users.posts, PostController)`). At compile time a contract is matched by its exact type and a tree node by its tree name; at runtime both are matched by value. Two contracts of the tree with identical types (`posts.ts` and `comments.ts` in one folder, both `{ index: endpoint.get('/').response(Dto) }`) can't be told apart by type, so mounting either by its contract is a compile error that asks for the tree node; mounted by their nodes, a missing or duplicate one is a compile error again.
 - **Registration order.** Hono matches in registration order, so `mount()` registers the routes by specificity, not in tree order: comparing the path segments left to right, a static segment comes before a param constrained to one segment (`:id{[0-9]+}`), that one before a plain param (`:slug`), a plain param before a regex param that can match `/` (`:path{.+}`: an unescaped `.`, a `/`, a negated class `[^...]`, or `\S`, `\W`, `\D`), and that one before a wildcard (a stable sort, so equal routes keep their tree order). A parent's param route therefore never shadows a child's static one: with `users.ts` `{ show: '/:user' }` and `users/me.ts` `{ index: '/' }`, `GET /api/users/me` reaches `users.me.index`. With `files.ts` `{ show: '/:path{.+}' }` and `files/[id]/raw.ts`, `GET /api/files/42/raw` reaches the raw route; with `/:slug` and `/:id{[0-9]+}` at the same position, `GET /api/posts/42` reaches the id route and `/api/posts/abc` the slug one. `routes` and the returned entries keep the tree order.
   - Known limitation: the sort is per `Route.api`. Other `Route.api` groups and 0.5 `defineRouteGroup` routes register in the order the providers mount them, so a param route of one group can still shadow a static route of another: mount order matters across groups.
-- **URLs from the tree.** A contract route's path is the full path from `apiRoutes()` (the folder tree plus the endpoint path), so contract routes take no prefix. Ad-hoc routes take their path as written ([Ad-hoc routes](#ad-hoc-routes); `Route.prefix(...)` and `group(...)` for them: planned → [#321](https://github.com/Laratypes/Laratype/issues/321)), and the 0.5 `defineRouteGroup` routes keep working next to `Route.api`.
+- **URLs from the tree.** A contract route's path is the full path from `apiRoutes()` (the folder tree plus the endpoint path), so contract routes take no prefix. Ad-hoc routes take their path as written; `r.prefix()` / `r.group()` add a prefix for them (planned → [#321](https://github.com/Laratypes/Laratype/issues/321), [Prefixes and groups](#prefixes-and-groups-on-ad-hoc-routes)). The 0.5 `defineRouteGroup` routes keep working next to `Route.api`.
 - **Handlers.** Each endpoint runs the controller method named after its key. Handlers must be class (prototype) methods of the controller or of a class between it and the base `Controller`: an arrow-function class field, `constructor`, an `Object.prototype` method or a base `Controller` method is not a handler, and is reported like a missing method. A controller without that method, or an `undefined` controller (usually a circular import), is a runtime error in `Route.api`. The compile check of the controller is the [Route proof at r.contract()](#route-proof-at-rcontract) (H2b [#105](https://github.com/Laratypes/Laratype/issues/105)).
 - **Scopes.** `r.scope('<folder>', { policy })` names a scope folder of the tree, written as the `dir` of the entry's `{ scope, dir }` (root-relative, `""` for the root; [contract.md › defineApi and route names](./contract.md#defineapi-and-route-names)). A folder that is not a scope of the tree is an error at the argument and at runtime. A scope with `authorize` and no `r.scope()` is a compile error and a runtime error, and so is a scope mounted twice.
 - **Status.** A contract route answers with its endpoint's status (`.response(schema[, status])` or `.status(n)`; 200 with a response schema, 204 with no body without one, and a 205 from `.status(205)` has no body either, see [Response from the contract](#response-from-the-contract)), passed to the 0.5 kernel as `RouteParams.status`, never one guessed from the method name. A `Response` the handler returns with its own status still wins. A 0.5 status decorator on the handler that disagrees with the endpoint's status is a runtime error in `Route.api`; an equal one is fine.
@@ -1745,7 +1745,7 @@ result-parametric generic, the scope-only error, the proof checks, the cast cach
 ## Ad-hoc routes
 
 ### Status
-proposed: PR [#306](https://github.com/Laratypes/Laratype/pull/306) @ 9df674f ([#139](https://github.com/Laratypes/Laratype/issues/139), H12). A string body is `text/plain; charset=utf-8` with `nosniff`, and an explicit, non-blank `Content-Type` on a `Response` is kept: merged @ e8633c9 (PR [#384](https://github.com/Laratypes/Laratype/pull/384)) ([#336](https://github.com/Laratypes/Laratype/issues/336), H41). `.name()` proposed: PR [#391](https://github.com/Laratypes/Laratype/pull/391) @ 952dae91 ([#162](https://github.com/Laratypes/Laratype/issues/162), H13). `Route.prefix(...)` and `group(...)` are planned → [#321](https://github.com/Laratypes/Laratype/issues/321). Typed middleware on an ad-hoc route, and `MountedRoute.middleware` as `MiddlewareItem[]`: merged @ 112ec823 (PR [#352](https://github.com/Laratypes/Laratype/pull/352), H6 [#117](https://github.com/Laratypes/Laratype/issues/117)).
+proposed: PR [#306](https://github.com/Laratypes/Laratype/pull/306) @ 9df674f ([#139](https://github.com/Laratypes/Laratype/issues/139), H12). A string body is `text/plain; charset=utf-8` with `nosniff`, and an explicit, non-blank `Content-Type` on a `Response` is kept: merged @ e8633c9 (PR [#384](https://github.com/Laratypes/Laratype/pull/384)) ([#336](https://github.com/Laratypes/Laratype/issues/336), H41). `.name()` proposed: PR [#391](https://github.com/Laratypes/Laratype/pull/391) @ 952dae91 ([#162](https://github.com/Laratypes/Laratype/issues/162), H13). `r.prefix()` and `r.group()` for ad-hoc routes are planned → [#321](https://github.com/Laratypes/Laratype/issues/321) ([Prefixes and groups](#prefixes-and-groups-on-ad-hoc-routes)). Typed middleware on an ad-hoc route, and `MountedRoute.middleware` as `MiddlewareItem[]`: merged @ 112ec823 (PR [#352](https://github.com/Laratypes/Laratype/pull/352), H6 [#117](https://github.com/Laratypes/Laratype/issues/117)).
 
 ### Public API
 [`packages/http/src/routing/api/types.ts`](https://github.com/Laratypes/Laratype/blob/fd6945817092f47f7af620409c1354f97e17a3b5/packages/http/src/routing/api/types.ts) · [`packages/http/src/routing/api/ApiRouter.ts`](https://github.com/Laratypes/Laratype/blob/fd6945817092f47f7af620409c1354f97e17a3b5/packages/http/src/routing/api/ApiRouter.ts)
@@ -1787,7 +1787,7 @@ interface AdHocRouteEntry {                      // ApiRoutes.adHoc, and the reg
 
 ### Invariants
 - **In `Route.api`.** An ad-hoc route is an item of the `Route.api(appApi, (r) => [...])` callback, next to the contract routes: `r.get('/health', () => 'ok')`. The group still mounts every contract of the tree. `r.middleware(...)` before `.get()` applies to that route (duplicates removed).
-- **Path as written.** The path starts with `/` (a type error and a runtime error otherwise) and is served as written, in Hono's route syntax: it takes no folder or prefix.
+- **Path as written.** The path starts with `/` (a type error and a runtime error otherwise) and is served as written, in Hono's route syntax: it takes no folder prefix. A prefix comes from `r.prefix()` / `r.group()` around the route (planned → [#321](https://github.com/Laratypes/Laratype/issues/321), [Prefixes and groups](#prefixes-and-groups-on-ad-hoc-routes)).
 - **One route per method and path.** Hono answers with the first of two routes with the same method and path, so an ad-hoc route that repeats a contract route or another ad-hoc route of the group is a runtime error in `Route.api`. Param names don't count (`/items/:item` repeats `/items/:id`), a last optional param counts as both its routes (`/items/:id?` repeats `/items` and `/items/:id`), and a param pattern or a trailing slash makes another route. Routes of other groups are not checked (as for the registration order).
 - **Inferred types.** `params` comes from the path (`'/hello/:name'` gives `{ name: string }`, `:id?` an optional key, `:id{[0-9]+}` the key `id`), and `R` from what the handler returns (an async handler's `Promise<R>` gives `R`). `R` types nothing at runtime: the response is not validated.
 - **The 0.5 request and response.** `RequestKernel.handle` parses the body as for a contract route (a malformed JSON or form body is the 400 of [validation.md › Pipeline validation and 422](./validation.md#pipeline-validation-and-422)), then runs the route middleware, then the handler with the 0.5 request and the raw path params (no model binding, no contract validation, no ctx). Its result goes through the 0.5 response path, not [Response from the contract](#response-from-the-contract): a string as `text/plain; charset=utf-8` with `nosniff` (never HTML; an explicit, non-blank `Content-Type` on a `Response` is kept, so `text/html` is how a handler sends HTML, H41 [#336](https://github.com/Laratypes/Laratype/issues/336)), no content as an empty body, and every other value as `application/json` with `nosniff`, as for a 0.5 controller method ([The 0.5 response](#the-05-response)). The status is 200 unless it returns a `Response` (`@laratype/http`) with its own status: there is no controller method, so no status decorator or method-name guess (`store` → 201) applies.
@@ -1819,7 +1819,7 @@ Tests: [`packages/http/__tests__/routing/adHocRoutes.test.ts`](../../packages/ht
 
 ### Non-goals
 - No names in OpenAPI or typegen: `.name()` only feeds `route()` and `sauf route:list` (H13 [#162](https://github.com/Laratypes/Laratype/issues/162)).
-- No `Route.prefix(...)` or `group(...)` yet: planned → [#321](https://github.com/Laratypes/Laratype/issues/321).
+- Not implemented yet: planned → [#321](https://github.com/Laratypes/Laratype/issues/321) ([Prefixes and groups](#prefixes-and-groups-on-ad-hoc-routes)).
 - No response or input validation: an ad-hoc route has no schema.
 
 ### Open questions
@@ -1827,6 +1827,37 @@ Tests: [`packages/http/__tests__/routing/adHocRoutes.test.ts`](../../packages/ht
 
 ### Acceptance
 [#139 Done when](https://github.com/Laratypes/Laratype/issues/139)
+
+---
+
+## Prefixes and groups on ad-hoc routes
+
+### Status
+planned → [#321](https://github.com/Laratypes/Laratype/issues/321). No PR yet; a planned section carries no signatures and only a short design note ([docs/v1/README.md](./README.md#file-format)).
+
+### Design (non-binding)
+`r.prefix(path, (r) => [...])` and `r.group({ prefix, middleware }, (r) => [...])` are builder methods of `Route.api(appApi, (r) => [...])`: they put ad-hoc routes mounted from the callback under a prefix, and `group` gives each of them its middleware. H12's same-route check and the overlap rule of [#322](https://github.com/Laratypes/Laratype/issues/322) run on the full path after the prefix. Contract routes take no prefix: their path comes from the tree. The 0.5 `defineRouteGroup` is not reused for ad-hoc routes.
+
+### Diagnostics
+None yet: the texts land with the code (planned → [#321](https://github.com/Laratypes/Laratype/issues/321)).
+
+### Open questions
+1. May `r.prefix()` / `r.group()` nest, and do nested prefixes concatenate (and to what depth)? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+2. In what order do a group's middleware, a route's own `r.middleware(...)` and a nested group's middleware run? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+3. Is a prefix absolute, or relative to the mount or to the tree's `api.base`, and do the checks compare ad-hoc and contract paths on the same base? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+4. May a prefix hold a path param such as `/:tenant`, does the ad-hoc handler see it, and what happens when a prefix param and a route param share a name? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+5. Does `.name()` inside a group get a name prefix, and how does `route()` read a group's names? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+6. May a `r.contract()` or `r.scope()` item go inside a prefix/group, or is it refused? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+7. Which builder methods does the callback get (for example `.middleware()`, `.bind()` and `.interceptor()`)? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+8. Is `middleware` required in `r.group()`, may `prefix` be omitted, and is an empty callback allowed? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+9. Do the diagnostics name the written path or the full prefixed path? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+10. How are a prefix and a route path joined (a trailing `/` on the prefix, `//`, an empty or `/` prefix, no leading `/`), and do the same-route and overlap checks see exactly the path Hono registers? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+11. May a prefix hold route syntax beyond a plain param (an optional param, a regex param that can match `/`, a wildcard), and how do the checks treat it? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+12. When an ad-hoc route's full path falls under a scope folder's URL, does it get that scope's middleware and policy, or is it refused or warned? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+13. Is a group's middleware always merged with a route's own `r.middleware(...)`, and how does de-duplication treat the same middleware with different arguments? → [#321](https://github.com/Laratypes/Laratype/issues/321)
+
+### Acceptance
+[#321 Done when](https://github.com/Laratypes/Laratype/issues/321)
 
 ---
 
