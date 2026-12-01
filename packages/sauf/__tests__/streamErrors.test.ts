@@ -1,9 +1,10 @@
 import { EventEmitter } from "node:events";
 import { createServer, type Server } from "node:http";
+import { connect as connectHttp2, createServer as createHttp2Server, type Http2Server } from "node:http2";
 import { connect, type AddressInfo } from "node:net";
 import { getRequestListener, type HttpBindings } from "@hono/node-server";
 import { Hono } from "hono";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { guardStreamErrors } from "../src/adapters/node/streamErrors";
 
 // #276 (H25): a response body stream that fails partway must not send its error message to the client
@@ -52,6 +53,14 @@ const stalledStream = () => new ReadableStream<Uint8Array>({
   },
 });
 
+/** One chunk, then the stream closes. */
+const shortStream = (chunk: string) => new ReadableStream<Uint8Array>({
+  start(controller) {
+    controller.enqueue(encoder.encode(chunk));
+    controller.close();
+  },
+});
+
 /** The native Response, under the adapter's lightweight Response installed globally (read at request time). */
 const NativeResponse = () => Object.getPrototypeOf(Response) as typeof Response;
 
@@ -66,6 +75,38 @@ const rawGet = (port: number, path: string) => new Promise<string>((resolve) => 
   });
   socket.on("error", () => {});
   socket.on("close", () => resolve(data));
+});
+
+/** The bytes an HTTP/2 client receives for `GET path`, until the stream or session closes. */
+const rawGetHttp2 = (port: number, path: string, abortAfterFirstChunk = false) => new Promise<string>((resolve) => {
+  const session = connectHttp2(`http://127.0.0.1:${port}`);
+  session.on("error", () => {});
+  const request = session.request({ ":path": path });
+  request.setEncoding("utf8");
+  let data = "";
+  let aborted = false;
+  request.on("data", (chunk: string) => {
+    data += chunk;
+    if (abortAfterFirstChunk && !aborted) {
+      aborted = true;
+      // The client goes away: the server sees a reset stream, and its request signal aborts
+      session.destroy();
+    }
+  });
+  request.on("error", () => {});
+  request.on("close", () => {
+    session.destroy();
+    resolve(data);
+  });
+  request.end();
+});
+
+/** A body that enqueues a chunk and then fails on its own (no read is needed: `reader.closed` rejects). */
+const failingOnItsOwn = () => new ReadableStream<Uint8Array>({
+  start(controller) {
+    controller.enqueue(encoder.encode("first-chunk;"));
+    setTimeout(() => controller.error(new Error(SECRET)), 10);
+  },
 });
 
 describe("guardStreamErrors (Node adapter)", () => {
@@ -133,6 +174,27 @@ describe("guardStreamErrors (Node adapter)", () => {
     },
   }), 201, { "x-test": "1" }));
   app.get("/text", (c) => c.text("hello"));
+  // A subclass of the Response @hono/node-server installs at request time, with a constructor that is not `(body, init)`
+  app.get("/subclass", () => {
+    class DataResponse extends Response {
+      constructor(data: BodyInit | null, extra: { kind: string }) {
+        super(data, {
+          status: extra.kind === "custom" ? 202 : 500,
+          headers: { "x-kind": extra.kind ?? "missing" },
+        });
+      }
+    }
+    return new DataResponse(new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode("sub;"));
+        controller.enqueue(encoder.encode("class;"));
+        controller.close();
+      },
+    }), { kind: "custom" });
+  });
+  // Null-body statuses: a native Response refuses a stream body at 204/304, so the guard must leave them alone
+  app.get("/no-content", (c) => c.body(shortStream("no-body;"), 204));
+  app.get("/not-modified", (c) => c.body(shortStream("no-body;"), 304));
 
   beforeAll(async () => {
     server = createServer(getRequestListener(guardStreamErrors(app.fetch, report)));
@@ -144,6 +206,8 @@ describe("guardStreamErrors (Node adapter)", () => {
     report.mockClear();
     consoleError.mockClear();
     consoleInfo.mockClear();
+    slowCanceled.mockClear();
+    signalAborted.mockClear();
   });
 
   it("adds no Content-Type to a streamed response with plain headers", async () => {
@@ -231,8 +295,12 @@ describe("guardStreamErrors (Node adapter)", () => {
   });
 
   it("does not report a body that fails because the client went away", async () => {
+    let raw = "";
     const socket = connect(port, "127.0.0.1", () => {
       socket.write("GET /signal HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    });
+    socket.on("data", (chunk) => {
+      raw += chunk.toString();
     });
     socket.on("error", () => {});
     await new Promise((resolve) => socket.once("data", resolve));
@@ -242,6 +310,8 @@ describe("guardStreamErrors (Node adapter)", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(report).not.toHaveBeenCalled();
     expect(consoleError).not.toHaveBeenCalled();
+    expect(raw).not.toContain(SECRET);
+    expect(raw).not.toContain("Error");
   });
 
   it("does not report a client abort, and cancels the source", async () => {
@@ -316,5 +386,114 @@ describe("guardStreamErrors (Node adapter)", () => {
 
     const res = await fetch(`http://127.0.0.1:${port}/text`);
     expect(await res.text()).toBe("hello");
+  });
+
+  it.each([
+    ["null", null],
+    ["undefined", undefined],
+    ["a number", 42],
+    ["a string", "text"],
+    ["an object without response fields", {}],
+    ["a length-only object", { length: 1e9 }],
+    ["a body without getReader", { body: {}, headers: {}, status: 200 }],
+    ["a bodyless response object", Object.assign(Object.create(null), { body: null, headers: {}, status: 200 })],
+  ])("returns %s as is", (_case, response) => {
+    const fetchCallback = guardStreamErrors(() => response, report);
+
+    expect(fetchCallback(new Request("http://localhost/"), { outgoing: {} } as never)).toBe(response);
+  });
+
+  it("rebuilds a Response subclass with another constructor without calling it", async () => {
+    const res = await fetch(`http://127.0.0.1:${port}/subclass`);
+
+    expect(res.status).toBe(202);
+    expect(res.headers.get("x-kind")).toBe("custom");
+    expect(await res.text()).toBe("sub;class;");
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["/no-content", 204],
+    ["/not-modified", 304],
+  ])("%s: leaves a null-body status alone, and the guard stays active", async (path, status) => {
+    const raw = await rawGet(port, path);
+
+    expect(raw).toMatch(new RegExp(`^HTTP/1\\.1 ${status} `));
+    expect(raw).not.toContain("no-body;");
+    expect(raw).not.toContain(SECRET);
+    expect(raw).not.toContain("Error");
+    expect(report).not.toHaveBeenCalled();
+    expect(consoleError).not.toHaveBeenCalled();
+
+    // The null-body response did not turn the guard off: the next stream error is still guarded
+    const later = await rawGet(port, "/later");
+    expect(later).not.toContain(SECRET);
+    await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(1), { timeout: 2_000 });
+    expect(consoleError).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the HTTP/2 stream is destroyed", (outgoing: { stream: { destroyed: boolean } }) => {
+      outgoing.stream.destroyed = true;
+    }],
+    ["the response reports closed", (outgoing: { closed: boolean }) => {
+      outgoing.closed = true;
+    }],
+  ])("does not report a body that fails after %s", async (_case, markGone) => {
+    const outgoing = Object.assign(new EventEmitter(), {
+      destroyed: undefined as boolean | undefined,
+      stream: { destroyed: false },
+      closed: false,
+      destroy: vi.fn(),
+    });
+    const fetchCallback = guardStreamErrors(() => new (NativeResponse())(failingOnItsOwn()), report);
+    const res = await fetchCallback(new Request("http://localhost/"), { outgoing } as never);
+    expect(res).toBeInstanceOf(NativeResponse());
+
+    // The client left between the response and the body failure: HTTP/2 has no `outgoing.destroyed`
+    markGone(outgoing as never);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(report).not.toHaveBeenCalled();
+    expect(consoleError).not.toHaveBeenCalled();
+    expect(outgoing.destroy).not.toHaveBeenCalled();
+  });
+
+  describe("HTTP/2", () => {
+    let http2Server: Http2Server;
+    let http2Port = 0;
+
+    beforeEach(async () => {
+      http2Server = createHttp2Server(getRequestListener(guardStreamErrors(app.fetch, report)));
+      await new Promise<void>((resolve) => http2Server.listen(0, "127.0.0.1", resolve));
+      http2Port = (http2Server.address() as AddressInfo).port;
+    });
+
+    afterEach(async () => {
+      await new Promise<void>((resolve) => http2Server.close(() => resolve()));
+    });
+
+    it("treats an HTTP/2 client abort as an abort, not a stream error", async () => {
+      const raw = await rawGetHttp2(http2Port, "/signal", true);
+
+      expect(raw).toContain("first-chunk;");
+      await vi.waitFor(() => expect(signalAborted).toHaveBeenCalledTimes(1), { timeout: 2_000 });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(report).not.toHaveBeenCalled();
+      expect(consoleError).not.toHaveBeenCalled();
+      expect(raw).not.toContain(SECRET);
+      expect(raw).not.toContain("Error");
+    });
+
+    it("still reports a stream error, and never sends its message", async () => {
+      const raw = await rawGetHttp2(http2Port, "/later");
+
+      expect(raw).toContain("first-chunk;");
+      await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(1), { timeout: 2_000 });
+      expect((report.mock.calls[0][0] as Error).message).toBe(SECRET);
+      expect(consoleError).not.toHaveBeenCalled();
+      expect(raw).not.toContain(SECRET);
+      expect(raw).not.toContain("Error");
+    });
   });
 });
