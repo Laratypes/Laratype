@@ -23,7 +23,7 @@
     "@laratype/support": "workspace:*",
     "dotenv": "^16.4.5",
     "laratype": "workspace:*",
-    "mysql2": "^3.24.6",
+    "mysql2": "^3.25.0",
     "passport-google-oidc": "^0.1.0",
     "passport-local": "^1.0.0",
     "reflect-metadata": "^0.2.2",
