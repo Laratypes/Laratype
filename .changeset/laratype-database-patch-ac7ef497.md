@@ -1,0 +1,5 @@
+---
+"@laratype/database": patch
+---
+
+A10 #464: Model finders and query().where() refuse a scalar that does not fit its column's type (string-like columns take a string, numeric columns a finite number, bigint, boolean or plain decimal string, boolean columns boolean/0/1/'0'/'1', date/time columns Date or string, json/binary/unknown unchanged; transformer results are checked), and every inherited finder (findBy, findOneByOrFail, existsBy, countBy, findAndCountBy, sum, average, minimum, maximum and the options where of find/findOne/findOneOrFail/findAndCount/exists/count) runs the same guard. Relation operator scalars are checked against the referenced column and row-count operators take a finite number; json/transformer operators count toward the node budget; nested relations are capped at 8 levels. This is a behaviour change: an empty {} / [] / null / undefined filter and a wrong-type scalar are refused instead of matching rows or being converted; leave the filter out of find(), findAndCount(), count() or exists() to read all rows.
