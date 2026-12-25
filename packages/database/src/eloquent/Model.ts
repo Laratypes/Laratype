@@ -857,24 +857,56 @@ const operatorWithValue = (operator: FindOperator<unknown>, value: unknown): Fin
 const isOperatorGroup = (operator: FindOperator<unknown>): boolean =>
   operator.type === "and" || operator.type === "or";
 
+/** Operators whose value is an array of leaves even though TypeORM does not mark them `multipleParameters`. */
+const ARRAY_OPERATOR_TYPES: ReadonlySet<string> = new Set([
+  "any",
+  "arrayContains",
+  "arrayContainedBy",
+  "arrayOverlap",
+]);
+
+/** The comparison operators TypeORM turns into a row count on a to-many relation. */
+const COUNT_OPERATOR_TYPES: ReadonlySet<string> = new Set([
+  "lessThan",
+  "lessThanOrEqual",
+  "moreThan",
+  "moreThanOrEqual",
+]);
+
+/** Whether a relation is to-many: TypeORM reads a comparison operator on it as a row count, never as a join column. */
+const isToManyRelation = (relation: WhereRelation): boolean =>
+  relation.isOneToMany || relation.isManyToMany;
+
+/** Whether the relation's join column references the related row's single primary key. */
+const referencesSinglePrimaryKey = (relation: WhereRelation): boolean => {
+  const primary = relation.inverseEntityMetadata.primaryColumns;
+  const join = relation.joinColumns;
+  return primary.length === 1 && join.length === 1 && join[0]?.referencedColumn === primary[0];
+};
+
 /**
  * Rewrites one value inside a FindOperator on a relation key: an entity, or an operator's plain key object, becomes the
  * key leaf TypeORM binds to the join column; a nested operator is rewritten; a plain where object with anything but the
- * key is refused, because an operator compares one column and cannot join the related row. A scalar, Date or Buffer is
- * an explicit operator parameter and stays as it is.
+ * key is refused, because an operator compares one column and cannot join the related row. An entity or key object is
+ * refused when the join column does not reference the single primary key (it would bind the primary key to another
+ * column) or when a to-many comparison operator would count rows instead. A scalar, Date or Buffer is an explicit
+ * operator parameter and stays as it is.
  */
 const rewriteRelationOperatorValue = (
   value: unknown,
-  metadata: EntityMetadata,
+  relation: WhereRelation,
   state: WhereState,
   depth: number,
   label: string,
+  refusesKey: boolean,
 ): unknown => {
   if (depth > MAX_WHERE_DEPTH) throw new Error(whereTooDeep);
+  const metadata = relation.inverseEntityMetadata;
   if (value === null || value === undefined) throw new Error(nullWhere(label, value));
-  if (value instanceof FindOperator) return rewriteRelationOperator(value, metadata, state, depth + 1, label);
+  if (value instanceof FindOperator) return rewriteRelationOperator(value, relation, state, depth + 1, label, refusesKey);
   if (typeof value !== "object") return value;
   if (isEntityInstance(value, metadata)) {
+    if (refusesKey || !referencesSinglePrimaryKey(relation)) throw new Error(relationOperatorKeyOnly(label));
     const key = operatorKeyLeaf(metadata, value);
     if (key === undefined) {
       throw new Error(metadata.primaryColumns.length === 1 ? nestedEntityKeyOnly : relationOperatorKeyOnly(label));
@@ -882,6 +914,7 @@ const rewriteRelationOperatorValue = (
     return key;
   }
   if (isPlainObject(value)) {
+    if (refusesKey || !referencesSinglePrimaryKey(relation)) throw new Error(relationOperatorKeyOnly(label));
     const rewritten = rewriteWhere(value, metadata, state, depth + 1, "", label);
     if (!hasSetCondition(rewritten, state.leaves) || !hasOnlyPrimaryKeys(metadata, value)) {
       throw new Error(relationOperatorKeyOnly(label));
@@ -899,43 +932,48 @@ const rewriteRelationOperatorValue = (
 /**
  * Rewrites a FindOperator on a relation key by its value: `In([user])`, `Not(user)`, `Equal(user)`, `Between(a, b)` and
  * `And` / `Or` groups. An operator with no parameter (`IsNull()`, `IsNotNull()`, `Raw()`) is kept as the developer wrote
- * it, and so is an operator whose values are already scalars.
+ * it, and so is an operator whose values are already scalars. A multi-value operator with a non-array value is refused,
+ * and a comparison operator on a to-many relation refuses an entity or key object.
  */
 const rewriteRelationOperator = (
   operator: FindOperator<unknown>,
-  metadata: EntityMetadata,
+  relation: WhereRelation,
   state: WhereState,
   depth: number,
   label: string,
+  counted = false,
 ): FindOperator<unknown> => {
   if (depth > MAX_WHERE_DEPTH) throw new Error(whereTooDeep);
   enterWhereNode(state);
+  const refusesKey = counted || (isToManyRelation(relation) && COUNT_OPERATOR_TYPES.has(operator.type));
   const child = operator.child;
   if (child !== undefined) {
-    const rewritten = rewriteRelationOperator(child, metadata, state, depth + 1, label);
+    const rewritten = rewriteRelationOperator(child, relation, state, depth + 1, label, refusesKey);
     return rewritten === child ? operator : operatorWithValue(operator, rewritten);
   }
   if (!operator.useParameter) return operator;
   const value = operator.value;
   if (value === null || value === undefined) throw new Error(nullWhere(label, value));
   if (operator.multipleParameters || Array.isArray(value)) {
-    if (!Array.isArray(value)) return operator;
+    if (!Array.isArray(value)) throw new Error(relationNotWhere(label));
     let changed = false;
     const rewritten = new Array<unknown>(value.length);
     for (let index = 0; index < value.length; index += 1) {
-      rewritten[index] = rewriteRelationOperatorValue(value[index], metadata, state, depth + 1, label);
+      rewritten[index] = rewriteRelationOperatorValue(value[index], relation, state, depth + 1, label, refusesKey);
       if (rewritten[index] !== value[index]) changed = true;
     }
     return changed ? operatorWithValue(operator, rewritten) : operator;
   }
-  const rewritten = rewriteRelationOperatorValue(value, metadata, state, depth + 1, label);
+  const rewritten = rewriteRelationOperatorValue(value, relation, state, depth + 1, label, refusesKey);
   return rewritten === value ? operator : operatorWithValue(operator, rewritten);
 };
 
 /**
  * Rewrites a FindOperator on a plain scalar column: an operator with no parameter (`IsNull()`, `Raw()`) passes, `And` /
- * `Or` keep their operator lists, and every other value must be a column leaf. An object value would reach the driver as
- * `'[object Object]'`, so it is refused under the same rule as a non-primitive column value.
+ * `Or` keep their operator lists, a multi-value or array operator checks each element by the column leaf and null
+ * rules, and every other value must be a column leaf. An object value would reach the driver as `'[object Object]'`,
+ * so it is refused under the same rule as a non-primitive column value, and a multi-value operator with a non-array
+ * value is refused too.
  */
 const rewriteColumnOperator = (
   operator: FindOperator<unknown>,
@@ -953,8 +991,8 @@ const rewriteColumnOperator = (
   }
   const value = operator.value;
   if (value === null || value === undefined) throw new Error(nullWhere(label, value));
-  if (operator.multipleParameters) {
-    if (!Array.isArray(value)) return;
+  if (operator.multipleParameters || ARRAY_OPERATOR_TYPES.has(operator.type)) {
+    if (!Array.isArray(value)) throw new Error(columnNotPrimitive(key));
     for (let index = 0; index < value.length; index += 1) {
       const element = value[index];
       if (element instanceof FindOperator) {
@@ -987,7 +1025,7 @@ const rewriteRelationElement = (
   if (Array.isArray(value)) throw new Error(relationNotWhere(label));
   if (value === null || value === undefined) throw new Error(nullWhere(label, value));
   if (value instanceof FindOperator) {
-    return rewriteRelationOperator(value, relation.inverseEntityMetadata, state, depth, label);
+    return rewriteRelationOperator(value, relation, state, depth, label);
   }
   if (typeof value !== "object") throw new Error(relationNotWhere(label));
   if (isPlainObject(value)) {
@@ -1128,6 +1166,12 @@ const rewriteWhere = (
         entries.push([key, rewriteRelationValue(value, relation, state, depth + 1, keyLabel)]);
         continue;
       }
+      if (embedded !== undefined) {
+        // An embedded key is a where container, never a column leaf: a Date, Buffer or FindOperator here would add no
+        // condition (or make TypeORM read its own keys as the embedded path), so it takes the where-object refusal.
+        entries.push([key, rewriteEmbeddedValue(value, metadata, state, depth, path, keyLabel)]);
+        continue;
+      }
       if (value instanceof FindOperator) {
         // A scalar column checks the operator's value; a json or transformer column owns its value
         if (column !== undefined && !ownsObjects) {
@@ -1138,10 +1182,6 @@ const rewriteWhere = (
       }
       if (value instanceof Date || Buffer.isBuffer(value)) {
         entries.push([key, value]);
-        continue;
-      }
-      if (embedded !== undefined) {
-        entries.push([key, rewriteEmbeddedValue(value, metadata, state, depth, path, keyLabel)]);
         continue;
       }
       if (Array.isArray(value)) {

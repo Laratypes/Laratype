@@ -15,6 +15,10 @@ import {
   Equal,
   In,
   IsNull,
+  LessThan,
+  LessThanOrEqual,
+  MoreThan,
+  MoreThanOrEqual,
   Not,
   type SelectQueryBuilder,
 } from "typeorm";
@@ -23,6 +27,7 @@ import Model from "../src/eloquent/Model";
 
 class SqlUser extends Model {
   declare id: number;
+  declare code: string;
   declare email: string;
   declare password: string | null;
   declare resetToken: string | null;
@@ -37,6 +42,7 @@ class SqlPost extends Model {
   declare amount: unknown;
   declare createdAt: Date | null;
   declare author: SqlUser;
+  declare owner: SqlUser;
   declare comments: SqlComment[];
 }
 
@@ -72,6 +78,7 @@ const userSchema = new EntitySchema({
   target: SqlUser,
   columns: {
     id: { type: Number, primary: true },
+    code: { type: String, unique: true },
     email: { type: String },
     password: { type: String, nullable: true },
     resetToken: { type: String, nullable: true },
@@ -116,6 +123,11 @@ const postSchema = new EntitySchema({
       type: "many-to-one",
       target: "SqlUser",
       joinColumn: { name: "authorId", referencedColumnName: "id" },
+    },
+    owner: {
+      type: "many-to-one",
+      target: "SqlUser",
+      joinColumn: { name: "ownerCode", referencedColumnName: "code" },
     },
     comments: { type: "one-to-many", target: "SqlComment", inverseSide: "post" },
   },
@@ -331,6 +343,59 @@ describe("Model.findOneBy() where shapes over real SQL (A9)", () => {
     }
   });
 
+  it("refuses an entity or key object in a relation operator whose join column references another column", async () => {
+    const owner = Object.assign(new SqlUser(), { id: 7, code: "ada", password: "hunter2" });
+    for (const operator of [
+      Equal(owner),
+      In([owner]),
+      Not(Equal(owner)),
+      Equal({ id: 7 }),
+      In([{ id: 7 }]),
+      Equal({ code: "ada" }),
+    ]) {
+      const message = await refusedMessage(SqlPost.findOneBy({ owner: operator } as never));
+      expect(message).toContain("takes the related row's primary key, not a where object");
+    }
+    expect(queries).toEqual([]);
+    // A scalar operator value still binds the referenced join column
+    await expect(SqlPost.findOneBy({ owner: Equal("ada") } as never)).resolves.toBeNull();
+    expect(lastSql()).toContain("`ownerCode` = 'ada'");
+  });
+
+  it("refuses a multi-value operator whose value is not an array", async () => {
+    const author = Object.assign(new SqlUser(), { id: 7 });
+    for (const operator of [In(new Set([author]) as never), In(new Set([7]) as never)]) {
+      const message = await refusedMessage(SqlPost.findOneBy({ author: operator } as never));
+      expect(message).toContain(relationMessage);
+    }
+    for (const operator of [In(new Set([1]) as never), In("ab" as never)]) {
+      expect(await refusedMessage(SqlPost.findOneBy({ id: operator } as never))).toContain(
+        "`id` is a column, not a relation: pass the column value, not an object",
+      );
+    }
+    expect(queries).toEqual([]);
+  });
+
+  it("refuses an entity or key object in a to-many comparison operator, keeping a number", async () => {
+    const comment = Object.assign(new SqlComment(), { id: 3 });
+    for (const operator of [
+      LessThan(comment),
+      LessThanOrEqual(comment),
+      MoreThan(comment),
+      MoreThanOrEqual(comment),
+      LessThan({ id: 3 } as never),
+      MoreThanOrEqual({ id: 3 } as never),
+    ]) {
+      const message = await refusedMessage(SqlPost.findOneBy({ comments: operator } as never));
+      expect(message).toContain("takes the related row's primary key, not a where object");
+    }
+    expect(queries).toEqual([]);
+    await expect(SqlPost.findOneBy({ comments: LessThan(5) } as never)).resolves.toBeNull();
+    const sql = lastSql();
+    expect(sql).toContain("COUNT(*)");
+    expect(sql).toContain("< 5");
+  });
+
   it("keeps IsNull() on a relation and a column", async () => {
     await expect(SqlPost.findOneBy({ author: IsNull() } as never)).resolves.toBeNull();
     expect(lastSql()).toContain("`authorId` IS NULL");
@@ -420,6 +485,14 @@ describe("Model.findOneBy() where shapes over real SQL (A9)", () => {
     expect(sql).not.toContain("hunter2");
   });
 
+  it("refuses a Date, Buffer or FindOperator on an embedded key as not a where object", async () => {
+    for (const audit of [new Date(0), Buffer.from("x"), In([1]), Equal("x"), IsNull()]) {
+      const message = await refusedMessage(SqlAuditedPost.findOneBy({ audit } as never));
+      expect(message).toContain('takes a where object at "audit", got');
+    }
+    expect(queries).toEqual([]);
+  });
+
   it("matches and refuses operators on a scalar column", async () => {
     await expect(SqlPost.findOneBy({ id: In([1, 2]) } as never)).resolves.toBeNull();
     expect(lastSql()).toContain("`id` IN (1, 2)");
@@ -443,6 +516,26 @@ describe("Model.findOneBy() where shapes over real SQL (A9)", () => {
     expect(await refusedMessage(SqlPost.findOneBy({ id: In([1, null]) } as never))).toContain(
       'cannot filter "id" with null',
     );
+  });
+
+  it("checks an array value of Any and the array operators element by element on a plain column", async () => {
+    for (const operator of [Any([1, 2]), ArrayContains([1, 2]), ArrayContainedBy([1, 2]), ArrayOverlap([1, 2])]) {
+      await expect(SqlPost.findOneBy({ id: operator } as never)).resolves.toBeNull();
+      const sql = lastSql();
+      expect(sql).toContain("1");
+      expect(sql).toContain("2");
+      expect(sql).not.toContain("[object Object]");
+    }
+    for (const operator of [Any([{}]), ArrayContains([[1]])]) {
+      expect(await refusedMessage(SqlPost.findOneBy({ id: operator } as never))).toContain(
+        "`id` is a column, not a relation: pass the column value, not an object",
+      );
+    }
+    for (const operator of [ArrayContainedBy([null]), ArrayOverlap([1, undefined])]) {
+      expect(await refusedMessage(SqlPost.findOneBy({ id: operator } as never))).toContain(
+        'cannot filter "id" with',
+      );
+    }
   });
 
   it("refuses a non-primitive element of an array on a plain scalar column", async () => {
