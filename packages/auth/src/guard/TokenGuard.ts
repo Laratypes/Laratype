@@ -54,6 +54,7 @@ const isLookupValue = (value: unknown): value is string | boolean | number =>
 interface PrimaryColumn {
   propertyName: string;
   propertyPath?: string;
+  type?: unknown;
 }
 
 /** The slice of a model a token lookup and the rehash update need: its name and its primary columns. */
@@ -68,6 +69,52 @@ interface PrimaryKeyModel {
   };
 }
 
+/** A model a token lookup can use: the primary key metadata plus the public finder (`Model.find(id)`). */
+interface TokenLookupModel extends PrimaryKeyModel {
+  find?(id: string | number | bigint): Promise<unknown>;
+  findOneBy?(where: Record<string, unknown>): Promise<unknown>;
+}
+
+/** The string-like primary key driver types: a numeric token id on one of these is looked up as `String(id)`. */
+const STRING_KEY_TYPES: ReadonlySet<string> = new Set([
+  "char",
+  "character",
+  "nchar",
+  "native character",
+  "national char",
+  "varchar",
+  "character varying",
+  "varying character",
+  "char varying",
+  "nvarchar",
+  "national varchar",
+  "varchar2",
+  "nvarchar2",
+  "text",
+  "tinytext",
+  "mediumtext",
+  "longtext",
+  "ntext",
+  "clob",
+  "nclob",
+  "citext",
+  "alphanum",
+  "shorttext",
+  "long",
+  "string",
+  "uuid",
+  "uniqueidentifier",
+  "enum",
+  "simple-enum",
+  "set",
+]);
+
+/** Whether the primary key column stores a string-like value. */
+const hasStringKey = (model: TokenLookupModel): boolean => {
+  const type = model.getRepository().metadata?.primaryColumns?.[0]?.type;
+  return type === String || (typeof type === "string" && STRING_KEY_TYPES.has(type.toLowerCase()));
+};
+
 /** The primary key's property name: a model without one cannot be loaded by a token, so it is a configuration error. */
 const primaryKeyOf = (model: PrimaryKeyModel): string => {
   const primaryKey = ModelManagement.getPrimaryKeyFromModel(model);
@@ -75,6 +122,28 @@ const primaryKeyOf = (model: PrimaryKeyModel): string => {
     throw new InternalException(`[@laratype/auth] Model ${model.name} does not have a primary key defined.`);
   }
   return primaryKey;
+};
+
+/**
+ * Looks a model up by a token id through the public `find(id)`: a numeric id on a string-like primary key becomes
+ * `String(id)`; a bigint on a string-like primary key becomes `String(id)` too. An id that cannot be a key (a
+ * non-finite number, boolean, object, array, null or undefined) answers `false` before any query; a key that does not
+ * fit the column resolves `null` from `find(id)` (a miss, no query); a database error rejects out of `find(id)`
+ * unchanged.
+ */
+const findUserByKey = async <T>(model: TokenLookupModel, id: unknown): Promise<T | false> => {
+  const primaryKey = primaryKeyOf(model);
+  if (typeof id !== "string" && typeof id !== "number" && typeof id !== "bigint") return false;
+  if (typeof id === "number" && !Number.isFinite(id)) return false;
+  const key = typeof id === "string" ? id : hasStringKey(model) ? String(id) : id;
+  const find = model.find;
+  if (typeof find === "function") {
+    return ((await find.call(model, key)) as T) ?? false;
+  }
+  if (typeof model.findOneBy === "function") {
+    return ((await model.findOneBy.call(model, { [primaryKey]: key })) as T) ?? false;
+  }
+  return false;
 };
 
 /** A primary column's value in the id map: an embed nests it under the embed's property (`{ data: { region } }`). */
@@ -204,14 +273,8 @@ export default class TokenGuard<User = any> {
         return false;
       }
       // Without a token record nothing can revoke the token, so its user is loaded by the id it carries
-      const primaryKey = primaryKeyOf(provider);
       // issueToken() signs the primary key's value under `payload.id`, whatever the column is called
-      const id = decoded.payload?.id;
-      if (id === undefined || id === null) {
-        return false;
-      }
-      const user = await provider.findOneBy({ [primaryKey]: id } as any);
-      return (user as User) ?? false;
+      return findUserByKey<User>(provider as TokenLookupModel, decoded.payload?.id);
     }
 
     // The record names the model the token was issued for, so its own primary key loads the user, not always `id`
@@ -221,9 +284,7 @@ export default class TokenGuard<User = any> {
     if (!modelResource || !isProviderModel(modelResource, provider) || type !== verifyRecord.tokenable_type) {
       return false;
     }
-    const user = await modelResource.findOneBy({
-      [primaryKeyOf(modelResource)]: verifyRecord.tokenable_id,
-    } as any);
+    const user = await findUserByKey<User>(modelResource as TokenLookupModel, verifyRecord.tokenable_id);
 
     if (!user) {
       return false;

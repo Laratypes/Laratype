@@ -304,10 +304,10 @@ describe("authentication from the contract", () => {
       declare id: number;
       declare email: string;
       static getRepository() {
-        return { metadata: { primaryColumns: [{ propertyName: "id" }] } };
+        return { metadata: { primaryColumns: [{ propertyName: "id", type: Number }] } };
       }
-      static async findOneBy(fields: { id?: number }) {
-        return fields.id === 7 ? Object.assign(new TokenUser(), { id: 7, email: "token@example.test" }) : null;
+      static override async find(idOrOptions?: any): Promise<any> {
+        return idOrOptions === 7 ? Object.assign(new TokenUser(), { id: 7, email: "token@example.test" }) : null;
       }
     }
     const globals = globalThis as { __laratype_config?: unknown };
