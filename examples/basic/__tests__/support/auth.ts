@@ -50,16 +50,19 @@ const queryBuilder = (rows: () => object[]) => {
   return builder;
 };
 
-// The static side TokenGuard reads (verify: findOneBy; attempt: createQueryBuilder + the password column metadata);
-// only the row lookup is in memory. `Object.assign` keeps the inherited TypeORM statics' declared types intact.
+// The static side TokenGuard reads (verify: find(id) through the public Model.find lookup; attempt:
+// createQueryBuilder + the password column metadata); only the row lookup is in memory. `Object.assign` keeps the
+// inherited TypeORM statics' declared types intact.
 Object.assign(MemoryUser, {
   getRepository: repository,
+  find: async (id: string | number | bigint) => MemoryUser.rows.find((row) => row.id === id) ?? null,
   findOneBy: async (where: { id?: unknown }) => MemoryUser.rows.find((row) => row.id === where.id) ?? null,
   createQueryBuilder: () => queryBuilder(() => MemoryUser.rows),
 });
 
 Object.assign(MemoryAdmin, {
   getRepository: repository,
+  find: async (id: string | number | bigint) => MemoryAdmin.rows.find((row) => row.id === id) ?? null,
   findOneBy: async (where: { id?: unknown }) => MemoryAdmin.rows.find((row) => row.id === where.id) ?? null,
   createQueryBuilder: () => queryBuilder(() => MemoryAdmin.rows),
 });
