@@ -186,7 +186,11 @@ export default class Request extends AppServiceProvider {
       Object.entries(modelBindings).map(async ([key, binding]) => {
         const isModel = this.isModel(binding);
         let modelInstance;
-        if(isModel) {
+        // A route parameter is a path string: an array handed by a request is a miss before any model or resolver
+        if (Array.isArray(binding.param)) {
+          modelInstance = null;
+        }
+        else if(isModel) {
           const modelClass = binding.model;
           const paramValue = binding.param;
           const primaryKey = ModelManagement.getPrimaryKeyFromModel(modelClass);
@@ -198,9 +202,7 @@ export default class Request extends AppServiceProvider {
           // the 0.5 lookup by its first primary column (its primaryKey getter refuses a composite key).
           const isLaratypeModel = typeof modelClass.findByRouteKey === "function";
           const compositeKey = isLaratypeModel && (modelClass.getRepository().metadata.primaryColumns?.length ?? 0) > 1;
-          if (Array.isArray(paramValue)) {
-            modelInstance = null;
-          } else if (isLaratypeModel && !compositeKey) {
+          if (isLaratypeModel && !compositeKey) {
             modelInstance = await modelClass.find(paramValue);
           } else {
             modelInstance = await modelClass.findOne({ where: { [primaryKey]: paramValue } });
