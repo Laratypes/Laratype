@@ -21,6 +21,26 @@ class BigKey extends Model {
   static override readonly routeKeyName = "snowflake";
 }
 
+class OverrideKey extends Model {
+  declare id: number;
+  declare slug: string;
+  static override get primaryKey(): string {
+    return "slug";
+  }
+}
+
+const throwingKeyTransformer = {
+  to: (value: unknown) => {
+    if (value === 1) throw new Error("transformer.to throws on this key");
+    return value;
+  },
+  from: (value: unknown) => value,
+};
+
+class ThrowingKey extends Model {
+  declare id: number;
+}
+
 const userSchema = new EntitySchema({
   name: "FinderUser",
   tableName: "finder_user",
@@ -41,6 +61,25 @@ const bigKeySchema = new EntitySchema({
   columns: {
     id: { type: Number, primary: true },
     snowflake: { type: "bigint" },
+  },
+});
+
+const overrideKeySchema = new EntitySchema({
+  name: "OverrideKey",
+  tableName: "override_key",
+  target: OverrideKey,
+  columns: {
+    id: { type: Number, primary: true },
+    slug: { type: String },
+  },
+});
+
+const throwingKeySchema = new EntitySchema({
+  name: "ThrowingKey",
+  tableName: "throwing_key",
+  target: ThrowingKey,
+  columns: {
+    id: { type: Number, primary: true, transformer: throwingKeyTransformer },
   },
 });
 
@@ -70,7 +109,7 @@ beforeAll(async () => {
     host: "localhost",
     username: "bench",
     database: "bench",
-    entities: [userSchema, bigKeySchema],
+    entities: [userSchema, bigKeySchema, overrideKeySchema, throwingKeySchema],
     synchronize: false,
   });
   await (dataSource as unknown as { buildMetadatas(): Promise<void> }).buildMetadatas();
@@ -188,6 +227,32 @@ beforeAll(async () => {
     },
   };
   (BigKey as unknown as { getRepository: () => unknown }).getRepository = () => bigStub;
+
+  const overrideRepository = dataSource.getRepository<OverrideKey>(OverrideKey.name);
+  const overrideStub = {
+    metadata: overrideRepository.metadata,
+    manager: overrideRepository.manager,
+    findOne: async (options?: { where?: Record<string, unknown> }) => {
+      calls.push({ method: "OverrideKey.findOne", args: [options] });
+      queries.push(overrideRepository.createQueryBuilder(OverrideKey.name).setFindOptions({ ...options, take: 1 } as never));
+      return options?.where?.slug === "ada" ? Object.assign(new OverrideKey(), { id: 1, slug: "ada" }) : null;
+    },
+  };
+  (OverrideKey as unknown as { getRepository: () => unknown }).getRepository = () => overrideStub;
+
+  const throwingRepository = dataSource.getRepository<ThrowingKey>(ThrowingKey.name);
+  const throwingStub = {
+    metadata: throwingRepository.metadata,
+    manager: throwingRepository.manager,
+    findOne: async (options?: unknown) => {
+      calls.push({ method: "ThrowingKey.findOne", args: [options] });
+      queries.push(
+        throwingRepository.createQueryBuilder(ThrowingKey.name).setFindOptions({ ...(options as object), take: 1 } as never),
+      );
+      return null;
+    },
+  };
+  (ThrowingKey as unknown as { getRepository: () => unknown }).getRepository = () => throwingStub;
 });
 
 beforeEach(() => {
@@ -321,6 +386,38 @@ describe("Model finders run the where guard over real SQL (A10)", () => {
       '"id" is a numeric column',
     );
     expect(queries).toEqual([]);
+  });
+
+  it("checks the column this.primaryKey names when a model overrides primaryKey", async () => {
+    await expect(OverrideKey.find("ada")).resolves.toMatchObject({ id: 1, slug: "ada" });
+    expect(lastSql()).toContain("`slug` = 'ada'");
+    queries.length = 0;
+    calls.length = 0;
+    // The int primary column would take 1, but the overridden string slug column refuses it as a miss before any query
+    await expect(OverrideKey.find(1)).resolves.toBeNull();
+    expect(queries).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it("treats a throwing transformer.to in find(id) as a miss and still rejects a query error", async () => {
+    await expect(ThrowingKey.find(1)).resolves.toBeNull();
+    expect(queries).toEqual([]);
+    expect(calls).toEqual([]);
+    const failure = await ThrowingKey.findOrFail(1).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(ModelNotFoundException);
+    expect(queries).toEqual([]);
+    expect(calls).toEqual([]);
+
+    const repository = (ThrowingKey as unknown as { getRepository: () => { findOne: unknown } }).getRepository();
+    const original = repository.findOne;
+    repository.findOne = async () => {
+      throw new Error("database is down");
+    };
+    try {
+      await expect(ThrowingKey.find(2)).rejects.toThrow("database is down");
+    } finally {
+      repository.findOne = original;
+    }
   });
 
   it("resolves a bigint route key that does not fit as a miss, keeping a plain decimal string", async () => {

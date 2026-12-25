@@ -13,8 +13,10 @@ import {
   EntitySchema,
   Equal,
   FindOperator,
+  ILike,
   In,
   IsNull,
+  LessThan,
   Like,
   Not,
   Or,
@@ -112,6 +114,7 @@ class TypeUser extends Model {
   declare binaryValue: Uint8Array;
   declare jsonValue: unknown;
   declare jsonNative: unknown;
+  declare jsonTransformed: unknown;
   declare unknownValue: number;
   declare transformedValue: number;
   declare transformedString: string;
@@ -168,6 +171,7 @@ const userSchema = new EntitySchema({
     binaryValue: { type: "varbinary", length: 16 },
     jsonValue: { type: "simple-json" },
     jsonNative: { type: "json" },
+    jsonTransformed: { type: "simple-json", transformer: prefixTransformer },
     unknownValue: { type: "year" },
     transformedValue: { type: "decimal", precision: 10, scale: 2, transformer: toNumberFromDecimal },
     transformedString: { type: String, transformer: prefixTransformer },
@@ -544,6 +548,172 @@ describe("Model.findOneBy() column value types over real SQL (A10)", () => {
     expect(rawSqlMessage).toContain('Raw(sql) is not supported on transformer column "transformedString"');
     expect(rawSqlMessage).toContain("use Raw((alias) => ...) or Raw((alias) => ..., parameters)");
     expect(queries).toHaveLength(3);
+  });
+
+  it("handles Not() around IsNull(), Raw() and Not() on a transformer column, keeping the caller's operator unchanged", async () => {
+    const notIsNull = Not(IsNull());
+    await expect(TypeUser.findOneBy({ transformedString: notIsNull } as never)).resolves.toBeNull();
+    expect(lastSql()).toContain("NOT(`TypeUser`.`transformedString` IS NULL)");
+    expect(prefixToCalls).toBe(0);
+    expect(notIsNull.child?.type).toBe("isNull");
+
+    const rawSql = Raw("1 = 1");
+    const notRawSql = Not(rawSql);
+    expect(await refusedMessage(TypeUser.findOneBy({ transformedString: notRawSql } as never))).toContain(
+      'Raw(sql) is not supported on transformer column "transformedString"',
+    );
+    expect(notRawSql.child).toBe(rawSql);
+
+    const rawFn = Raw((alias) => `LOWER(${alias}) = 'ada'`);
+    const notRawFn = Not(rawFn);
+    await expect(TypeUser.findOneBy({ transformedString: notRawFn } as never)).resolves.toBeNull();
+    expect(lastSql()).toContain("NOT(LOWER(`TypeUser`.`transformedString`) = 'ada')");
+    expect(notRawFn.child).toBe(rawFn);
+
+    const rawWithParams = Raw((alias) => `LOWER(${alias}) = :value`, { value: "ada" });
+    const notRawWithParams = Not(rawWithParams);
+    await expect(TypeUser.findOneBy({ transformedString: notRawWithParams } as never)).resolves.toBeNull();
+    expect(lastSql()).toContain("NOT(LOWER(`TypeUser`.`transformedString`) = 'ada')");
+    expect(notRawWithParams.child).toBe(rawWithParams);
+
+    const doubled = Not(Not(Equal("ada")));
+    prefixToCalls = 0;
+    await expect(TypeUser.findOneBy({ transformedString: doubled } as never)).resolves.toBeNull();
+    const firstSql = lastSql();
+    expect(firstSql).toContain("NOT(NOT(");
+    expect(firstSql).toContain("'xada'");
+    expect(firstSql).not.toContain("xxada");
+    expect(prefixToCalls).toBe(2);
+    expect(doubled.value).toBe("ada");
+    await expect(TypeUser.findOneBy({ transformedString: doubled } as never)).resolves.toBeNull();
+    expect(lastSql()).toBe(firstSql);
+    expect(prefixToCalls).toBe(4);
+    expect(doubled.value).toBe("ada");
+  });
+
+  it("applies transformer operator rules to a json column with a transformer without type-checking its values", async () => {
+    for (const operator of [
+      And(Equal("a"), Equal("b")),
+      Or(Equal("a"), Equal("b")),
+      Not(And(Equal("a"), Equal("b"))),
+      Not(Or(Equal("a"), Equal("b"))),
+    ]) {
+      const message = await refusedMessage(TypeUser.findOneBy({ jsonTransformed: operator } as never));
+      expect(message).toContain('And() and Or() are not supported on transformer column "jsonTransformed"');
+    }
+    for (const operator of [Raw("1 = 1"), Not(Raw("1 = 1"))]) {
+      const message = await refusedMessage(TypeUser.findOneBy({ jsonTransformed: operator } as never));
+      expect(message).toContain('Raw(sql) is not supported on transformer column "jsonTransformed"');
+    }
+    expect(queries).toEqual([]);
+
+    prefixToCalls = 0;
+    await expect(TypeUser.findOneBy({ jsonTransformed: IsNull() } as never)).resolves.toBeNull();
+    expect(lastSql()).toContain("`TypeUser`.`jsonTransformed` IS NULL");
+    expect(prefixToCalls).toBe(0);
+    await expect(TypeUser.findOneBy({ jsonTransformed: Not(IsNull()) } as never)).resolves.toBeNull();
+    expect(lastSql()).toContain("NOT(`TypeUser`.`jsonTransformed` IS NULL)");
+    expect(prefixToCalls).toBe(0);
+
+    const equal = Equal("ada");
+    prefixToCalls = 0;
+    await expect(TypeUser.findOneBy({ jsonTransformed: equal } as never)).resolves.toBeNull();
+    const equalSql = lastSql();
+    expect(equalSql).toContain("`jsonTransformed` = 'xada'");
+    expect(equalSql).not.toContain("xxada");
+    expect(prefixToCalls).toBe(1);
+    expect(equal.value).toBe("ada");
+    await expect(TypeUser.findOneBy({ jsonTransformed: equal } as never)).resolves.toBeNull();
+    expect(lastSql()).toBe(equalSql);
+    expect(prefixToCalls).toBe(2);
+    expect(equal.value).toBe("ada");
+
+    const inOperator = In(["ada", "bob"]);
+    prefixToCalls = 0;
+    await expect(TypeUser.findOneBy({ jsonTransformed: inOperator } as never)).resolves.toBeNull();
+    const inSql = lastSql();
+    expect(inSql).toContain("'xada'");
+    expect(inSql).toContain("'xbob'");
+    expect(inSql).not.toContain("xxada");
+    expect(prefixToCalls).toBe(2);
+    expect(inOperator.value).toEqual(["ada", "bob"]);
+    await expect(TypeUser.findOneBy({ jsonTransformed: inOperator } as never)).resolves.toBeNull();
+    expect(lastSql()).toBe(inSql);
+    expect(prefixToCalls).toBe(4);
+    expect(inOperator.value).toEqual(["ada", "bob"]);
+
+    const doubled = Not(Not(Equal("ada")));
+    prefixToCalls = 0;
+    await expect(TypeUser.findOneBy({ jsonTransformed: doubled } as never)).resolves.toBeNull();
+    const doubledSql = lastSql();
+    expect(doubledSql).toContain("NOT(NOT(");
+    expect(doubledSql).toContain("'xada'");
+    expect(doubledSql).not.toContain("xxada");
+    expect(prefixToCalls).toBe(1);
+    expect(doubled.value).toBe("ada");
+
+    prefixToCalls = 0;
+    await expect(TypeUser.findOneBy({ jsonTransformed: Equal({ nested: null, list: [1] }) } as never))
+      .resolves.toBeNull();
+    expect(queries.length).toBeGreaterThan(0);
+  });
+
+  it("tables every operator on a plain, transformer and transformed-json column against TypeORM SQL", async () => {
+    const columns = ["name", "transformedString", "jsonTransformed"] as const;
+    const baseOperators: [string, () => FindOperator<unknown>][] = [
+      ["Equal", () => Equal("ada")],
+      ["Not", () => Not("ada")],
+      ["In", () => In(["ada", "bob"])],
+      ["Between", () => Between("a", "z")],
+      ["LessThan", () => LessThan("z")],
+      ["Like", () => Like("a%")],
+      ["ILike", () => ILike("a%")],
+      ["IsNull", () => IsNull()],
+      ["Raw(sql)", () => Raw("1 = 1")],
+      ["Raw(fn)", () => Raw((alias) => `LOWER(${alias}) = 'ada'`)],
+      ["Raw(fn, params)", () => Raw((alias) => `LOWER(${alias}) = :value`, { value: "ada" })],
+      ["And", () => And(Equal("ada"), Not("bob"))],
+      ["Or", () => Or(Equal("ada"), Not("bob"))],
+      ["Any", () => Any(["ada", "bob"])],
+    ];
+    const transformerRefused = new Set(["And", "Or", "Raw(sql)"]);
+    const rawRepository = dataSource.getRepository(TypeUser);
+    let cellCount = 0;
+
+    for (const column of columns) {
+      for (const [name, build] of baseOperators) {
+        for (const wrapped of [false, true]) {
+          const label = `${column} ${wrapped ? `Not(${name})` : name}`;
+          const operator = (): FindOperator<unknown> => {
+            const inner = build();
+            return wrapped ? Not(inner as never) : inner;
+          };
+          if (column !== "name" && transformerRefused.has(name)) {
+            const before = queries.length;
+            const message = await refusedMessage(TypeUser.findOneBy({ [column]: operator() } as never));
+            expect(message, label).toContain(
+              name === "Raw(sql)"
+                ? `Raw(sql) is not supported on transformer column "${column}"`
+                : `And() and Or() are not supported on transformer column "${column}"`,
+            );
+            expect(queries, label).toHaveLength(before);
+            cellCount += 1;
+            continue;
+          }
+
+          const baseline = rawRepository.createQueryBuilder(TypeUser.name)
+            .setFindOptions({ where: { [column]: operator() } as never, take: 1 });
+          const [baseSql, baseParameters] = baseline.getQueryAndParameters();
+          const expectedSql = format(baseSql, baseParameters, false, "Z");
+          const before = queries.length;
+          await expect(TypeUser.findOneBy({ [column]: operator() } as never), label).resolves.toBeNull();
+          expect(queries, label).toHaveLength(before + 1);
+          expect(lastSql(), label).toBe(expectedSql);
+          cellCount += 1;
+        }
+      }
+    }
+    expect(cellCount).toBe(columns.length * baseOperators.length * 2);
   });
 
   it("passes TypeORM a copy of an operator on a transformer column so one operator works for two queries", async () => {

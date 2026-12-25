@@ -1111,12 +1111,14 @@ const rewriteColumnOperator = (
   }
   const copyForTypeORM = (value: unknown): FindOperator<unknown> =>
     transformer === undefined ? operator : operatorWithValue(operator, value);
-  if (!operator.useParameter) return copyForTypeORM(operator.value);
+  // The child runs first: Not() delegates useParameter to its child, so Not(IsNull()) and Not(Raw(sql)) must reach the
+  // child before any early return (A10 #464).
   const child = operator.child;
   if (child !== undefined) {
     const rewrittenChild = rewriteColumnOperator(child, column, key, label, state, depth + 1);
     return transformer === undefined ? operator : operatorWithValue(operator, rewrittenChild);
   }
+  if (!operator.useParameter) return copyForTypeORM(operator.value);
   const value = operator.value;
   if (value === null || value === undefined) throw new Error(nullWhere(label, value));
   if (operator.multipleParameters || ARRAY_OPERATOR_TYPES.has(operator.type)) {
@@ -1151,6 +1153,31 @@ const rewriteColumnOperator = (
 };
 
 /**
+ * Rewrites a FindOperator on a json column that has a transformer (A10 #464): TypeORM runs the same `transformValue`
+ * there, so the transformer operator rules apply (And / Or and Raw(sql) are refused, IsNull() becomes an IS NULL raw
+ * condition, Not() handles its child first, and TypeORM receives a copy so the caller's operator is never mutated).
+ * Json owns its values: values, arrays and objects are never type-checked or walked, and `to()` runs once per query
+ * from TypeORM's own transform on that copy.
+ */
+const rewriteTransformedJsonOperator = (
+  operator: FindOperator<unknown>,
+  label: string,
+  state: WhereState,
+  depth: number,
+): FindOperator<unknown> => {
+  if (depth > MAX_WHERE_DEPTH) throw new Error(whereTooDeep);
+  enterWhereNode(state);
+  if (isOperatorGroup(operator)) throw new Error(errors.transformerGroup(label));
+  if (operator.type === "raw" && operator.getSql === undefined) throw new Error(errors.transformerRaw(label));
+  if (operator.type === "isNull") return Raw((aliasPath) => `${aliasPath} IS NULL`);
+  const child = operator.child;
+  if (child !== undefined) {
+    return operatorWithValue(operator, rewriteTransformedJsonOperator(child, label, state, depth + 1));
+  }
+  return operatorWithValue(operator, operator.value);
+};
+
+/**
  * Counts a FindOperator graph on a json column against the node budget without walking its values (A10 #464): nested
  * operators in `And` / `Or` or a child operator count, while data values, arrays and objects are left as they are.
  */
@@ -1174,8 +1201,8 @@ const countColumnOperator = (operator: FindOperator<unknown>, state: WhereState,
 /**
  * Rewrites one element of a relation array, or the relation value itself: an entity becomes its primary-key map, a
  * plain object is a nested where with the target's metadata, a FindOperator follows its own rule. A nested array is
- * refused (TypeORM would read it as another OR level, never as an entity or key object), and so is a primitive, Date,
- * Buffer or any other object is refused.
+ * refused (TypeORM would read it as another OR level, never as an entity or key object); a primitive, Date, Buffer or
+ * any other object is refused too.
  */
 const rewriteRelationElement = (
   value: unknown,
@@ -1350,10 +1377,16 @@ const rewriteWhere = (
         continue;
       }
       if (value instanceof FindOperator) {
-        // A json column counts the operator graph but never walks its values; any other column checks each value.
+        // A json column counts the operator graph but never walks its values; with a transformer it takes the
+        // transformer operator rules too (TypeORM runs transformValue there). Any other column checks each value.
         if (column !== undefined && !skipColumnChecks) {
           if (isJsonColumn(column)) {
-            countColumnOperator(value, state, depth + 1);
+            if (column.transformer === undefined) {
+              countColumnOperator(value, state, depth + 1);
+            } else {
+              entries.push([key, rewriteTransformedJsonOperator(value, keyLabel, state, depth + 1)]);
+              continue;
+            }
           } else {
             entries.push([key, rewriteColumnOperator(value, column, key, keyLabel, state, depth + 1)]);
             continue;
@@ -1541,7 +1574,8 @@ export default class Model extends BaseEntity {
 
   /**
    * Finds one model by its primary key. A string, number or bigint is the key; no argument, `undefined` or an
-   * options object keeps TypeORM's list form (0.5 compatibility). A missing key resolves `null`.
+   * options object keeps TypeORM's list form (0.5 compatibility). A missing key resolves `null`, and so do a key that
+   * does not fit the column `primaryKey` names and a `transformer.to` that throws on the key.
    *
    * Never pass request input to the list form: use `findOrFail()` or `query().where()` for request input.
    */
@@ -1560,8 +1594,15 @@ export default class Model extends BaseEntity {
     if (typeof idOrOptions === "string" || typeof idOrOptions === "number" || typeof idOrOptions === "bigint") {
       const metadata = this.getRepository().metadata;
       const primaryKey = this.primaryKey;
-      const column = metadata.primaryColumns[0]!;
-      if (!fitColumnValue(idOrOptions, column).ok) return null;
+      const column = ownColumn(metadata, primaryKey) ?? metadata.primaryColumns[0]!;
+      let fit: ReturnType<typeof fitColumnValue>;
+      try {
+        fit = fitColumnValue(idOrOptions, column);
+      } catch {
+        // A transformer that throws on the key is a miss, as in findByRouteKey(); the query below still rejects on error
+        return null;
+      }
+      if (!fit.ok) return null;
       return this.findOne({ where: { [primaryKey]: idOrOptions } } as FindOneOptions<Model>);
     }
     return super.find(guardOptionsWhere(idOrOptions, this.getRepository().metadata));
