@@ -2,11 +2,11 @@
 import 'reflect-metadata'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
-import { DataSource, EntitySchema } from 'typeorm'
+import { BaseEntity, DataSource, EntitySchema } from 'typeorm'
 import { Model } from '@laratype/database'
 import { Container, depsRegistry, Facade } from '@laratype/core'
 import { bootProviders, HTTP_APP, InternalException, ModelBindingRegistry, ServiceProvider } from '@laratype/support'
-import { Controller, RequestKernel, ResponseKernel, Route } from '../../src/index'
+import { Controller, Request as LaratypeRequest, RequestKernel, ResponseKernel, Route } from '../../src/index'
 
 /** An app booted like `sauf dev`, with the facade application the kernel sets. */
 const boot = () => {
@@ -29,6 +29,16 @@ class Legacy extends Controller {
 }
 
 describe('the 0.5 route model bindings', () => {
+  const bootLegacy = () => {
+    const container = new Container({ deps: depsRegistry })
+    const app = new Hono()
+    container.instance(HTTP_APP, app)
+    Facade.setFacadeApplication(container)
+    new RequestKernel(container).boot()
+    new ResponseKernel(container).boot()
+    return app
+  }
+
   it('Route.bind writes the binding into the app registry and the request resolves it', async () => {
     const { app, registry } = boot()
     const resolver = (value: string) => ({ id: Number(value) })
@@ -107,6 +117,165 @@ describe('the 0.5 route model bindings', () => {
     // "abc" does not fit the numeric key and is answered as a miss before any query
     expect(lookups).toEqual([{ id: '1' }, { id: '999' }])
   })
+
+  it('keeps findOne({ where }) for a plain TypeORM BaseEntity binding with an empty and a populated table (A10 #464)', async () => {
+    const app = bootLegacy()
+    let rows: Array<{ id: string; name: string }> = []
+    const findOneCalls: unknown[] = []
+    const find = vi.fn(async () => rows)
+    class PlainUser extends BaseEntity {
+      declare id: string
+      declare name: string
+    }
+    ;(PlainUser as any).dataSource = {}
+    ;(PlainUser as any).getRepository = () => ({
+      metadata: { primaryColumns: [{ propertyName: 'id' }] },
+      findOne: async (options: { where?: Record<string, unknown> }) => {
+        findOneCalls.push(options)
+        const row = rows.find((entry) => String(entry.id) === String(options.where?.id))
+        return row ? Object.assign(new PlainUser(), row) : null
+      },
+      find,
+      createQueryBuilder: () => ({}),
+    })
+    Route.model('user', PlainUser)
+    class UserController extends Controller {
+      show(_request: unknown, bindings: Record<string, unknown>) {
+        return { user: bindings.user }
+      }
+    }
+    app.get('/legacy/users/:user', RequestKernel.handle({
+      method: 'get',
+      path: '/legacy/users/:user',
+      controller: [UserController, 'show'],
+    }))
+
+    const empty = await app.request('/legacy/users/7')
+    expect(empty.status).toBe(404)
+    expect(await empty.json()).toEqual({ code: 'NOT_FOUND', message: 'Requested resource not found.' })
+    expect(findOneCalls).toEqual([{ where: { id: '7' } }])
+    expect(find).not.toHaveBeenCalled()
+
+    rows = [{ id: '1', name: 'Ada' }, { id: '7', name: 'Grace' }, { id: '8', name: 'Lin' }]
+    findOneCalls.length = 0
+    const hit = await app.request('/legacy/users/7?user=1&user=2')
+    expect(hit.status).toBe(200)
+    expect(await hit.json()).toEqual({ user: { id: '7', name: 'Grace' } })
+    expect(findOneCalls).toEqual([{ where: { id: '7' } }])
+    expect(find).not.toHaveBeenCalled()
+  });
+
+  it('keeps the first primary column lookup for a composite-key Model binding (A10 #464)', async () => {
+    const app = bootLegacy()
+    class CompositeUser extends Model {
+      declare id: number
+      declare tenantId: string
+      declare name: string
+    }
+    const schema = new EntitySchema({
+      name: 'CompositeUser',
+      tableName: 'composite_user',
+      target: CompositeUser,
+      columns: {
+        id: { type: Number, primary: true },
+        tenantId: { type: String, primary: true },
+        name: { type: String },
+      },
+    })
+    const dataSource = new DataSource({
+      type: 'mysql',
+      host: 'localhost',
+      username: 'bench',
+      database: 'bench',
+      entities: [schema],
+      synchronize: false,
+    })
+    await (dataSource as unknown as { buildMetadatas(): Promise<void> }).buildMetadatas()
+    let rows: Array<{ id: number; tenantId: string; name: string }> = []
+    const lookups: unknown[] = []
+    const find = vi.fn(async () => rows)
+    ;(CompositeUser as any).dataSource = {}
+    ;(CompositeUser as any).getRepository = () => ({
+      metadata: dataSource.getMetadata('CompositeUser'),
+      manager: { connection: { driver: { options: { type: 'mysql' } } } },
+      findOne: async (options: { where?: Record<string, unknown> }) => {
+        lookups.push(options.where)
+        const row = rows.find((entry) => String(entry.id) === String(options.where?.id))
+        return row ? Object.assign(new CompositeUser(), row) : null
+      },
+      find,
+    })
+    Route.model('user', CompositeUser)
+    class UserController extends Controller {
+      show(_request: unknown, bindings: Record<string, unknown>) {
+        return { user: bindings.user }
+      }
+    }
+    app.get('/legacy/users/:user', RequestKernel.handle({
+      method: 'get',
+      path: '/legacy/users/:user',
+      controller: [UserController, 'show'],
+    }))
+
+    const empty = await app.request('/legacy/users/7')
+    expect(empty.status).toBe(404)
+    expect(lookups).toEqual([{ id: '7' }])
+    expect(find).not.toHaveBeenCalled()
+
+    rows = [
+      { id: 7, tenantId: 't1', name: 'Ada' },
+      { id: 8, tenantId: 't2', name: 'Grace' },
+    ]
+    lookups.length = 0
+    const hit = await app.request('/legacy/users/7')
+    expect(hit.status).toBe(200)
+    expect(await hit.json()).toEqual({ user: { id: 7, tenantId: 't1', name: 'Ada' } })
+    expect(lookups).toEqual([{ id: '7' }])
+    expect(find).not.toHaveBeenCalled()
+  });
+
+  it('answers 404 without a lookup when a request class hands an array as the route param (A10 #464)', async () => {
+    const app = bootLegacy()
+    class ArrayUser extends Model {
+      declare id: number
+    }
+    let rows: Array<{ id: number }> = []
+    const find = vi.fn(async () => rows)
+    const findOne = vi.fn(async () => rows[0] ?? null)
+    ;(ArrayUser as any).dataSource = {}
+    ;(ArrayUser as any).find = find
+    ;(ArrayUser as any).findOne = findOne
+    ;(ArrayUser as any).getRepository = () => ({
+      metadata: { primaryColumns: [{ propertyName: 'id' }] },
+    })
+    Route.model('user', ArrayUser)
+    class ArrayParamRequest extends LaratypeRequest {
+      override param(_key?: string): any {
+        return { user: ['1', '7'] }
+      }
+    }
+    class UserController extends Controller {
+      show(_request: unknown, bindings: Record<string, unknown>) {
+        return { user: bindings.user }
+      }
+    }
+    app.get('/legacy/users/:user', RequestKernel.handle({
+      method: 'get',
+      path: '/legacy/users/:user',
+      controller: [UserController, 'show'],
+      request: ArrayParamRequest,
+    }))
+
+    const empty = await app.request('/legacy/users/7')
+    expect(empty.status).toBe(404)
+    expect(await empty.json()).toEqual({ code: 'NOT_FOUND', message: 'Requested resource not found.' })
+    rows = [{ id: 1 }, { id: 7 }]
+    const populated = await app.request('/legacy/users/7')
+    expect(populated.status).toBe(404)
+    expect(await populated.json()).toEqual({ code: 'NOT_FOUND', message: 'Requested resource not found.' })
+    expect(find).not.toHaveBeenCalled()
+    expect(findOne).not.toHaveBeenCalled()
+  });
 
   it('a bare bootProviders() boot writes the binder the request path reads', async () => {
     // No Serve and no manual setFacadeApplication(): the bare boot supplies the facade application

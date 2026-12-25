@@ -193,8 +193,18 @@ export default class Request extends AppServiceProvider {
           if(!primaryKey) {
             throw new InternalException(`Model ${modelClass.name} does not have a primary key defined.`)
           }
-          
-          modelInstance = await modelClass.find(paramValue);
+          // Route binders already tell a Laratype model by its static findByRouteKey; only those have the guarded
+          // find(id) by primary key. A plain TypeORM BaseEntity keeps findOne(where), and a composite-key Model keeps
+          // the 0.5 lookup by its first primary column (its primaryKey getter refuses a composite key).
+          const isLaratypeModel = typeof modelClass.findByRouteKey === "function";
+          const compositeKey = isLaratypeModel && (modelClass.getRepository().metadata.primaryColumns?.length ?? 0) > 1;
+          if (Array.isArray(paramValue)) {
+            modelInstance = null;
+          } else if (isLaratypeModel && !compositeKey) {
+            modelInstance = await modelClass.find(paramValue);
+          } else {
+            modelInstance = await modelClass.findOne({ where: { [primaryKey]: paramValue } });
+          }
           
         }
         else {
