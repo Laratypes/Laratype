@@ -54,7 +54,6 @@ const isLookupValue = (value: unknown): value is string | boolean | number =>
 interface PrimaryColumn {
   propertyName: string;
   propertyPath?: string;
-  type?: unknown;
 }
 
 /** The slice of a model a token lookup and the rehash update need: its name and its primary columns. */
@@ -75,46 +74,6 @@ interface TokenLookupModel extends PrimaryKeyModel {
   findOneBy?(where: Record<string, unknown>): Promise<unknown>;
 }
 
-/** The string-like primary key driver types: a numeric token id on one of these is looked up as `String(id)`. */
-const STRING_KEY_TYPES: ReadonlySet<string> = new Set([
-  "char",
-  "character",
-  "nchar",
-  "native character",
-  "national char",
-  "varchar",
-  "character varying",
-  "varying character",
-  "char varying",
-  "nvarchar",
-  "national varchar",
-  "varchar2",
-  "nvarchar2",
-  "text",
-  "tinytext",
-  "mediumtext",
-  "longtext",
-  "ntext",
-  "clob",
-  "nclob",
-  "citext",
-  "alphanum",
-  "shorttext",
-  "long",
-  "string",
-  "uuid",
-  "uniqueidentifier",
-  "enum",
-  "simple-enum",
-  "set",
-]);
-
-/** Whether the primary key column stores a string-like value. */
-const hasStringKey = (model: TokenLookupModel): boolean => {
-  const type = model.getRepository().metadata?.primaryColumns?.[0]?.type;
-  return type === String || (typeof type === "string" && STRING_KEY_TYPES.has(type.toLowerCase()));
-};
-
 /** The primary key's property name: a model without one cannot be loaded by a token, so it is a configuration error. */
 const primaryKeyOf = (model: PrimaryKeyModel): string => {
   const primaryKey = ModelManagement.getPrimaryKeyFromModel(model);
@@ -125,23 +84,33 @@ const primaryKeyOf = (model: PrimaryKeyModel): string => {
 };
 
 /**
- * Looks a model up by a token id through the public `find(id)`: a numeric id on a string-like primary key becomes
- * `String(id)`; a bigint on a string-like primary key becomes `String(id)` too. An id that cannot be a key (a
- * non-finite number, boolean, object, array, null or undefined) answers `false` before any query; a key that does not
- * fit the column resolves `null` from `find(id)` (a miss, no query); a database error rejects out of `find(id)`
- * unchanged.
+ * Looks a model up by a token id through the public `find(id)`: the id is tried as given first, and only when that
+ * resolves `null` and the id is a finite number, the model is looked up again as `String(id)`. An id that cannot be a
+ * key (a non-finite number, boolean, object, array, null or undefined) answers `false` before any query; a database
+ * error rejects out of `find(id)` unchanged.
  */
 const findUserByKey = async <T>(model: TokenLookupModel, id: unknown): Promise<T | false> => {
   const primaryKey = primaryKeyOf(model);
   if (typeof id !== "string" && typeof id !== "number" && typeof id !== "bigint") return false;
   if (typeof id === "number" && !Number.isFinite(id)) return false;
-  const key = typeof id === "string" ? id : hasStringKey(model) ? String(id) : id;
   const find = model.find;
   if (typeof find === "function") {
-    return ((await find.call(model, key)) as T) ?? false;
+    const user = (await find.call(model, id)) as T | null | undefined;
+    if (user) return user;
+    if (typeof id === "number") {
+      const byString = (await find.call(model, String(id))) as T | null | undefined;
+      if (byString) return byString;
+    }
+    return false;
   }
   if (typeof model.findOneBy === "function") {
-    return ((await model.findOneBy.call(model, { [primaryKey]: key })) as T) ?? false;
+    const user = (await model.findOneBy.call(model, { [primaryKey]: id })) as T | null | undefined;
+    if (user) return user;
+    if (typeof id === "number") {
+      const byString = (await model.findOneBy.call(model, { [primaryKey]: String(id) })) as T | null | undefined;
+      if (byString) return byString;
+    }
+    return false;
   }
   return false;
 };

@@ -141,6 +141,35 @@ describe('TokenGuard.verify() primary-key lookup types (A10)', () => {
     expect(controls.StringUser.lookups[0]?.where).toEqual({ id: '7' })
   })
 
+  it('tries find(id) first and retries find(String(id)) only after a null finite numeric id', async () => {
+    const stringFind = vi.spyOn(StringUser, 'find')
+    const numericFind = vi.spyOn(NumericUser, 'find')
+    try {
+      controls.NumericUser.row = Object.assign(new NumericUser(), { id: 7, email: 'grace@example.test' })
+      await guardFor(NumericUser).verify(signToken(7, 'NumericUser'))
+      expect(numericFind.mock.calls.map(([id]) => id)).toEqual([7])
+
+      numericFind.mockClear()
+      controls.NumericUser.row = Object.assign(new NumericUser(), { id: 7, email: 'grace@example.test' })
+      await guardFor(NumericUser).verify(signToken('7', 'NumericUser'))
+      expect(numericFind.mock.calls.map(([id]) => id)).toEqual(['7'])
+
+      numericFind.mockClear()
+      controls.NumericUser.row = null
+      await expect(guardFor(NumericUser).verify(signToken(7, 'NumericUser'))).resolves.toBe(false)
+      expect(numericFind.mock.calls.map(([id]) => id)).toEqual([7, '7'])
+
+      controls.StringUser.row = Object.assign(new StringUser(), { id: '7', email: 'ada@example.test' })
+      await guardFor(StringUser).verify(signToken(7, 'StringUser'))
+      expect(stringFind.mock.calls.map(([id]) => id)).toEqual([7, '7'])
+      expect(controls.StringUser.lookups).toHaveLength(1)
+      expect(controls.StringUser.lookups[0]?.where).toEqual({ id: '7' })
+    } finally {
+      stringFind.mockRestore()
+      numericFind.mockRestore()
+    }
+  })
+
   it('keeps a decimal string token id on a numeric key (no token record)', async () => {
     controls.NumericUser.row = Object.assign(new NumericUser(), { id: 7, email: 'grace@example.test' })
     const guard = guardFor(NumericUser)
