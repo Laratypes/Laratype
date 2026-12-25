@@ -42,7 +42,7 @@
     "typeorm": "^0.3.31"
   },
   "devDependencies": {
-    "mysql2": "^3.24.6",
+    "mysql2": "^3.26.6",
     "typeorm": "^0.3.31"
   },
   "files": [
