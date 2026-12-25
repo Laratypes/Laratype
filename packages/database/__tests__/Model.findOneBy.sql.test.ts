@@ -697,12 +697,16 @@ describe("Model.findOneBy() where shapes over real SQL (A9)", () => {
     expect(lastSql()).toContain("X'01'");
   });
 
-  it("takes only a finite number for a row-count operator on a to-many relation (A10)", async () => {
-    for (const operator of [LessThan(5), MoreThan(1.5), LessThanOrEqual(0), MoreThanOrEqual(-1)]) {
+  it("takes only a safe integer for a row-count operator on a to-many relation (A10)", async () => {
+    for (const operator of [LessThan(5), MoreThan(0), LessThanOrEqual(-1), MoreThanOrEqual(Number.MAX_SAFE_INTEGER)]) {
       await expect(SqlPost.findOneBy({ comments: operator } as never)).resolves.toBeNull();
       expect(lastSql()).toContain("COUNT(*)");
     }
     for (const operator of [
+      LessThan(1.5),
+      MoreThan(1e21),
+      LessThan(Number.NaN),
+      LessThan(Number.POSITIVE_INFINITY),
       LessThan("5"),
       LessThan(5n),
       LessThan(true),
@@ -711,7 +715,7 @@ describe("Model.findOneBy() where shapes over real SQL (A9)", () => {
       MoreThanOrEqual("1"),
     ]) {
       const message = await refusedMessage(SqlPost.findOneBy({ comments: operator } as never));
-      expect(message).toContain('a row-count operator on "comments" takes a finite number');
+      expect(message).toContain('a row-count operator on "comments" takes a safe integer');
     }
   });
 });

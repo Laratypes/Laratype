@@ -248,29 +248,31 @@ const scalarFits = (value: ScalarValue, kind: Exclude<ColumnKind, "json">): bool
 };
 
 /**
- * The one internal rule to decide whether a value fits a column (A10 #464, docs/v1/database.md › Model).
- * A transformer column applies `transformer.to` first and runs the same rule for the database type; the returned
- * `value` is the transformed value, while a caller that hands the value to TypeORM's `find` keeps the original so
- * TypeORM applies `to` once. A non-scalar result on a non-json column is refused; a json column owns its value.
- * Binary and unknown driver types keep A9's behaviour (any scalar; `Uint8Array` is checked by the caller).
+ * Checks a value already in the column's database representation (no `transformer.to`): the rule for the column's
+ * driver type family. Binary and unknown types take any scalar (`Uint8Array` on a binary column), json owns its value.
  */
-export const fitColumnValue = (value: unknown, column: ColumnMetadata): ColumnValueFit => {
+export const fitColumnDatabaseValue = (value: unknown, column: ColumnMetadata): ColumnValueFit => {
   const kind = columnKind(column);
-  if (column.transformer !== undefined) {
-    const transformed = transformTo(column.transformer, value);
-    if (kind === "json") return { ok: true, value: transformed };
-    if (kind === "binary" && transformed instanceof Uint8Array) return { ok: true, value: transformed };
-    if (!isScalarValue(transformed)) {
-      return { ok: false, reason: "non-scalar", value: transformed };
-    }
-    return scalarFits(transformed, kind)
-      ? { ok: true, value: transformed }
-      : { ok: false, reason: kind as ColumnValueReason, value: transformed };
-  }
   if (kind === "json") return { ok: true, value };
   if (kind === "binary" && value instanceof Uint8Array) return { ok: true, value };
   if (!isScalarValue(value)) return { ok: false, reason: "non-scalar", value };
   return scalarFits(value, kind)
     ? { ok: true, value }
     : { ok: false, reason: kind as ColumnValueReason, value };
+};
+
+/**
+ * The one internal rule to decide whether a value fits a column (A10 #464, docs/v1/database.md › Model).
+ * A transformer column applies `transformer.to` first and checks the result with `fitColumnDatabaseValue()`; the
+ * returned `value` is the transformed value, while a caller that hands the value to TypeORM's `find` keeps the
+ * original so TypeORM applies `to` once. A non-scalar result on a non-json column is refused; a json column owns its
+ * value. Binary and unknown driver types keep A9's behaviour (any scalar; `Uint8Array` is checked by the caller).
+ */
+export const fitColumnValue = (value: unknown, column: ColumnMetadata): ColumnValueFit => {
+  if (column.transformer !== undefined) {
+    const transformed = transformTo(column.transformer, value);
+    if (isJsonColumn(column)) return { ok: true, value: transformed };
+    return fitColumnDatabaseValue(transformed, column);
+  }
+  return fitColumnDatabaseValue(value, column);
 };

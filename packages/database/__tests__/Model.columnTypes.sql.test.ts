@@ -5,15 +5,20 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   And,
   Any,
+  ArrayContainedBy,
+  ArrayContains,
+  ArrayOverlap,
   Between,
   DataSource,
   EntitySchema,
   Equal,
   FindOperator,
   In,
+  IsNull,
   Like,
   Not,
   Or,
+  Raw,
   type SelectQueryBuilder,
 } from "typeorm";
 import { format } from "mysql2";
@@ -24,9 +29,51 @@ const toNumberFromDecimal = {
   from: (value: unknown) => (value === null || value === undefined ? value : String(value)),
 };
 
+let prefixToCalls = 0;
+
 const prefixTransformer = {
-  to: (value: unknown) => (typeof value === "string" ? `x${value}` : value),
+  to: (value: unknown) => {
+    prefixToCalls++;
+    return typeof value === "string" ? `x${value}` : value;
+  },
   from: (value: unknown) => value,
+};
+
+let arrayToCalls = 0;
+
+const arrayPrefixTransformer = {
+  to: (value: unknown) => {
+    arrayToCalls++;
+    if (!Array.isArray(value)) throw new TypeError("array transformer expects an array");
+    return value.map((entry) => (typeof entry === "string" ? `x${entry}` : entry));
+  },
+  from: (value: unknown) => value,
+};
+
+const brokenArrayTransformer = {
+  to: () => "not-an-array",
+  from: (value: unknown) => value,
+};
+
+let strictToCalls = 0;
+
+const strictStringTransformer = {
+  to: (value: unknown) => {
+    strictToCalls++;
+    if (typeof value !== "string") throw new TypeError("expected a string");
+    return `x${value}`;
+  },
+  from: (value: unknown) => value,
+};
+
+let itemToCalls = 0;
+
+const itemTransformer = {
+  to: (value: unknown) => {
+    itemToCalls++;
+    return typeof value === "string" ? `item-${value}` : value;
+  },
+  from: (value: unknown) => (typeof value === "string" ? value.replace(/^item-/, "") : value),
 };
 
 const toObject = {
@@ -68,6 +115,9 @@ class TypeUser extends Model {
   declare unknownValue: number;
   declare transformedValue: number;
   declare transformedString: string;
+  declare arrayTransform: unknown;
+  declare brokenArray: unknown;
+  declare strictString: string;
   declare toObject: unknown;
   declare toNumberOnString: unknown;
   declare toTextOnNumber: unknown;
@@ -82,6 +132,15 @@ class ShadowAccount extends Model {
 class ShadowThing extends Model {
   declare id: number;
   declare owner: ShadowAccount;
+}
+
+class TransformedTarget extends Model {
+  declare id: string;
+}
+
+class TransformedOwner extends Model {
+  declare id: number;
+  declare target: TransformedTarget;
 }
 
 const userSchema = new EntitySchema({
@@ -112,6 +171,9 @@ const userSchema = new EntitySchema({
     unknownValue: { type: "year" },
     transformedValue: { type: "decimal", precision: 10, scale: 2, transformer: toNumberFromDecimal },
     transformedString: { type: String, transformer: prefixTransformer },
+    arrayTransform: { type: String, transformer: arrayPrefixTransformer },
+    brokenArray: { type: String, transformer: brokenArrayTransformer },
+    strictString: { type: String, transformer: strictStringTransformer },
     toObject: { type: String, transformer: toObject },
     toNumberOnString: { type: String, transformer: toNumberOnString },
     toTextOnNumber: { type: Number, transformer: toTextOnNumber },
@@ -151,6 +213,31 @@ const shadowThingSchema = new EntitySchema({
   },
 });
 
+const transformedTargetSchema = new EntitySchema({
+  name: "TransformedTarget",
+  tableName: "transformed_target",
+  target: TransformedTarget,
+  columns: {
+    id: { type: String, primary: true, transformer: itemTransformer },
+  },
+});
+
+const transformedOwnerSchema = new EntitySchema({
+  name: "TransformedOwner",
+  tableName: "transformed_owner",
+  target: TransformedOwner,
+  columns: {
+    id: { type: Number, primary: true },
+  },
+  relations: {
+    target: {
+      type: "many-to-one",
+      target: "TransformedTarget",
+      joinColumn: { name: "targetId", referencedColumnName: "id" },
+    },
+  },
+});
+
 const queries: SelectQueryBuilder<unknown>[] = [];
 let dataSource: DataSource;
 
@@ -186,17 +273,23 @@ beforeAll(async () => {
     host: "localhost",
     username: "bench",
     database: "bench",
-    entities: [userSchema, shadowAccountSchema, shadowThingSchema],
+    entities: [userSchema, shadowAccountSchema, shadowThingSchema, transformedTargetSchema, transformedOwnerSchema],
     synchronize: false,
   });
   await (dataSource as unknown as { buildMetadatas(): Promise<void> }).buildMetadatas();
   attach(TypeUser);
   attach(ShadowAccount);
   attach(ShadowThing);
+  attach(TransformedTarget);
+  attach(TransformedOwner);
 });
 
 beforeEach(() => {
   queries.length = 0;
+  prefixToCalls = 0;
+  arrayToCalls = 0;
+  strictToCalls = 0;
+  itemToCalls = 0;
 });
 
 afterAll(async () => {
@@ -393,8 +486,140 @@ describe("Model.findOneBy() column value types over real SQL (A10)", () => {
     }
     const jsonMessage = await refusedMessage(TypeUser.findOneBy({ jsonValue: graph } as never));
     expect(jsonMessage).toContain("more than 10000 objects");
-    const transformerMessage = await refusedMessage(TypeUser.findOneBy({ transformedValue: graph } as never));
+
+    // And / Or are refused on a transformer column, but each visited transformer operator still counts toward the
+    // node budget when shared across many branches.
+    const transformerAnd = await refusedMessage(
+      TypeUser.findOneBy({ transformedValue: And(Equal("1"), Not("2")) } as never),
+    );
+    expect(transformerAnd).toContain('And() and Or() are not supported on transformer column "transformedValue"');
+    const branch = { transformedValue: Equal("1") };
+    const sharedBranches = new Array(5001).fill(branch);
+    const transformerMessage = await refusedMessage(TypeUser.findOneBy(sharedBranches as never));
     expect(transformerMessage).toContain("more than 10000 objects");
+  });
+
+  it("refuses And() and Or() on a transformer column with its own diagnostic, keeping Not() with one operator", async () => {
+    for (const operator of [
+      And(Equal("a"), Equal("b")),
+      Or(Equal("a"), Equal("b")),
+      Not(And(Equal("a"), Equal("b"))),
+    ]) {
+      const message = await refusedMessage(TypeUser.findOneBy({ transformedString: operator } as never));
+      expect(message).toContain('And() and Or() are not supported on transformer column "transformedString"');
+      expect(message).toContain("combine separate conditions or use Not() with one operator");
+    }
+    expect(queries).toEqual([]);
+
+    await expect(TypeUser.findOneBy({ transformedString: Not(Equal("ada")) } as never)).resolves.toBeNull();
+    const notEqualSql = lastSql();
+    expect(notEqualSql).toContain("NOT(");
+    expect(notEqualSql).toContain("'xada'");
+    expect(notEqualSql).not.toContain("xxada");
+    await expect(TypeUser.findOneBy({ transformedString: Not("ada") } as never)).resolves.toBeNull();
+    expect(lastSql()).toContain("'xada'");
+    expect(lastSql()).not.toContain("xxada");
+  });
+
+  it("checks IsNull(), Raw(fn, params) and Raw(sql) on a transformer column", async () => {
+    await expect(TypeUser.findOneBy({ strictString: IsNull() } as never)).resolves.toBeNull();
+    expect(lastSql()).toContain("`strictString` IS NULL");
+    expect(strictToCalls).toBe(0);
+
+    await expect(
+      TypeUser.findOneBy({ transformedString: Raw((alias) => `LOWER(${alias}) = :value`, { value: "ada" }) } as never),
+    ).resolves.toBeNull();
+    expect(lastSql()).toContain("LOWER(`TypeUser`.`transformedString`) = 'ada'");
+    expect(prefixToCalls).toBe(0);
+
+    await expect(
+      TypeUser.findOneBy({ transformedString: Raw((alias) => `LOWER(${alias}) = 'x'`) } as never),
+    ).resolves.toBeNull();
+    expect(lastSql()).toContain("LOWER(`TypeUser`.`transformedString`) = 'x'");
+    expect(prefixToCalls).toBe(0);
+
+    const rawSqlMessage = await refusedMessage(
+      TypeUser.findOneBy({ transformedString: Raw("LOWER(transformedString) = 'ada'") } as never),
+    );
+    expect(rawSqlMessage).toContain('Raw(sql) is not supported on transformer column "transformedString"');
+    expect(rawSqlMessage).toContain("use Raw((alias) => ...) or Raw((alias) => ..., parameters)");
+    expect(queries).toHaveLength(3);
+  });
+
+  it("passes TypeORM a copy of an operator on a transformer column so one operator works for two queries", async () => {
+    const equal = Equal("ada");
+    await expect(TypeUser.findOneBy({ transformedString: equal } as never)).resolves.toBeNull();
+    const firstSql = lastSql();
+    await expect(TypeUser.findOneBy({ transformedString: equal } as never)).resolves.toBeNull();
+    const secondSql = lastSql();
+    for (const sql of [firstSql, secondSql]) {
+      expect(sql).toContain("'xada'");
+      expect(sql).not.toContain("xxada");
+    }
+    expect(equal.value).toBe("ada");
+
+    const negated = Not(Equal("ada"));
+    await expect(TypeUser.findOneBy({ transformedString: negated } as never)).resolves.toBeNull();
+    const firstNegated = lastSql();
+    await expect(TypeUser.findOneBy({ transformedString: negated } as never)).resolves.toBeNull();
+    const secondNegated = lastSql();
+    for (const sql of [firstNegated, secondNegated]) {
+      expect(sql).toContain("'xada'");
+      expect(sql).not.toContain("xxada");
+    }
+    expect(negated.child?.value).toBe("ada");
+  });
+
+  it("applies an array transformer once to the whole array for Any and the array operators", async () => {
+    const operators = [
+      ["Any", (values: unknown[]) => Any(values)],
+      ["ArrayContains", (values: unknown[]) => ArrayContains(values)],
+      ["ArrayContainedBy", (values: unknown[]) => ArrayContainedBy(values)],
+      ["ArrayOverlap", (values: unknown[]) => ArrayOverlap(values)],
+    ] as const;
+    for (const [name, build] of operators) {
+      arrayToCalls = 0;
+      await expect(
+        TypeUser.findOneBy({ arrayTransform: build(["a", "b"]) } as never),
+        name,
+      ).resolves.toBeNull();
+      const sql = lastSql();
+      expect(sql, name).toContain("'xa'");
+      expect(sql, name).toContain("'xb'");
+      expect(arrayToCalls, name).toBe(2);
+    }
+
+    arrayToCalls = 0;
+    const message = await refusedMessage(TypeUser.findOneBy({ arrayTransform: Any(["a", 42]) } as never));
+    expect(message).toContain('"arrayTransform" is a string column: pass String(value), got number');
+    expect(arrayToCalls).toBe(1);
+
+    const broken = await refusedMessage(TypeUser.findOneBy({ brokenArray: Any(["a"]) } as never));
+    expect(broken).toContain('transformer for "brokenArray" returned string: an array operator needs an array result');
+  });
+
+  it("applies a referenced column transformer once to scalar, entity and key object relation operator values", async () => {
+    await expect(TransformedOwner.findOneBy({ target: Equal("7") } as never)).resolves.toBeNull();
+    expect(lastSql()).toContain("`targetId` = 'item-7'");
+    expect(itemToCalls).toBe(1);
+
+    itemToCalls = 0;
+    const entity = Object.assign(new TransformedTarget(), { id: "7" });
+    await expect(TransformedOwner.findOneBy({ target: Equal(entity) } as never)).resolves.toBeNull();
+    expect(lastSql()).toContain("`targetId` = 'item-7'");
+    expect(itemToCalls).toBe(1);
+
+    itemToCalls = 0;
+    await expect(TransformedOwner.findOneBy({ target: Equal({ id: "7" }) } as never)).resolves.toBeNull();
+    expect(lastSql()).toContain("`targetId` = 'item-7'");
+    expect(itemToCalls).toBe(1);
+
+    itemToCalls = 0;
+    await expect(TransformedOwner.findOneBy({ target: In(["7", "8"]) } as never)).resolves.toBeNull();
+    const inSql = lastSql();
+    expect(inSql).toContain("'item-7'");
+    expect(inSql).toContain("'item-8'");
+    expect(itemToCalls).toBe(2);
   });
 
   it("refuses an operator inside a relation array and points to the relation key itself", async () => {

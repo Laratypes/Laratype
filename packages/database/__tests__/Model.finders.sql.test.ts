@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { DataSource, EntitySchema, type SelectQueryBuilder } from "typeorm";
 import { format } from "mysql2";
 import Model from "../src/eloquent/Model";
+import ModelNotFoundException from "../src/exceptions/ModelNotFoundException";
 
 class FinderUser extends Model {
   declare id: number;
@@ -12,6 +13,12 @@ class FinderUser extends Model {
   declare age: number;
   declare isActive: boolean;
   declare createdAt: Date;
+}
+
+class BigKey extends Model {
+  declare id: number;
+  declare snowflake: string;
+  static override readonly routeKeyName = "snowflake";
 }
 
 const userSchema = new EntitySchema({
@@ -24,6 +31,16 @@ const userSchema = new EntitySchema({
     age: { type: Number },
     isActive: { type: Boolean },
     createdAt: { type: Date },
+  },
+});
+
+const bigKeySchema = new EntitySchema({
+  name: "BigKey",
+  tableName: "big_key",
+  target: BigKey,
+  columns: {
+    id: { type: Number, primary: true },
+    snowflake: { type: "bigint" },
   },
 });
 
@@ -53,7 +70,7 @@ beforeAll(async () => {
     host: "localhost",
     username: "bench",
     database: "bench",
-    entities: [userSchema],
+    entities: [userSchema, bigKeySchema],
     synchronize: false,
   });
   await (dataSource as unknown as { buildMetadatas(): Promise<void> }).buildMetadatas();
@@ -155,6 +172,22 @@ beforeAll(async () => {
     },
   };
   (FinderUser as unknown as { getRepository: () => unknown }).getRepository = () => stub;
+  const bigRepository = dataSource.getRepository<BigKey>(BigKey.name);
+  const bigStub = {
+    metadata: bigRepository.metadata,
+    manager: bigRepository.manager,
+    findOne: async (options?: unknown) => {
+      calls.push({ method: "BigKey.findOne", args: [options] });
+      queries.push(bigRepository.createQueryBuilder(BigKey.name).setFindOptions(options as never));
+      return null;
+    },
+    findOneBy: async (where: unknown) => {
+      calls.push({ method: "BigKey.findOneBy", args: [where] });
+      queries.push(bigRepository.createQueryBuilder(BigKey.name).setFindOptions({ where } as never));
+      return null;
+    },
+  };
+  (BigKey as unknown as { getRepository: () => unknown }).getRepository = () => bigStub;
 });
 
 beforeEach(() => {
@@ -259,7 +292,7 @@ describe("Model finders run the where guard over real SQL (A10)", () => {
     expect(lastSql()).not.toContain("WHERE");
   });
 
-  it("guards find(id) through the same findOne where guard", async () => {
+  it("guards find(id) through the same findOne where guard, and a key that does not fit is a miss", async () => {
     await expect(FinderUser.find(1)).resolves.toBeNull();
     expect(lastSql()).toContain("`id` = 1");
     // A plain decimal string is kept as a string parameter for TypeORM; the database compares it numerically
@@ -270,11 +303,55 @@ describe("Model finders run the where guard over real SQL (A10)", () => {
     queries.length = 0;
     calls.length = 0;
     for (const id of ["ada", "1e3"]) {
-      const message = await refusalMessage(() => FinderUser.find(id));
-      expect(message).toContain('"id" is a numeric column');
+      await expect(FinderUser.find(id)).resolves.toBeNull();
     }
     expect(queries).toEqual([]);
     expect(calls).toEqual([]);
+
+    const failure = await FinderUser.findOrFail("ada").catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(ModelNotFoundException);
+    expect((failure as ModelNotFoundException).message).toBe("No query results for model [FinderUser] ada");
+    expect(queries).toEqual([]);
+    expect(calls).toEqual([]);
+    // An explicit where keeps the refusal
+    expect(await refusalMessage(() => FinderUser.findOne({ where: { id: "ada" } } as never))).toContain(
+      '"id" is a numeric column',
+    );
+    expect(await refusalMessage(() => FinderUser.findOneBy({ id: "ada" } as never))).toContain(
+      '"id" is a numeric column',
+    );
+    expect(queries).toEqual([]);
+  });
+
+  it("resolves a bigint route key that does not fit as a miss, keeping a plain decimal string", async () => {
+    await expect(BigKey.findByRouteKey("abc")).resolves.toBeNull();
+    await expect(BigKey.findByRouteKey("1e3")).resolves.toBeNull();
+    expect(queries).toEqual([]);
+    expect(calls).toEqual([]);
+
+    await expect(BigKey.findByRouteKey("123456789012345")).resolves.toBeNull();
+    expect(lastSql()).toContain("`snowflake` = '123456789012345'");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("lets a real repository error surface for find(id) and findByRouteKey", async () => {
+    const userRepository = (FinderUser as unknown as { getRepository: () => { findOne: unknown } }).getRepository();
+    const bigRepository = (BigKey as unknown as { getRepository: () => { findOne: unknown } }).getRepository();
+    const userFindOne = userRepository.findOne;
+    const bigFindOne = bigRepository.findOne;
+    userRepository.findOne = async () => {
+      throw new Error("database is down");
+    };
+    bigRepository.findOne = async () => {
+      throw new Error("database is down");
+    };
+    try {
+      await expect(FinderUser.find(1)).rejects.toThrow("database is down");
+      await expect(BigKey.findByRouteKey("123")).rejects.toThrow("database is down");
+    } finally {
+      userRepository.findOne = userFindOne;
+      bigRepository.findOne = bigFindOne;
+    }
   });
 
   it("refuses undefined, null, {} and [] for every ...By form and options where, and keeps an omitted where", async () => {
@@ -317,6 +394,38 @@ describe("Model finders run the where guard over real SQL (A10)", () => {
         expect(message, `${method} ${String(where)}`).toContain(empty);
       }
     }
+  });
+
+  it("rejects instead of throwing synchronously for every guarded finder and aggregate", async () => {
+    const cases: [string, () => Promise<unknown>][] = [
+      ["findOneBy", () => FinderUser.findOneBy({} as never)],
+      ["findBy", () => FinderUser.findBy({} as never)],
+      ["findOneByOrFail", () => FinderUser.findOneByOrFail({} as never)],
+      ["existsBy", () => FinderUser.existsBy({} as never)],
+      ["countBy", () => FinderUser.countBy({} as never)],
+      ["findAndCountBy", () => FinderUser.findAndCountBy({} as never)],
+      ["find", () => FinderUser.find({ where: {} } as never)],
+      ["exists", () => FinderUser.exists({ where: {} } as never)],
+      ["count", () => FinderUser.count({ where: {} } as never)],
+      ["findOne", () => FinderUser.findOne({ where: {} } as never)],
+      ["findOneOrFail", () => FinderUser.findOneOrFail({ where: {} } as never)],
+      ["findAndCount", () => FinderUser.findAndCount({ where: {} } as never)],
+      ["sum", () => FinderUser.sum("age", {} as never)],
+      ["average", () => FinderUser.average("age", {} as never)],
+      ["minimum", () => FinderUser.minimum("age", {} as never)],
+      ["maximum", () => FinderUser.maximum("age", {} as never)],
+    ];
+    for (const [name, run] of cases) {
+      let pending!: Promise<unknown>;
+      expect(() => {
+        pending = run();
+      }, name).not.toThrow();
+      const caught = await pending.catch((error: unknown) => error);
+      expect(caught, name).toBeInstanceOf(Error);
+      expect((caught as Error).message, name).toContain("takes at least one condition");
+    }
+    expect(queries).toEqual([]);
+    expect(calls).toEqual([]);
   });
 
   it("refuses edge inputs through the shared rewrite on the inherited finders", async () => {
