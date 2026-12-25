@@ -666,7 +666,7 @@ export default defineContract<Prefix>()({
   Domain errors therefore live in `_errors.ts` or outside the tree.
 - **Index files:** `users.ts` and `users/index.ts` are equivalent. Both give `/api/users` and `api.users`. Having both is a scan error. A root `index.ts` has no name and is a scan error.
 - **Unique names:** `[x]` folders are dropped from names, so `users/posts.ts` and `users/[user]/posts.ts` would both be `api.users.posts` (`users.posts.*`). Two contracts with the same client or route name are a scan error.
-- **Param folders:** `[name]` only, where `name` is an identifier; optional and rest param folders (`[x?]`, `[[x]]`, `[...x]`) are scan errors. An optional folder is refused because Hono expands an optional param only as the last path segment and a folder param is always followed by the contract file's segment or the endpoint path, so an optional param stays a trailing `:x?` in the endpoint path ([Path params](#path-params)); rest has no folder syntax either, since a `*` wildcard in the endpoint path adds no param.
+- **Param folders:** `[name]` only, where `name` is an identifier; optional and rest param folders (`[x?]`, `[[x]]`, `[...x]`) are scan errors. An optional folder is refused because a folder applies to every route under it, and any segment after the param puts it mid-path, where Hono does not expand an optional param, so an optional param stays a trailing `:x?` in the endpoint path ([Path params](#path-params)); rest has no folder syntax either, since a `*` wildcard in the endpoint path adds no param.
 - **Names:** folder and file names use letters, digits, `_` and `-`. A `.` in a file name is a scan error.
 - **Versioning:** through folders. `app/api/v1/users.ts` gives `/api/v1/users` and `api.v1.users`.
 - **Route names:** the folder names plus the endpoint key, for example `users.posts.update` ([defineApi and route names](#defineapi-and-route-names), [URL builder](#url-builder)).
@@ -688,7 +688,7 @@ export type ScopePrefix = ContractPrefix<'/api/users/:user', [typeof import('../
 - **Cost:** hybrid mode is no longer build-free. Types for a new or renamed folder appear once `sauf dev` or `sauf types:generate` has run.
 
 ### Open questions
-- Resolved: no folder syntax for optional params; Hono expands an optional param only as the last path segment and a folder param is always followed by more of the path, so an optional param stays a trailing `:x?` in the endpoint path ([#244](https://github.com/Laratypes/Laratype/issues/244)).
+- Resolved: no folder syntax for optional params; a folder applies to every route under it, and any segment after the param puts it mid-path, where Hono does not expand an optional param, so an optional param stays a trailing `:x?` in the endpoint path ([#244](https://github.com/Laratypes/Laratype/issues/244)).
 
 ### Acceptance
 [#228 Done when](https://github.com/Laratypes/Laratype/issues/228) · [#133 Done when](https://github.com/Laratypes/Laratype/issues/133) · [#142 Done when](https://github.com/Laratypes/Laratype/issues/142)

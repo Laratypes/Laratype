@@ -90,9 +90,9 @@ interface Segment {
 }
 
 /**
- * The scan error of a bracketed folder that is not `[name]` (docs/v1/contract.md › Contract folder tree): Hono expands
- * an optional param only as the last path segment, and a folder param is always followed by more of the path, so an
- * optional folder would be mid-path and lose the param (or 404). A `*` wildcard adds no param, so rest has no syntax.
+ * The scan error of a bracketed folder that is not `[name]` (docs/v1/contract.md › Contract folder tree): a folder
+ * applies to every route under it, and any segment after the param puts it mid-path, where Hono does not expand an
+ * optional param, so the param would be lost (or 404). A `*` wildcard adds no param, so rest has no syntax.
  */
 const paramFolderError = (folder: string, dir: string): ScanError => {
   const prefix = `${JSON.stringify(dir)}: ${JSON.stringify(folder)} is not a valid param folder`;
@@ -100,7 +100,7 @@ const paramFolderError = (folder: string, dir: string): ScanError => {
   const name = optional?.[1] ?? optional?.[2];
   if (name !== undefined) {
     return new ScanError(
-      `${prefix}: an optional param folder is not supported, because Hono expands an optional param only as the last path segment and a folder param is always followed by more of the path. ` +
+      `${prefix}: an optional param folder is not supported, because a folder applies to every route under it, and any segment after the param puts it mid-path, where Hono does not expand an optional param. ` +
         `Fix: use [${name}] for a required param, or put a trailing :${name}? in the endpoint path`,
     );
   }

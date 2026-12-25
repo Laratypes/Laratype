@@ -103,7 +103,7 @@ Errors are printed by the command, which exits with code 1, prefixed `[sauf type
 - `"<file>" and "<file>" are the same contract ("<path>"): keep one` (`users.ts` and `users/index.ts`)
 - `"<file>" and "<file>" have the same name "<name>" ([x] folders are dropped from names)`
 - `"<file>": a contract needs a name; put it in a named folder (the root index.ts has none)`
-- `"<dir>": "<folder>" is not a valid param folder: an optional param folder is not supported, because Hono expands an optional param only as the last path segment and a folder param is always followed by more of the path. Fix: use [<name>] for a required param, or put a trailing :<name>? in the endpoint path` (`[x?]` and `[[x]]`)
+- `"<dir>": "<folder>" is not a valid param folder: an optional param folder is not supported, because a folder applies to every route under it, and any segment after the param puts it mid-path, where Hono does not expand an optional param. Fix: use [<name>] for a required param, or put a trailing :<name>? in the endpoint path` (`[x?]` and `[[x]]`)
 - `"<dir>": "<folder>" is not a valid param folder: a rest param folder is not supported. Fix: use [<name>] for a required param, or a * wildcard in the endpoint path (a wildcard adds no param)` (`[...x]`)
 - `"<dir>": "<folder>" is not a valid param folder: use [name]` (`[]`, `[1x]`, `[[1x]]`, `[[]]` and any other malformed name; a malformed name inside double brackets is not an optional folder)
 - `"<dir>": folder name "<name>" may only use letters, digits, "_" and "-"`

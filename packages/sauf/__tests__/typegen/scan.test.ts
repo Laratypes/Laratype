@@ -74,7 +74,7 @@ describe('scanFiles', () => {
 
   it.each([['[[user]]'], ['[user?]']])('rejects the optional param folder %s, naming the trailing :user? fix', (folder) => {
     expect(() => scanFiles([`users/${folder}/posts.ts`], '/api')).toThrow(
-      `"users/${folder}": "${folder}" is not a valid param folder: an optional param folder is not supported, because Hono expands an optional param only as the last path segment and a folder param is always followed by more of the path. ` +
+      `"users/${folder}": "${folder}" is not a valid param folder: an optional param folder is not supported, because a folder applies to every route under it, and any segment after the param puts it mid-path, where Hono does not expand an optional param. ` +
         'Fix: use [user] for a required param, or put a trailing :user? in the endpoint path',
     );
   });
