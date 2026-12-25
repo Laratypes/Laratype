@@ -1,10 +1,10 @@
-// A8 #350 follow-up round 2: a nested entity in findOneBy() is matched by its primary key only. Real TypeORM metadata
-// (buildMetadatas(), no database) resolves the relations, and a repository stub records the where object the override
-// hands to TypeORM.
+// A8 #350 follow-up round 2 and A9 #444: a nested entity in findOneBy() is matched by its primary key only, and every
+// where shape that TypeORM would skip is refused before the query. Real TypeORM metadata (buildMetadatas(), no database)
+// resolves the relations, and a repository stub records the where object the override hands to TypeORM.
 import 'reflect-metadata'
 import crypto from 'node:crypto'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { BaseEntity, DataSource, EntitySchema, Equal, Not } from 'typeorm'
+import { BaseEntity, DataSource, EntitySchema, Equal, IsNull, Not } from 'typeorm'
 import { Hash, Hasher } from '@laratype/support'
 import Model from '../src/eloquent/Model'
 
@@ -359,7 +359,7 @@ afterAll(async () => {
   if (dataSource?.isInitialized) await dataSource.destroy()
 })
 
-describe('Model.findOneBy() nested entities (A8 round 2)', () => {
+describe('Model.findOneBy() where rules (A8 and A9)', () => {
   it('refuses an unsaved entity with a hash-shaped password: no primary key', async () => {
     const author = PkUser.create({
       email: 'ada@example.com',
@@ -601,6 +601,27 @@ describe('Model.findOneBy() nested entities (A8 round 2)', () => {
     expect(where.meta[1]).toBe(entries[1])
   })
 
+  it('treats a json or transformer object value as one condition, not a nested where', async () => {
+    const meta = { nested: null, list: [null] }
+    await expect(PkUser.findOneBy({ meta } as never)).resolves.toBeNull()
+    expect((lastWhere('PkUser') as { meta: unknown }).meta).toBe(meta)
+
+    const empty = {}
+    await expect(PkUser.findOneBy({ meta: empty } as never)).resolves.toBeNull()
+    expect((lastWhere('PkUser') as { meta: unknown }).meta).toBe(empty)
+
+    const array = [null, { id: 1 }]
+    await expect(PkUser.findOneBy({ meta: array } as never)).resolves.toBeNull()
+    expect((lastWhere('PkUser') as { meta: unknown }).meta).toBe(array)
+
+    await expect(PkPost.findOneBy({ author: { meta } } as never)).resolves.toBeNull()
+    expect(lastWhere('PkPost')).toEqual({ author: { meta } })
+
+    const amount = { value: null }
+    await expect(PkUser.findOneBy({ amount } as never)).resolves.toBeNull()
+    expect((lastWhere('PkUser') as { amount: unknown }).amount).toBe(amount)
+  })
+
   it('refuses a credential key inside an array on a json column', async () => {
     await expect(PkUser.findOneBy({ meta: [{ password: 'secret' }] } as never)).rejects.toThrow(passwordMessage)
     expect(lookups).toEqual([])
@@ -660,11 +681,33 @@ describe('Model.findOneBy() nested entities (A8 round 2)', () => {
     expect((lastWhere('PkUser') as { email: unknown }).email).toBe(email)
   })
 
-  it('passes a non-object where through unchanged for TypeORM to refuse', async () => {
-    for (const where of [undefined, null, 42, 'ada'] as const) {
-      await expect(PkUser.findOneBy(where as never)).resolves.toBeNull()
-      expect(lastWhere('PkUser')).toBe(where)
+  it('refuses a root where that sets no condition', async () => {
+    const empty = '[@laratype/database] findOneBy() takes at least one condition: an empty where matches any row'
+    for (const where of [undefined, null, {}] as const) {
+      await expect(PkUser.findOneBy(where as never)).rejects.toThrow(empty)
     }
+    await expect(PkUser.findOneBy([] as never)).rejects.toThrow(empty)
+    for (const where of [42, 'ada'] as const) {
+      await expect(PkUser.findOneBy(where as never)).rejects.toThrow(
+        '[@laratype/database] findOneBy() takes a where object, got',
+      )
+    }
+    expect(lookups).toEqual([])
+  })
+
+  it('refuses a root array element that is not a where object', async () => {
+    for (const where of [[true], [0], ['ada'], [['id']]] as const) {
+      await expect(PkUser.findOneBy(where as never)).rejects.toThrow(
+        '[@laratype/database] findOneBy() takes a where object at "[0]", got',
+      )
+    }
+    await expect(PkUser.findOneBy([null] as never)).rejects.toThrow(
+      '[@laratype/database] findOneBy() cannot filter "[0]" with null',
+    )
+    await expect(PkUser.findOneBy([undefined] as never)).rejects.toThrow(
+      '[@laratype/database] findOneBy() cannot filter "[0]" with undefined',
+    )
+    expect(lookups).toEqual([])
   })
 
   it('never mutates the caller where, in the object and array forms', async () => {
@@ -689,9 +732,27 @@ describe('Model.findOneBy() nested entities (A8 round 2)', () => {
   })
 
   it('refuses an empty relation array and an array element with no set condition', async () => {
-    for (const author of [[], [{ id: null }], [{ id: 1 }, { id: null }], [{}]]) {
+    for (const author of [[], [{}]]) {
       await expect(PkPost.findOneBy({ author } as never)).rejects.toThrow(keyMessage)
     }
+    expect(lookups).toEqual([])
+  })
+
+  it('refuses a null, undefined or hole in a relation array', async () => {
+    for (const author of [[{ id: null }], [{ id: undefined }], [{ id: 1 }, { id: null }]]) {
+      await expect(PkPost.findOneBy({ author } as never)).rejects.toThrow(
+        '[@laratype/database] findOneBy() cannot filter "author.id" with',
+      )
+    }
+    await expect(PkPost.findOneBy({ author: new Array(1) } as never)).rejects.toThrow(
+      '[@laratype/database] findOneBy() cannot filter "author" with undefined',
+    )
+    // A hole between two set elements is not skipped: the index-based copy reads it as undefined
+    const sparse: unknown[] = [{ id: 1 }]
+    sparse[2] = { id: 3 }
+    await expect(PkPost.findOneBy({ author: sparse } as never)).rejects.toThrow(
+      '[@laratype/database] findOneBy() cannot filter "author" with undefined',
+    )
     expect(lookups).toEqual([])
   })
 
@@ -711,6 +772,22 @@ describe('Model.findOneBy() nested entities (A8 round 2)', () => {
     await expect(PkPost.findOneBy(nestedWhere(33) as never)).rejects.toThrow(capped)
     // The cap is checked before deep recursion, so 16,000 levels cannot overflow the stack
     await expect(PkPost.findOneBy(nestedWhere(16000) as never)).rejects.toThrow(capped)
+  })
+
+  it('counts a relation object once toward the depth cap', async () => {
+    const relationChain = (levels: number): Record<string, unknown> => {
+      let where: Record<string, unknown> = { id: 1 }
+      for (let depth = 1; depth < levels; depth += 1) where = { parent: where }
+      return where
+    }
+    await expect(PkNode.findOneBy(relationChain(32) as never)).resolves.toBeNull()
+    const capped = '[@laratype/database] findOneBy() cannot rewrite a where nested deeper than 32 levels'
+    await expect(PkNode.findOneBy(relationChain(33) as never)).rejects.toThrow(capped)
+    const cyclic: Record<string, unknown> = {}
+    cyclic.parent = cyclic
+    await expect(PkNode.findOneBy(cyclic as never)).rejects.toThrow(
+      '[@laratype/database] findOneBy() cannot rewrite a cyclic where: a where object cannot contain itself',
+    )
   })
 
   it('reduces a relation array entity to its primary key', async () => {
@@ -764,10 +841,14 @@ describe('Model.findOneBy() nested entities (A8 round 2)', () => {
   })
 
   it('refuses a relation where object whose leaves TypeORM would all skip', async () => {
-    for (const where of [{ author: { id: null } }, { author: { id: undefined } }, { author: {} }]) {
-      await expect(PkPost.findOneBy(where as never)).rejects.toThrow(keyMessage)
+    const nullMessage = '[@laratype/database] findOneBy() cannot filter "author.id" with'
+    for (const where of [{ author: { id: null } }, { author: { id: undefined } }]) {
+      await expect(PkPost.findOneBy(where as never)).rejects.toThrow(nullMessage)
     }
-    await expect(PkComment.findOneBy({ post: { author: { id: null } } } as never)).rejects.toThrow(keyMessage)
+    await expect(PkPost.findOneBy({ author: {} } as never)).rejects.toThrow(keyMessage)
+    await expect(PkComment.findOneBy({ post: { author: { id: null } } } as never)).rejects.toThrow(
+      '[@laratype/database] findOneBy() cannot filter "post.author.id" with null',
+    )
     expect(lookups).toEqual([])
 
     await expect(PkPost.findOneBy({ author: { id: 7 } } as never)).resolves.toBeNull()
@@ -777,5 +858,78 @@ describe('Model.findOneBy() nested entities (A8 round 2)', () => {
     await expect(PkPost.findOneBy({ author: { id: notEqual } } as never)).resolves.toBeNull()
     const where = lastWhere('PkPost') as { author: { id: unknown } }
     expect(where.author.id).toBe(notEqual)
+  })
+
+  it('refuses a null or undefined at the root of a column, relation or embedded key', async () => {
+    for (const id of [null, undefined]) {
+      await expect(PkPost.findOneBy({ id } as never)).rejects.toThrow(
+        `[@laratype/database] findOneBy() cannot filter "id" with ${id === null ? 'null' : 'undefined'}`,
+      )
+    }
+    for (const author of [null, undefined]) {
+      await expect(PkPost.findOneBy({ author } as never)).rejects.toThrow(
+        `[@laratype/database] findOneBy() cannot filter "author" with ${author === null ? 'null' : 'undefined'}`,
+      )
+    }
+    await expect(PkAuditedPost.findOneBy({ audit: { label: null } } as never)).rejects.toThrow(
+      '[@laratype/database] findOneBy() cannot filter "audit.label" with null',
+    )
+    await expect(PkAuditedPost.findOneBy({ audit: { author: undefined } } as never)).rejects.toThrow(
+      '[@laratype/database] findOneBy() cannot filter "audit.author" with undefined',
+    )
+    expect(lookups).toEqual([])
+  })
+
+  it('keeps TypeORM IsNull() on a column and a relation', async () => {
+    const column = IsNull()
+    await expect(PkPost.findOneBy({ title: column } as never)).resolves.toBeNull()
+    expect((lastWhere('PkPost') as { title: unknown }).title).toBe(column)
+    const relation = IsNull()
+    await expect(PkPost.findOneBy({ author: relation } as never)).resolves.toBeNull()
+    expect((lastWhere('PkPost') as { author: unknown }).author).toBe(relation)
+  })
+
+  it('refuses a top-level credential key before reading the model metadata', async () => {
+    class PkUninitialised extends Model {
+      declare id: number
+      declare password: string
+    }
+    ;(PkUninitialised as unknown as { getRepository: () => never }).getRepository = () => {
+      throw new Error('DataSource is not initialized')
+    }
+    await expect(PkUninitialised.findOneBy({ password: 'secret' } as never)).rejects.toThrow(passwordMessage)
+    await expect(PkUninitialised.findOneBy([{ password: 'secret' }] as never)).rejects.toThrow(passwordMessage)
+  })
+
+  it('builds the rewritten where as a plain object, keeping a __proto__ key as data', async () => {
+    const where = JSON.parse('{"__proto__":{"id":1}}') as Record<string, unknown>
+    await expect(PkPost.findOneBy(where as never)).resolves.toBeNull()
+    const rewritten = lastWhere('PkPost') as Record<string, unknown>
+    expect(Object.getPrototypeOf(rewritten)).toBe(Object.prototype)
+    expect(Object.prototype.hasOwnProperty.call(rewritten, '__proto__')).toBe(true)
+    expect(({} as { id?: number }).id).toBeUndefined()
+  })
+
+  it('refuses a shared value that would expand past the node budget', async () => {
+    let under: Record<string, unknown> = { label: 'leaf' }
+    for (let level = 0; level < 11; level += 1) under = { a: under, b: under }
+    await expect(PkUser.findOneBy({ meta: under } as never)).resolves.toBeNull()
+
+    let over: Record<string, unknown> = { label: 'leaf' }
+    for (let level = 0; level < 13; level += 1) over = { a: over, b: over }
+    await expect(PkUser.findOneBy({ meta: over } as never)).rejects.toThrow(
+      '[@laratype/database] findOneBy() cannot rewrite a where with more than 10000 objects',
+    )
+
+    // The rewrite itself: a self-relation array whose shared parent expands on every level
+    let relationTree: Record<string, unknown> = { id: 1 }
+    for (let level = 0; level < 6; level += 1) relationTree = { parent: [relationTree, relationTree, relationTree, relationTree] }
+    await expect(PkNode.findOneBy(relationTree as never)).resolves.toBeNull()
+
+    let wideTree: Record<string, unknown> = { id: 1 }
+    for (let level = 0; level < 7; level += 1) wideTree = { parent: [wideTree, wideTree, wideTree, wideTree] }
+    await expect(PkNode.findOneBy(wideTree as never)).rejects.toThrow(
+      '[@laratype/database] findOneBy() cannot rewrite a where with more than 10000 objects',
+    )
   })
 })

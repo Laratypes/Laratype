@@ -625,11 +625,39 @@ const passwordLookup =
 const nestedEntityKeyOnly =
   "[@laratype/database] findOneBy() takes a nested entity only by its primary key: save or load it first";
 
+/** A where that sets no condition at all is refused: TypeORM builds no WHERE and matches any row. */
+const emptyWhere =
+  "[@laratype/database] findOneBy() takes at least one condition: an empty where matches any row";
+
+/** A null or undefined where value is refused: TypeORM skips it, so the lookup would match any row. */
+const nullWhere = (path: string, value: null | undefined): string =>
+  `[@laratype/database] findOneBy() cannot filter "${path}" with ${value === null ? "null" : "undefined"}: write IsNull() for SQL NULL`;
+
+/** A where array element that is not a where object is refused: TypeORM would skip it and match any row. */
+const whereNotObject = (path: string, value: unknown): string =>
+  `[@laratype/database] findOneBy() takes a where object${path === "" ? "" : ` at "${path}"`}, got ${valueType(value)}`;
+
+/** A primitive or value-type object on a relation key is refused: TypeORM would add no condition for it. */
+const relationNotWhere = (path: string): string => {
+  const key = path.includes(".") ? path.slice(path.lastIndexOf(".") + 1) : path;
+  return `[@laratype/database] findOneBy(): "${path}" is a relation: pass an entity, a plain object or a FindOperator, for example \`{ ${key}: { id: 1 } }\``;
+};
+
+/** An operator on a relation compares the join column, so it can only bind the related row's single key leaf. */
+const relationOperatorKeyOnly = (path: string): string =>
+  `[@laratype/database] findOneBy(): a FindOperator on "${path}" takes the related row's primary key, not a where object`;
+
 /** The deepest where container chain the rewrite accepts; beyond it the query is refused, never a stack overflow. */
 const MAX_WHERE_DEPTH = 32;
 
+/** The most containers one rewrite accepts; a shared sub-where would otherwise expand on every use. */
+const MAX_WHERE_NODES = 10_000;
+
 const whereTooDeep =
   `[@laratype/database] findOneBy() cannot rewrite a where nested deeper than ${MAX_WHERE_DEPTH} levels`;
+
+const whereTooLarge =
+  `[@laratype/database] findOneBy() cannot rewrite a where with more than ${MAX_WHERE_NODES} objects: a shared where must not expand exponentially`;
 
 const cyclicWhere =
   "[@laratype/database] findOneBy() cannot rewrite a cyclic where: a where object cannot contain itself";
@@ -641,6 +669,46 @@ const columnNotEntity = (key: string): string =>
 /** The diagnostic when a non-primitive value reaches a plain scalar column (no transformer, not json). */
 const columnNotPrimitive = (key: string): string =>
   `[@laratype/database] findOneBy(): \`${key}\` is a column, not a relation: pass the column value, not an object`;
+
+/** The counters of one rewrite: the ancestor chain for a cycle, the containers it added, and how many it visited. */
+interface WhereState {
+  readonly seen: WeakSet<object>;
+  /** A json or transformer column value passed through untouched: it is one condition, never a where container. */
+  readonly leaves: WeakSet<object>;
+  /** How many containers the rewrite has visited so far, against the node budget. */
+  nodes: number;
+}
+
+/**
+ * Counts a container before it is walked. The depth cap bounds one chain; this bounds a shared sub-where, which is
+ * rewritten once per use and could otherwise expand exponentially while staying under the depth cap.
+ */
+const enterWhereNode = (state: WhereState): void => {
+  state.nodes += 1;
+  if (state.nodes > MAX_WHERE_NODES) throw new Error(whereTooLarge);
+};
+
+/** Every binary column type: only there is a `Uint8Array` a value, and mysql2 binds it as one hex parameter. */
+const BINARY_COLUMN_TYPES: ReadonlySet<string> = new Set([
+  "binary",
+  "varbinary",
+  "blob",
+  "tinyblob",
+  "mediumblob",
+  "longblob",
+  "bytea",
+  "image",
+]);
+
+const isBinaryColumn = (column: ColumnMetadata): boolean =>
+  typeof column.type === "string" && BINARY_COLUMN_TYPES.has(column.type.toLowerCase());
+
+/**
+ * A value a plain column takes: a scalar (`where()`'s rule), or a `Uint8Array` on a binary column. Every other view
+ * is refused: mysql2 binds a `Uint16Array`, the other typed arrays and a `DataView` as text, never as binary.
+ */
+const isColumnLeaf = (value: unknown, column: ColumnMetadata): boolean =>
+  isScalarValue(value) || (value instanceof Uint8Array && isBinaryColumn(column));
 
 /** Whether a column's configured type is a JSON one: it owns its objects and arrays, so they pass through untouched. */
 const isJsonColumn = (column: ColumnMetadata): boolean =>
@@ -658,11 +726,12 @@ const isEntityInstance = (value: object, metadata: EntityMetadata): boolean => {
  * Checks a value on a column key read-only: an own or inherited-enumerable credential key at any level refuses, but the
  * value itself is never rebuilt, so a typed array, DataView, Map, Set, Date, Buffer or library value keeps its identity.
  * Relation and embedded rules are deliberately not applied here: the value is a column value, not a where container.
+ * The walk shares the rewrite's node budget, so a shared JSON value cannot expand on every use.
  */
 const assertNoCredential = (
   value: unknown,
   credentialField: string,
-  seen: WeakSet<object>,
+  state: WhereState,
   depth: number,
 ): void => {
   if (value === null || typeof value !== "object") return;
@@ -673,15 +742,16 @@ const assertNoCredential = (
   // A view carries no indexed credential key (a typed array has only its indices, a DataView none), so it returns
   // before the for...in walk. ArrayBuffer.isView covers a typed array, a DataView and a Buffer.
   if (ArrayBuffer.isView(value)) return;
-  if (seen.has(value)) throw new Error(cyclicWhere);
-  seen.add(value);
+  if (state.seen.has(value)) throw new Error(cyclicWhere);
+  enterWhereNode(state);
+  state.seen.add(value);
   try {
     for (const key in value) {
       if (key === credentialField) throw new Error(passwordLookup);
-      assertNoCredential((value as Record<string, unknown>)[key], credentialField, seen, depth + 1);
+      assertNoCredential((value as Record<string, unknown>)[key], credentialField, state, depth + 1);
     }
   } finally {
-    seen.delete(value);
+    state.seen.delete(value);
   }
 };
 
@@ -740,38 +810,345 @@ const entityIdMap = (metadata: EntityMetadata, entity: object): Record<string, u
 };
 
 /** Whether a rewritten relation where has a leaf TypeORM will not skip: null and undefined are skipped, a FindOperator is set. */
-const hasSetCondition = (where: unknown): boolean => {
+const hasSetCondition = (where: unknown, leaves: WeakSet<object>): boolean => {
   if (where === null || where === undefined) return false;
-  if (Array.isArray(where)) return where.some(hasSetCondition);
+  if (typeof where === "object" && leaves.has(where)) return true;
+  if (Array.isArray(where)) return where.some((entry) => hasSetCondition(entry, leaves));
   if (typeof where !== "object") return true;
   if (!isPlainObject(where)) return true;
-  return Object.keys(where).some((key) => hasSetCondition((where as Record<string, unknown>)[key]));
+  return Object.keys(where).some((key) => hasSetCondition((where as Record<string, unknown>)[key], leaves));
+};
+
+/** A relation's metadata, derived from the lookup the rewrite already uses. */
+type WhereRelation = NonNullable<ReturnType<EntityMetadata["findRelationWithPropertyPath"]>>;
+
+/**
+ * The single scalar value an operator on a relation compares: the related row's key. `undefined` when the key is
+ * missing, partial, or composite (an operator binds one join column, so a composite key needs a where object).
+ */
+const operatorKeyLeaf = (metadata: EntityMetadata, value: object): unknown => {
+  if (metadata.primaryColumns.length !== 1) return undefined;
+  const id = entityIdMap(metadata, value);
+  if (id === undefined) return undefined;
+  const keys = Object.keys(id);
+  if (keys.length !== 1) return undefined;
+  const leaf = id[keys[0]!];
+  return isKeyLeaf(leaf) ? leaf : undefined;
+};
+
+/** Whether a plain operator value names only the related row's primary-key properties, with no other column. */
+const hasOnlyPrimaryKeys = (metadata: EntityMetadata, value: object): boolean =>
+  Object.keys(value).every((key) =>
+    metadata.primaryColumns.some((column) => column.propertyName === key || column.propertyPath === key),
+  );
+
+/** Rebuilds a FindOperator with a rewritten value, keeping its type, flags, SQL generator and object-literal parameters. */
+const operatorWithValue = (operator: FindOperator<unknown>, value: unknown): FindOperator<unknown> =>
+  new FindOperator(
+    operator.type,
+    value,
+    operator.useParameter,
+    operator.multipleParameters,
+    operator.getSql,
+    operator.objectLiteralParameters,
+  );
+
+/** Whether an operator's value is a list of operators (`And` / `Or`), not a list of column values. */
+const isOperatorGroup = (operator: FindOperator<unknown>): boolean =>
+  operator.type === "and" || operator.type === "or";
+
+/** Operators whose value is an array of leaves even though TypeORM does not mark them `multipleParameters`. */
+const ARRAY_OPERATOR_TYPES: ReadonlySet<string> = new Set([
+  "any",
+  "arrayContains",
+  "arrayContainedBy",
+  "arrayOverlap",
+]);
+
+/** The comparison operators TypeORM turns into a row count on a to-many relation. */
+const COUNT_OPERATOR_TYPES: ReadonlySet<string> = new Set([
+  "lessThan",
+  "lessThanOrEqual",
+  "moreThan",
+  "moreThanOrEqual",
+]);
+
+/** Whether a relation is to-many: TypeORM reads a comparison operator on it as a row count, never as a join column. */
+const isToManyRelation = (relation: WhereRelation): boolean =>
+  relation.isOneToMany || relation.isManyToMany;
+
+/** Whether the relation's join column references the related row's single primary key. */
+const referencesSinglePrimaryKey = (relation: WhereRelation): boolean => {
+  const primary = relation.inverseEntityMetadata.primaryColumns;
+  const join = relation.joinColumns;
+  return primary.length === 1 && join.length === 1 && join[0]?.referencedColumn === primary[0];
+};
+
+/**
+ * Rewrites one value inside a FindOperator on a relation key: an entity, or an operator's plain key object, becomes the
+ * key leaf TypeORM binds to the join column; a nested operator is rewritten; a plain where object with anything but the
+ * key is refused, because an operator compares one column and cannot join the related row. An entity or key object is
+ * refused when the join column does not reference the single primary key (it would bind the primary key to another
+ * column) or when a to-many comparison operator would count rows instead. A scalar, Date or Buffer is an explicit
+ * operator parameter and stays as it is; a view stays only when it is a `Uint8Array` and the relation's single join
+ * column references a binary column.
+ */
+const rewriteRelationOperatorValue = (
+  value: unknown,
+  relation: WhereRelation,
+  state: WhereState,
+  depth: number,
+  label: string,
+  refusesKey: boolean,
+): unknown => {
+  if (depth > MAX_WHERE_DEPTH) throw new Error(whereTooDeep);
+  const metadata = relation.inverseEntityMetadata;
+  if (value === null || value === undefined) throw new Error(nullWhere(label, value));
+  if (value instanceof FindOperator) return rewriteRelationOperator(value, relation, state, depth + 1, label, refusesKey);
+  if (typeof value !== "object") return value;
+  if (isEntityInstance(value, metadata)) {
+    if (refusesKey || !referencesSinglePrimaryKey(relation)) throw new Error(relationOperatorKeyOnly(label));
+    const key = operatorKeyLeaf(metadata, value);
+    if (key === undefined) {
+      throw new Error(metadata.primaryColumns.length === 1 ? nestedEntityKeyOnly : relationOperatorKeyOnly(label));
+    }
+    return key;
+  }
+  if (isPlainObject(value)) {
+    if (refusesKey || !referencesSinglePrimaryKey(relation)) throw new Error(relationOperatorKeyOnly(label));
+    const rewritten = rewriteWhere(value, metadata, state, depth + 1, "", label);
+    if (!hasSetCondition(rewritten, state.leaves) || !hasOnlyPrimaryKeys(metadata, value)) {
+      throw new Error(relationOperatorKeyOnly(label));
+    }
+    const key = typeof rewritten === "object" && rewritten !== null
+      ? operatorKeyLeaf(metadata, rewritten)
+      : undefined;
+    if (key === undefined) throw new Error(relationOperatorKeyOnly(label));
+    return key;
+  }
+  if (value instanceof Date || Buffer.isBuffer(value)) return value;
+  if (ArrayBuffer.isView(value)) {
+    const join = relation.joinColumns.length === 1 ? relation.joinColumns[0] : undefined;
+    const referenced = join?.referencedColumn;
+    if (value instanceof Uint8Array && referenced !== undefined && isBinaryColumn(referenced)) return value;
+    throw new Error(relationNotWhere(label));
+  }
+  throw new Error(relationNotWhere(label));
+};
+
+/**
+ * Rewrites a FindOperator on a relation key by its value: `In([user])`, `Not(user)`, `Equal(user)`, `Between(a, b)` and
+ * `And` / `Or` groups. An operator with no parameter (`IsNull()`, `IsNotNull()`, `Raw()`) is kept as the developer wrote
+ * it, and so is an operator whose values are already scalars. A multi-value operator with a non-array value is refused,
+ * and a comparison operator on a to-many relation refuses an entity or key object.
+ */
+const rewriteRelationOperator = (
+  operator: FindOperator<unknown>,
+  relation: WhereRelation,
+  state: WhereState,
+  depth: number,
+  label: string,
+  counted = false,
+): FindOperator<unknown> => {
+  if (depth > MAX_WHERE_DEPTH) throw new Error(whereTooDeep);
+  enterWhereNode(state);
+  const refusesKey = counted || (isToManyRelation(relation) && COUNT_OPERATOR_TYPES.has(operator.type));
+  const child = operator.child;
+  if (child !== undefined) {
+    const rewritten = rewriteRelationOperator(child, relation, state, depth + 1, label, refusesKey);
+    return rewritten === child ? operator : operatorWithValue(operator, rewritten);
+  }
+  if (!operator.useParameter) return operator;
+  const value = operator.value;
+  if (value === null || value === undefined) throw new Error(nullWhere(label, value));
+  if (operator.multipleParameters || Array.isArray(value)) {
+    if (!Array.isArray(value)) throw new Error(relationNotWhere(label));
+    let changed = false;
+    const rewritten = new Array<unknown>(value.length);
+    for (let index = 0; index < value.length; index += 1) {
+      rewritten[index] = rewriteRelationOperatorValue(value[index], relation, state, depth + 1, label, refusesKey);
+      if (rewritten[index] !== value[index]) changed = true;
+    }
+    return changed ? operatorWithValue(operator, rewritten) : operator;
+  }
+  const rewritten = rewriteRelationOperatorValue(value, relation, state, depth + 1, label, refusesKey);
+  return rewritten === value ? operator : operatorWithValue(operator, rewritten);
+};
+
+/**
+ * Rewrites a FindOperator on a plain scalar column: an operator with no parameter (`IsNull()`, `Raw()`) passes, `And` /
+ * `Or` keep their operator lists, a multi-value or array operator checks each element by the column leaf and null
+ * rules, and every other value must be a column leaf. An object value would reach the driver as `'[object Object]'`,
+ * so it is refused under the same rule as a non-primitive column value, and a multi-value operator with a non-array
+ * value is refused too. Every visited operator counts against the rewrite node budget, before any early return.
+ */
+const rewriteColumnOperator = (
+  operator: FindOperator<unknown>,
+  column: ColumnMetadata,
+  key: string,
+  label: string,
+  state: WhereState,
+  depth: number,
+): void => {
+  if (depth > MAX_WHERE_DEPTH) throw new Error(whereTooDeep);
+  enterWhereNode(state);
+  if (!operator.useParameter) return;
+  const child = operator.child;
+  if (child !== undefined) {
+    rewriteColumnOperator(child, column, key, label, state, depth + 1);
+    return;
+  }
+  const value = operator.value;
+  if (value === null || value === undefined) throw new Error(nullWhere(label, value));
+  if (operator.multipleParameters || ARRAY_OPERATOR_TYPES.has(operator.type)) {
+    if (!Array.isArray(value)) throw new Error(columnNotPrimitive(key));
+    for (let index = 0; index < value.length; index += 1) {
+      const element = value[index];
+      if (element instanceof FindOperator) {
+        if (!isOperatorGroup(operator)) throw new Error(columnNotPrimitive(key));
+        rewriteColumnOperator(element, column, key, label, state, depth + 1);
+        continue;
+      }
+      if (element === null || element === undefined) throw new Error(nullWhere(label, element));
+      if (!isColumnLeaf(element, column)) throw new Error(columnNotPrimitive(key));
+    }
+    return;
+  }
+  if (value === null || value === undefined) throw new Error(nullWhere(label, value));
+  if (!isColumnLeaf(value, column)) throw new Error(columnNotPrimitive(key));
+};
+
+/**
+ * Rewrites one element of a relation array, or the relation value itself: an entity becomes its primary-key map, a
+ * plain object is a nested where with the target's metadata, a FindOperator follows its own rule. A nested array is
+ * refused (TypeORM would read it as another OR level, never as an entity or key object), and so is a primitive, Date,
+ * Buffer or any other object: TypeORM would add no condition for it and the lookup would match any row.
+ */
+const rewriteRelationElement = (
+  value: unknown,
+  relation: WhereRelation,
+  state: WhereState,
+  depth: number,
+  label: string,
+): unknown => {
+  if (Array.isArray(value)) throw new Error(relationNotWhere(label));
+  if (value === null || value === undefined) throw new Error(nullWhere(label, value));
+  if (value instanceof FindOperator) {
+    return rewriteRelationOperator(value, relation, state, depth, label);
+  }
+  if (typeof value !== "object") throw new Error(relationNotWhere(label));
+  if (isPlainObject(value)) {
+    const rewritten = rewriteWhere(value, relation.inverseEntityMetadata, state, depth, "", label);
+    if (!hasSetCondition(rewritten, state.leaves)) throw new Error(nestedEntityKeyOnly);
+    return rewritten;
+  }
+  if (isEntityInstance(value, relation.inverseEntityMetadata)) {
+    const id = entityIdMap(relation.inverseEntityMetadata, value);
+    if (id === undefined) throw new Error(nestedEntityKeyOnly);
+    return id;
+  }
+  throw new Error(relationNotWhere(label));
+};
+
+/**
+ * Rewrites the value on a relation key (docs/v1/database.md › Model): a dense array is TypeORM's OR over its elements,
+ * and every element must set a condition. The array walk is index-based, so a hole is refused as undefined instead of
+ * being skipped by `map` / `some`.
+ */
+const rewriteRelationValue = (
+  value: unknown,
+  relation: WhereRelation,
+  state: WhereState,
+  depth: number,
+  label: string,
+): unknown => {
+  if (!Array.isArray(value)) return rewriteRelationElement(value, relation, state, depth, label);
+  if (value.length === 0) throw new Error(nestedEntityKeyOnly);
+  const rewritten = new Array<unknown>(value.length);
+  for (let index = 0; index < value.length; index += 1) {
+    rewritten[index] = rewriteRelationElement(value[index], relation, state, depth + 1, label);
+  }
+  for (let index = 0; index < rewritten.length; index += 1) {
+    if (!hasSetCondition(rewritten[index], state.leaves)) throw new Error(nestedEntityKeyOnly);
+  }
+  return rewritten;
+};
+
+/**
+ * Rewrites an embedded property's value. An embedded is a where container, so every entry must be an object; a null or
+ * undefined leaf is refused by the null rule, a primitive or value-type object is refused like a non-object where, and
+ * a class-instance container is walked like a plain one.
+ */
+const rewriteEmbeddedValue = (
+  value: unknown,
+  metadata: EntityMetadata,
+  state: WhereState,
+  depth: number,
+  path: string,
+  label: string,
+): unknown => {
+  const isContainer = (entry: unknown): entry is object =>
+    entry !== null
+    && typeof entry === "object"
+    && !(entry instanceof FindOperator)
+    && !(entry instanceof Date)
+    && !Buffer.isBuffer(entry)
+    && !ArrayBuffer.isView(entry)
+    && !isEntityInstance(entry, metadata);
+  if (Array.isArray(value)) {
+    const rewritten = new Array<unknown>(value.length);
+    for (let index = 0; index < value.length; index += 1) {
+      const entry = value[index];
+      if (entry === null || entry === undefined) throw new Error(nullWhere(label, entry));
+      if (!isContainer(entry)) throw new Error(whereNotObject(label, entry));
+      rewritten[index] = rewriteWhere(entry, metadata, state, depth + 2, path, label);
+    }
+    return rewritten;
+  }
+  if (value === null || value === undefined) throw new Error(nullWhere(label, value));
+  if (!isContainer(value)) throw new Error(whereNotObject(label, value));
+  return rewriteWhere(value, metadata, state, depth + 1, path, label);
 };
 
 /**
  * Rewrites a findOneBy() where into a new value before any query (docs/v1/database.md › Model): a nested entity becomes
- * its primary-key map, so TypeORM compares the key instead of every column the entity carries, and a credential key in a
- * plain where object is refused with the existing diagnostic. The caller's object is never mutated. A plain object
- * recurses with its relation's target metadata, so a credential key is checked against the model that owns it, and a
- * relation-valued entity that has no full primitive key is refused before TypeORM can match an arbitrary row. The
- * `seen` set holds only the ancestors of the current object: a shared sub-object is rewritten for each use, while a real
- * cycle throws instead of becoming an empty where that would match any row. The `depth` counts containers (the root where
- * is 1); a deeper chain is refused, so a hostile nested object can neither overflow the stack nor keep the walk quadratic.
+ * its primary-key map, a relation value must be an entity, a plain object, a FindOperator or a dense array of those, and
+ * a credential key in a plain where object is refused with the existing diagnostic. The caller's object is never
+ * mutated. A null or undefined value at any level is refused, because TypeORM skips it and the lookup would match any
+ * row. The `seen` set holds only the ancestors of the current object, so a real cycle throws; a shared sub-object is
+ * rewritten for each use, bounded by the node budget. The `depth` counts containers (the root where is 1), so a hostile
+ * chain cannot overflow the stack, and the budget makes the total work linear in the caller's input.
  */
 const rewriteWhere = (
   where: unknown,
   metadata: EntityMetadata,
-  seen: WeakSet<object>,
+  state: WhereState,
   depth: number,
   prefix: string,
+  label: string,
 ): unknown => {
-  if (where === null || typeof where !== "object") return where;
   if (depth > MAX_WHERE_DEPTH) throw new Error(whereTooDeep);
-  if (seen.has(where)) throw new Error(cyclicWhere);
-  seen.add(where);
+  enterWhereNode(state);
+  if (state.seen.has(where as object)) throw new Error(cyclicWhere);
+  state.seen.add(where as object);
   try {
     if (Array.isArray(where)) {
-      return where.map((entry) => rewriteWhere(entry, metadata, seen, depth + 1, prefix));
+      // A where array is TypeORM's OR: every branch must be a where object that sets a condition.
+      if (where.length === 0) throw new Error(emptyWhere);
+      const rewritten = new Array<unknown>(where.length);
+      for (let index = 0; index < where.length; index += 1) {
+        const entry = where[index];
+        const branchLabel = label === "" ? `[${index}]` : `${label}[${index}]`;
+        if (entry === null || entry === undefined) throw new Error(nullWhere(branchLabel, entry));
+        if (typeof entry !== "object" || Array.isArray(entry) || entry instanceof FindOperator
+          || entry instanceof Date || Buffer.isBuffer(entry) || ArrayBuffer.isView(entry)) {
+          throw new Error(whereNotObject(branchLabel, entry));
+        }
+        const branch = rewriteWhere(entry, metadata, state, depth + 1, prefix, branchLabel);
+        if (!hasSetCondition(branch, state.leaves)) throw new Error(emptyWhere);
+        rewritten[index] = branch;
+      }
+      return rewritten;
     }
     if (where instanceof FindOperator) return where;
     const credentialField = passwordFieldOf(metadata);
@@ -779,104 +1156,104 @@ const rewriteWhere = (
     if (Object.prototype.hasOwnProperty.call(where, credentialField)) {
       throw new Error(passwordLookup);
     }
-    const result: Record<string, unknown> = Object.create(null);
-    for (const key in where) {
-      if (key === credentialField) {
-        throw new Error(passwordLookup);
-      }
+    // Every enumerable key TypeORM's buildWhere reads, own or inherited, plus the own-key check above for a
+    // non-enumerable credential key. The result is a plain object built with Object.fromEntries, so a `__proto__` key
+    // stays a data property instead of running a prototype setter.
+    const entries: Array<[string, unknown]> = [];
+    for (const key in where as Record<string, unknown>) {
+      if (key === credentialField) throw new Error(passwordLookup);
       const value = (where as Record<string, unknown>)[key];
       const path = prefix === "" ? key : `${prefix}.${key}`;
+      const keyLabel = label === "" ? key : `${label}.${key}`;
+      if (value === null || value === undefined) throw new Error(nullWhere(keyLabel, value));
       const relation = metadata.findRelationWithPropertyPath(path);
       const embedded = metadata.findEmbeddedWithPropertyPath(path);
       const column = metadata.findColumnWithPropertyPath(path);
       // A json column or a transformer owns its objects and arrays: they pass through untouched after the credential scan
       const ownsObjects = column !== undefined && (column.transformer !== undefined || isJsonColumn(column));
-      if (value instanceof FindOperator || value instanceof Date || Buffer.isBuffer(value)) {
-        result[key] = value;
-        continue;
-      }
-      if (relation !== undefined && value !== null && typeof value === "object" && !Array.isArray(value)) {
-        if (isPlainObject(value)) {
-          const rewritten = rewriteWhere(value, relation.inverseEntityMetadata, seen, depth + 1, "");
-          // TypeORM skips every null and undefined key, so an empty relation filter would match any row
-          if (!hasSetCondition(rewritten)) throw new Error(nestedEntityKeyOnly);
-          result[key] = rewritten;
-          continue;
-        }
-        const id = entityIdMap(relation.inverseEntityMetadata, value);
-        if (id === undefined) throw new Error(nestedEntityKeyOnly);
-        result[key] = id;
-        continue;
-      }
-      if (relation !== undefined && Array.isArray(value)) {
-        // TypeORM builds an OR over a relation array and skips a null/undefined key, so every branch must set one.
-        // An entity element is reduced to its primary key, never walked as a where (its other columns must not filter).
-        const rewritten = value.map((element) => {
-          if (element instanceof FindOperator) return element;
-          if (element !== null && typeof element === "object" && !isPlainObject(element)) {
-            const id = entityIdMap(relation.inverseEntityMetadata, element);
-            if (id === undefined) throw new Error(nestedEntityKeyOnly);
-            return id;
-          }
-          if (element !== null && typeof element === "object") {
-            return rewriteWhere(element, relation.inverseEntityMetadata, seen, depth + 2, "");
-          }
-          return element;
-        });
-        if (rewritten.length === 0 || rewritten.some((entry) => !hasSetCondition(entry))) {
-          throw new Error(nestedEntityKeyOnly);
-        }
-        result[key] = rewritten;
+      if (relation !== undefined) {
+        entries.push([key, rewriteRelationValue(value, relation, state, depth + 1, keyLabel)]);
         continue;
       }
       if (embedded !== undefined) {
-        if (Array.isArray(value)) {
-          result[key] = value.map((entry) =>
-            entry !== null && typeof entry === "object" && !(entry instanceof FindOperator) && !(entry instanceof Date)
-              && !Buffer.isBuffer(entry)
-              ? rewriteWhere(entry, metadata, seen, depth + 2, path)
-              : entry,
-          );
-          continue;
+        // An embedded key is a where container, never a column leaf: a Date, Buffer or FindOperator here would add no
+        // condition (or make TypeORM read its own keys as the embedded path), so it takes the where-object refusal.
+        entries.push([key, rewriteEmbeddedValue(value, metadata, state, depth, path, keyLabel)]);
+        continue;
+      }
+      if (value instanceof FindOperator) {
+        // A scalar column checks the operator's value; a json or transformer column owns its value
+        if (column !== undefined && !ownsObjects) {
+          rewriteColumnOperator(value, column, key, keyLabel, state, depth + 1);
         }
-        if (value !== null && typeof value === "object") {
-          result[key] = rewriteWhere(value, metadata, seen, depth + 1, path);
-          continue;
-        }
+        entries.push([key, value]);
+        continue;
+      }
+      if (value instanceof Date || Buffer.isBuffer(value)) {
+        entries.push([key, value]);
+        continue;
       }
       if (Array.isArray(value)) {
         // A json column or a transformer owns its array value: it is checked read-only for a credential key and the same
-        // array passes through untouched, so a Date, Decimal, Map or plain object element keeps its identity. An array on
-        // a plain scalar column is not covered yet (A9 #444): it keeps today's per-element walk, which rebuilds an element.
+        // array passes through untouched, so a Date, Decimal, Map or plain object element keeps its identity. On a plain
+        // scalar column an element must be a leaf: `[{}]` on an INT column reaches the driver as `'[object Object]'`.
         if (ownsObjects) {
-          assertNoCredential(value, credentialField, seen, depth + 1);
-          result[key] = value;
+          assertNoCredential(value, credentialField, state, depth + 1);
+          state.leaves.add(value);
+          entries.push([key, value]);
           continue;
         }
-        result[key] = rewriteWhere(value, metadata, seen, depth + 1, "");
+        if (column !== undefined) {
+          for (let index = 0; index < value.length; index += 1) {
+            const element = value[index];
+            if (element === null || element === undefined) throw new Error(nullWhere(keyLabel, element));
+            if (!isColumnLeaf(element, column)) throw new Error(columnNotPrimitive(key));
+          }
+          entries.push([key, value]);
+          continue;
+        }
+        entries.push([key, rewriteWhere(value, metadata, state, depth + 1, prefix, keyLabel)]);
         continue;
       }
       if (value !== null && typeof value === "object") {
         // An entity instance is never a column value, whatever column shape it lands on.
         if (isEntityInstance(value, metadata)) throw new Error(columnNotEntity(key));
-        // A plain scalar column takes a primitive (a Date, Buffer or Uint8Array stays a leaf); an object value would
-        // reach the driver as a parameter and never match the key. A json column or a transformer owns its objects.
-        if (column !== undefined && !ownsObjects && !(value instanceof Uint8Array)) {
+        // A plain scalar column takes a leaf; an object value would reach the driver as `'[object Object]'`. A json
+        // column or a transformer owns its objects, and a Date or Buffer stayed a leaf above.
+        if (column !== undefined && !ownsObjects && !isColumnLeaf(value, column)) {
           throw new Error(columnNotPrimitive(key));
         }
         // The value is checked read-only for a credential key and passed through untouched: a Map, Set, JSON value or
         // library instance keeps its identity. A Decimal keeps it only on a transformer or json column: on a plain
         // `decimal` column it is refused above, as columnNotPrimitive documents.
-        assertNoCredential(value, credentialField, seen, depth + 1);
-        result[key] = value;
+        assertNoCredential(value, credentialField, state, depth + 1);
+        if (ownsObjects) state.leaves.add(value);
+        entries.push([key, value]);
         continue;
       }
-      result[key] = value;
+      entries.push([key, value]);
     }
-    return result;
+    return Object.fromEntries(entries);
   } finally {
-    seen.delete(where);
+    state.seen.delete(where as object);
   }
+};
+
+/**
+ * The root of a findOneBy() where: null, undefined, a non-object, an empty object and an empty array are refused,
+ * because TypeORM builds no WHERE for them and findOneBy() would return the first row. A root array is TypeORM's OR:
+ * every branch must be a where object with a condition.
+ */
+const rewriteWhereRoot = (where: unknown, metadata: EntityMetadata): unknown => {
+  if (where === null || where === undefined) throw new Error(emptyWhere);
+  if (typeof where !== "object" || where instanceof FindOperator || where instanceof Date
+    || Buffer.isBuffer(where) || ArrayBuffer.isView(where)) {
+    throw new Error(whereNotObject("", where));
+  }
+  const state: WhereState = { seen: new WeakSet(), leaves: new WeakSet(), nodes: 0 };
+  const rewritten = rewriteWhere(where, metadata, state, 1, "", "");
+  if (!hasSetCondition(rewritten, state.leaves)) throw new Error(emptyWhere);
+  return rewritten;
 };
 
 const fillableGuard = (input: Record<string, any>, fillable: string[]) => {
@@ -1130,9 +1507,18 @@ export default class Model extends BaseEntity {
 
   // Not cast: a salted password hash never matches in a where clause; check it with Hash.check() after the lookup
   static async findOneBy(where: any): Promise<any> {
+    // The credential column is a model setting: a top-level lookup by it is refused before the metadata read, and a root
+    // OR array is checked here too because each branch is a where object of this model.
+    const credentialField = typeof this.passwordField === "string" ? this.passwordField : "password";
+    const hasCredential = (value: unknown): boolean =>
+      value !== null && typeof value === "object" && !Array.isArray(value)
+      && Object.prototype.hasOwnProperty.call(value, credentialField);
+    if (hasCredential(where) || (Array.isArray(where) && where.some(hasCredential))) {
+      throw new Error(passwordLookup);
+    }
     // A nested entity is matched by its key only: its other columns (a credential, a reset token) never reach the SQL,
-    // and a partial key cannot be skipped by TypeORM and match an arbitrary row
-    const rewritten = rewriteWhere(where, this.getRepository().metadata, new WeakSet(), 1, "");
+    // every relation value must be a real filter, and a where that sets no condition is refused.
+    const rewritten = rewriteWhereRoot(where, this.getRepository().metadata);
     return super.findOneBy(rewritten as FindOptionsWhere<BaseEntity>);
   }
 
