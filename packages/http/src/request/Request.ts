@@ -194,11 +194,7 @@ export default class Request extends AppServiceProvider {
             throw new InternalException(`Model ${modelClass.name} does not have a primary key defined.`)
           }
           
-          modelInstance = await modelClass.findOne({
-            where: {
-              [primaryKey]: paramValue
-            }
-          });
+          modelInstance = await modelClass.find(paramValue);
           
         }
         else {

@@ -2,9 +2,11 @@
 import 'reflect-metadata'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
+import { DataSource, EntitySchema } from 'typeorm'
+import { Model } from '@laratype/database'
 import { Container, depsRegistry, Facade } from '@laratype/core'
 import { bootProviders, HTTP_APP, InternalException, ModelBindingRegistry, ServiceProvider } from '@laratype/support'
-import { Controller, RequestKernel, Route } from '../../src/index'
+import { Controller, RequestKernel, ResponseKernel, Route } from '../../src/index'
 
 /** An app booted like `sauf dev`, with the facade application the kernel sets. */
 const boot = () => {
@@ -35,6 +37,75 @@ describe('the 0.5 route model bindings', () => {
 
     app.get('/legacy/users/:user', RequestKernel.handle({ method: 'get', path: '/legacy/users/:user', controller: [Legacy, 'show'] }))
     expect(await (await app.request('/legacy/users/7')).json()).toEqual({ user: { id: 7 } })
+  })
+
+  it('answers 404 for a numeric-key Route.model binding when the path key does not fit or misses (A10 #464)', async () => {
+    const container = new Container({ deps: depsRegistry })
+    const app = new Hono()
+    container.instance(HTTP_APP, app)
+    Facade.setFacadeApplication(container)
+    new RequestKernel(container).boot()
+    new ResponseKernel(container).boot()
+
+    class HttpUser extends Model {
+      declare id: number
+      declare name: string
+    }
+    const schema = new EntitySchema({
+      name: 'HttpUser',
+      tableName: 'http_user',
+      target: HttpUser,
+      columns: {
+        id: { type: Number, primary: true },
+        name: { type: String },
+      },
+    })
+    const dataSource = new DataSource({
+      type: 'mysql',
+      host: 'localhost',
+      username: 'bench',
+      database: 'bench',
+      entities: [schema],
+      synchronize: false,
+    })
+    await (dataSource as unknown as { buildMetadatas(): Promise<void> }).buildMetadatas()
+    const metadata = dataSource.getMetadata('HttpUser')
+    const lookups: unknown[] = []
+    ;(HttpUser as any).dataSource = {}
+    ;(HttpUser as any).getRepository = () => ({
+      metadata,
+      manager: { connection: { driver: { options: { type: 'mysql' } } } },
+      findOne: async (options: { where?: { id?: unknown } }) => {
+        lookups.push(options.where)
+        return String(options.where?.id) === '1' ? Object.assign(new HttpUser(), { id: 1, name: 'Ada' }) : null
+      },
+    })
+    Route.model('user', HttpUser)
+
+    class UserController extends Controller {
+      show(_request: unknown, bindings: Record<string, unknown>) {
+        return { user: bindings.user }
+      }
+    }
+    app.get('/legacy/users/:user', RequestKernel.handle({
+      method: 'get',
+      path: '/legacy/users/:user',
+      controller: [UserController, 'show'],
+    }))
+
+    const hit = await app.request('/legacy/users/1')
+    expect(hit.status).toBe(200)
+    expect(await hit.json()).toEqual({ user: { id: 1, name: 'Ada' } })
+    for (const path of ['/legacy/users/999', '/legacy/users/abc']) {
+      const response = await app.request(path)
+      expect(response.status, path).toBe(404)
+      expect(await response.json(), path).toEqual({
+        code: 'NOT_FOUND',
+        message: 'Requested resource not found.',
+      })
+    }
+    // "abc" does not fit the numeric key and is answered as a miss before any query
+    expect(lookups).toEqual([{ id: '1' }, { id: '999' }])
   })
 
   it('a bare bootProviders() boot writes the binder the request path reads', async () => {
