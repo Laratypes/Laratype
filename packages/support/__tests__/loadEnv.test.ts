@@ -35,6 +35,7 @@ describe('loadEnv', () => {
       'DOTENV_CONFIG_DEBUG',
       'DOTENV_CONFIG_ENCODING',
       'K4_VAULT_SECRET',
+      'K4_VAULT_ONLY',
       'K4_FAST_MULTILINE',
       'K4_FAST_JUNK',
       'K4_UTF8_VALUE',
@@ -222,6 +223,24 @@ describe('loadEnv', () => {
     expect(process.env.K4_FALLBACK_UPPER).toBeUndefined()
   })
 
+  it('loads nothing when only a .env.vault exists, in any case', () => {
+    for (const name of ['.env.vault', '.env.VAULT']) {
+      const project = tmp()
+      writeFileSync(join(project, name), 'DOTENV_VAULT_DEVELOPMENT="ciphertext"\nK4_VAULT_ONLY=ciphertext\n')
+      const before = globalThis.__laratype_env_file
+
+      expect(() => loadEnv(project)).not.toThrow()
+      expect(loadEnv(project)).toBeUndefined()
+      expect(process.env.K4_VAULT_ONLY).toBeUndefined()
+      expect(globalThis.__laratype_env_file).toBe(before)
+      // NODE_ENV cannot select a vault either
+      process.env.NODE_ENV = name.slice('.env.'.length)
+      expect(loadEnv(project)).toBeUndefined()
+      expect(process.env.K4_VAULT_ONLY).toBeUndefined()
+      delete process.env.NODE_ENV
+    }
+  })
+
   it('ignores a NODE_ENV that is not one plain name: it never forms a path outside the project directory', () => {
     const cwd = tmp()
     writeFileSync(join(cwd, '.env'), 'K4_FALLBACK_LEAKED=leaked\n')
@@ -247,8 +266,8 @@ describe('loadEnv', () => {
     const names = ['NODE_ENV', 'SECRET', 'DOTENV_CONFIG_OVERRIDE', 'DOTENV_DEBUG'] as const
     const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]))
     const config = vi.spyOn(dotenv, 'configDotenv')
-    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
-    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       process.env.NODE_ENV = 'preset'
       process.env.SECRET = 'preset-secret'
@@ -260,8 +279,8 @@ describe('loadEnv', () => {
       // reads a vault or switches parser
       expect(process.env.NODE_ENV).toBe('preset')
       expect(process.env.SECRET).toBe('preset-secret')
-      expect(stdout).not.toHaveBeenCalled()
-      expect(stderr).not.toHaveBeenCalled()
+      expect(consoleLog).not.toHaveBeenCalled()
+      expect(consoleError).not.toHaveBeenCalled()
       expect(config).toHaveBeenCalledWith({
         path: join(project, '.env'),
         quiet: true,
@@ -301,8 +320,8 @@ describe('loadEnv', () => {
     ].join('\n'))
     const names = ['NODE_ENV', 'SECRET', 'DOTENV_KEY', 'K4_VAULT_SECRET'] as const
     const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]))
-    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
-    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       process.env.NODE_ENV = 'preset'
       process.env.SECRET = 'preset-secret'
@@ -312,8 +331,8 @@ describe('loadEnv', () => {
       expect(process.env.NODE_ENV).toBe('preset')
       expect(process.env.SECRET).toBe('preset-secret')
       expect(process.env.K4_VAULT_SECRET).toBeUndefined()
-      expect(stdout).not.toHaveBeenCalled()
-      expect(stderr).not.toHaveBeenCalled()
+      expect(consoleLog).not.toHaveBeenCalled()
+      expect(consoleError).not.toHaveBeenCalled()
     }
     finally {
       for (const name of names) {
@@ -340,8 +359,8 @@ describe('loadEnv', () => {
     const expected = dotenv.parse(content)
     const names = ['NODE_ENV', 'SECRET', 'DOTENV_FAST', 'DOTENV_CONFIG_FAST', 'K4_FAST_MULTILINE', 'K4_FAST_JUNK'] as const
     const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]))
-    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
-    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       process.env.NODE_ENV = 'preset'
       process.env.SECRET = 'preset-secret'
@@ -358,8 +377,8 @@ describe('loadEnv', () => {
         expect(process.env.NODE_ENV).toBe('preset')
         expect(process.env.SECRET).toBe('preset-secret')
       }
-      expect(stdout).not.toHaveBeenCalled()
-      expect(stderr).not.toHaveBeenCalled()
+      expect(consoleLog).not.toHaveBeenCalled()
+      expect(consoleError).not.toHaveBeenCalled()
     }
     finally {
       for (const name of names) {
@@ -381,8 +400,8 @@ describe('loadEnv', () => {
       'K4_UTF8_VALUE',
     ] as const
     const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]))
-    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
-    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       process.env.NODE_ENV = 'preset'
       process.env.SECRET = 'preset-secret'
@@ -394,8 +413,8 @@ describe('loadEnv', () => {
       expect(process.env.K4_UTF8_VALUE).toBe('café ✓')
       expect(process.env.NODE_ENV).toBe('preset')
       expect(process.env.SECRET).toBe('preset-secret')
-      expect(stdout).not.toHaveBeenCalled()
-      expect(stderr).not.toHaveBeenCalled()
+      expect(consoleLog).not.toHaveBeenCalled()
+      expect(consoleError).not.toHaveBeenCalled()
     }
     finally {
       for (const name of names) {

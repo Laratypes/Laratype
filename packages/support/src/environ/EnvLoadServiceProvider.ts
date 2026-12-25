@@ -8,16 +8,17 @@ import { readdirSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 
 /**
- * The `.env.*` names that hold placeholders for the app's keys, never real values: they are never loaded. The list
- * is fixed on purpose, and compared lowercased, so `.env.EXAMPLE` is a template too (K4 #314).
+ * The `.env.*` names that are never loaded: the templates hold placeholders for the app's keys, and `.env.vault`
+ * holds dotenvx ciphertext, not env values. The list is fixed on purpose, and compared lowercased, so
+ * `.env.EXAMPLE` is a template and `.env.VAULT` is a vault too (K4 #314).
  */
-const TEMPLATE_ENV_FILES: readonly string[] = ['.env.example', '.env.sample', '.env.template', '.env.dist'];
+const IGNORED_ENV_FILES: readonly string[] = ['.env.example', '.env.sample', '.env.template', '.env.dist', '.env.vault'];
 
 /** `NODE_ENV` names `.env.<NODE_ENV>` only when it is one plain file-name segment, never a path. */
 const NODE_ENV_NAME = /^[A-Za-z0-9_-]+$/;
 
-/** Whether `name` is one of the template names, in any case. */
-const isTemplateEnvFile = (name: string): boolean => TEMPLATE_ENV_FILES.includes(name.toLowerCase());
+/** Whether `name` is one of the template or vault names, in any case. */
+const isIgnoredEnvFile = (name: string): boolean => IGNORED_ENV_FILES.includes(name.toLowerCase());
 
 /** A regular file at `file`: a directory or a broken symlink named like one is not an env file. */
 const isEnvFile = (file: string): boolean => {
@@ -28,7 +29,7 @@ const isEnvFile = (file: string): boolean => {
   }
 };
 
-/** The `.env.*` files of `dir`, sorted by name, templates left out (a directory name with glob metacharacters is just a name). */
+/** The `.env.*` files of `dir`, sorted by name, templates and vaults left out (a directory name with glob metacharacters is just a name). */
 function envFilesIn(dir: string): string[] {
   let entries: string[];
 
@@ -41,7 +42,7 @@ function envFilesIn(dir: string): string[] {
 
   return entries
     .filter((name) => {
-      if (!name.startsWith('.env.') || isTemplateEnvFile(name)) return false;
+      if (!name.startsWith('.env.') || isIgnoredEnvFile(name)) return false;
 
       try {
         return statSync(resolve(dir, name)).isFile();
@@ -57,10 +58,11 @@ function envFilesIn(dir: string): string[] {
 /**
  * Loads the project's env file into `process.env`, in this order: `.env`, `.env.local`, `.env.<NODE_ENV>` when `NODE_ENV`
  * is one plain name and the file exists, then the first other `.env.*` in name order. The template names
- * `.env.example`, `.env.sample`, `.env.template` and `.env.dist` are never loaded, in any case. Values already set are
- * kept. Called by `loadEnvOnce()` (both providers, once per app boot) and by the `sauf` contract-tree scan, which reads
- * the config before the providers boot. Returns the file it loaded, or `undefined` when nothing loads (no env file, or
- * only templates): that is not an error. A file that exists but cannot be read throws, and is not recorded as loaded.
+ * `.env.example`, `.env.sample`, `.env.template` and `.env.dist` and `.env.vault` are never loaded, in any case.
+ * Values already set are kept. Called by `loadEnvOnce()` (both providers, once per app boot) and by the `sauf`
+ * contract-tree scan, which reads the config before the providers boot. Returns the file it loaded, or `undefined`
+ * when nothing loads (no env file, or only templates/vaults): that is not an error. A file that exists but cannot be
+ * read throws, and is not recorded as loaded.
  * With `projectDir` and no env file there, nothing is loaded: dotenv's own fallback would read `.env` from the current
  * directory, another project's.
  */
@@ -70,7 +72,7 @@ export function loadEnv(projectDir?: string): string | undefined {
   const at = (file: string) => resolve(projectDir ?? process.cwd(), file);
   const nodeEnv = process.env.NODE_ENV;
   // Never join NODE_ENV into a path unless it is one plain segment: `.env.../x` or `.env.\0` is a path never built
-  const mode = nodeEnv !== undefined && NODE_ENV_NAME.test(nodeEnv) && !isTemplateEnvFile(`.env.${nodeEnv}`)
+  const mode = nodeEnv !== undefined && NODE_ENV_NAME.test(nodeEnv) && !isIgnoredEnvFile(`.env.${nodeEnv}`)
     ? `.env.${nodeEnv}`
     : undefined;
   const priorities = ['.env', '.env.local'].map((file) => at(file)).filter((file) => isEnvFile(file));
@@ -89,7 +91,7 @@ export function loadEnv(projectDir?: string): string | undefined {
   });
 
   const path = priorities[0];
-  // Nothing to load (no env file, or only templates) is not an error, and dotenv's own fallback (the current
+  // Nothing to load (no env file, or only templates/vaults) is not an error, and dotenv's own fallback (the current
   // directory's `.env`, another project's with a projectDir) never runs
   if (path === undefined) return undefined;
 
