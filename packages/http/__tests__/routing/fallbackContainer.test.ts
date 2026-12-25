@@ -7,6 +7,8 @@ import { HTTP_APP } from '@laratype/support'
 import Controller from '../../src/controller/Controller'
 import RequestKernel from '../../src/request/Request'
 
+// The key is internal to @laratype/core's facade.ts; the workspace vitest alias (scripts/alias) resolves only the
+// package root, which does not export it, so the Symbol.for key stays copied here (see facade.ts FALLBACK_WARNED).
 const FALLBACK_WARNED = Symbol.for('laratype.di.fallbackWarned')
 
 const reset = () => {
@@ -20,6 +22,8 @@ beforeEach(() => {
   reset()
   vi.stubGlobal('__PROD__', false)
   vi.stubEnv('NODE_ENV', 'development')
+  // Vitest sets VITEST=true: the warning tests start from a dev run
+  vi.stubEnv('VITEST', '')
   warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 })
 
@@ -86,6 +90,45 @@ describe('Request.container() outside RequestKernel', () => {
     vi.stubEnv('NODE_ENV', 'production')
     RequestKernel.container()
     expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('is silent under NODE_ENV=test, then warns on a later dev call', () => {
+    vi.stubEnv('NODE_ENV', 'test')
+    RequestKernel.container()
+    expect(warn).not.toHaveBeenCalled()
+    expect((globalThis as { [FALLBACK_WARNED]?: true })[FALLBACK_WARNED]).toBeUndefined()
+    // The silent call set no flag, so dropping the fallback and resolving in dev warns
+    Facade.setFacadeApplication(undefined)
+    vi.stubEnv('NODE_ENV', 'development')
+    RequestKernel.container()
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('is silent under VITEST, then warns on a later dev call', () => {
+    vi.stubEnv('VITEST', 'true')
+    RequestKernel.container()
+    expect(warn).not.toHaveBeenCalled()
+    Facade.setFacadeApplication(undefined)
+    vi.stubEnv('VITEST', '')
+    RequestKernel.container()
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('warns again once an app container has been set, after the fallback came back', () => {
+    RequestKernel.container()
+    expect(warn).toHaveBeenCalledTimes(1)
+    Facade.setFacadeApplication(new Container())
+    Facade.setFacadeApplication(undefined)
+    RequestKernel.container()
+    expect(warn).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not warn again when only setFacadeApplication(undefined) cleared the fallback', () => {
+    RequestKernel.container()
+    expect(warn).toHaveBeenCalledTimes(1)
+    Facade.setFacadeApplication(undefined)
+    RequestKernel.container()
+    expect(warn).toHaveBeenCalledTimes(1)
   })
 
   it('adds no warning of its own for a request served through RequestKernel', async () => {
