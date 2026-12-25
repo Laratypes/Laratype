@@ -14,7 +14,7 @@ v1 has one plugin chain for `sauf dev`, `sauf build` and tests, so DI metadata a
 - **Dev** (`sauf dev`) uses Vite SSR with `laratype:di` ([di.md › Vite plugin](./di.md#vite-plugin-laratypedi)) then `RollupPluginSwc` (`packages/sauf/src/bin/warmup.ts`, `utils/plugin.ts`), and an HMR restart (`commands/dev.ts`).
 - **Production** builds run `sauf types:generate`, compile with `tsc -b tsconfig.build.json`, then `sauf build` copies the `cli.js` / node adapter entries, runs `tsc-alias` and writes `dist/app.manifest.js` (`commands/build.ts`).
 - **Discovery:** the app manifest (`virtual:laratype/app` in dev, `dist/app.manifest.js` in production) lists the app's modules; the framework no longer finds them by file path ([Plugin chain](#plugin-chain), [#125](https://github.com/Laratypes/Laratype/issues/125)).
-- **Framework packages** build with `bun.build.js` (ESM + CJS), then `tsc` + `rollup-plugin-dts`. The packages that depend on `@laratype/core` run the DI transform as a Bun plugin ([Bun DI plugin](#bun-di-plugin), proposed).
+- **Framework packages** build with `bun.build.js` (ESM + CJS), then `tsc` + `rollup-plugin-dts`. The packages that declare `@laratype/core` in `dependencies`, or as a required peer, run the DI transform as a Bun plugin ([Bun DI plugin](#bun-di-plugin)).
 
 | Section | Status |
 |---|---|
@@ -24,7 +24,7 @@ v1 has one plugin chain for `sauf dev`, `sauf build` and tests, so DI metadata a
 | [sauf build steps](#sauf-build-steps) | planned → #127, #128, #129, #130, #172, #173, #155, #156 |
 | [Testing preset](#testing-preset) | planned → #131 |
 | [Browser targets and budgets](#browser-targets-and-budgets) | planned → #132 |
-| [Bun DI plugin](#bun-di-plugin) | proposed: PR #324 @ 6d0af35 |
+| [Bun DI plugin](#bun-di-plugin) | merged @ a574d16c (T4 [#116](https://github.com/Laratypes/Laratype/issues/116)); optional-peer and required-peer rules: proposed: PR [#453](https://github.com/Laratypes/Laratype/pull/453) @ 7c858edf (T6 [#328](https://github.com/Laratypes/Laratype/issues/328)) |
 | [CI and release](#ci-and-release) | partly merged ([#189](https://github.com/Laratypes/Laratype/issues/189)); B15 proposed: PR [#421](https://github.com/Laratypes/Laratype/pull/421) @ 78e081a9 → [#190](https://github.com/Laratypes/Laratype/issues/190) |
 | [Type-performance benchmark](#type-performance-benchmark) | proposed: PR [#360](https://github.com/Laratypes/Laratype/pull/360) @ e7cbc00 |
 
@@ -228,10 +228,10 @@ planned → [#132](https://github.com/Laratypes/Laratype/issues/132) (B8).
 ## Bun DI plugin
 
 ### Status
-proposed: PR #324 @ 6d0af35 (T4 [#116](https://github.com/Laratypes/Laratype/issues/116)).
+merged @ a574d16c (T4 [#116](https://github.com/Laratypes/Laratype/issues/116)). A param typed with an optional peer gets no thunk, and `usesDi()` counts a required `@laratype/core` peer: proposed: PR [#453](https://github.com/Laratypes/Laratype/pull/453) @ 7c858edf (T6 [#328](https://github.com/Laratypes/Laratype/issues/328)).
 
 ### Invariants
-- `bun.build.js` runs `laratypeDiBun()` (`packages/sauf/src/di/bun.ts`), the same core transform as `laratype:di`, on the ESM and CJS builds of every package that lists `@laratype/core` in `dependencies` (not `@laratype/core` itself; today `@laratype/http`, `@laratype/support`, `@laratype/auth`, `@laratype/log` and `laratype`), on its own `src/` only. Framework classes resolved by the container then work from `dist/`. Public API, invariants, diagnostics, example and non-goals: [di.md › Bun build plugin](./di.md#bun-build-plugin); this section only records the build wiring.
+- `bun.build.js` runs `laratypeDiBun()` (`packages/sauf/src/di/bun.ts`), the same core transform as `laratype:di`, on the ESM and CJS builds of every package that declares `@laratype/core` in `dependencies` or as a required peer (not `@laratype/core` itself; today `@laratype/http`, `@laratype/support`, `@laratype/auth`, `@laratype/database`, `@laratype/i18n`, `@laratype/log` and `laratype`), on its own `src/` only, with the package's optional peers (`peerDependenciesMeta.<name>.optional`): a constructor param typed with a value import from one gets an unresolved slot instead of a thunk, so the transform adds no import of that peer to the dist; an explicit `@Inject(TOKEN)` whose token comes from an optional peer keeps its thunk and the source's own import ([di.md › Bun build plugin](./di.md#bun-build-plugin)). A package whose entry build (the `entries` tasks) imports `@laratype/core` at runtime while the plugin is off for it fails the build, checked on the Bun metafile after type erasure; a build task a package adds in its own `build.config.js` is not checked (known limit, T6 [#328](https://github.com/Laratypes/Laratype/issues/328) follow-up). Framework classes resolved by the container then work from `dist/`. Public API, invariants, diagnostics, example and non-goals: [di.md › Bun build plugin](./di.md#bun-build-plugin); this section only records the build wiring.
 
 ### Acceptance
 [#116 Done when](https://github.com/Laratypes/Laratype/issues/116)

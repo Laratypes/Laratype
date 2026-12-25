@@ -537,6 +537,18 @@ describe('check:lockfile', () => {
     expect(result.ok).toBe(true)
   })
 
+  it.each([
+    ['vue-demi@0.14.10', true],
+    ['vue-demi@0.14.11', false],
+  ])('pins the default-trusted vue-demi by version: %s passes = %s', (id, passes) => {
+    const { root } = fixture('clean')
+    writeLock(root, { 'vue-demi': [id, '', {}, SHA512] })
+    const defaultTrustedOutput = ['Default trusted dependencies (1):', ' - vue-demi', ''].join('\n')
+    const result = checkLockfile({ root, untrustedOutput: '', defaultTrustedOutput })
+    expect(result.ok).toBe(passes)
+    if (!passes) expect(result.errors.join('\n')).toContain(`default-trusted package is not in the allowlist: ${id}`)
+  })
+
   it('fails a default-trusted package at another version', () => {
     const { root, defaultTrustedOutput } = fixture('clean')
     writeLock(root, { esbuild: ['esbuild@0.28.3', '', {}, SHA512] })
