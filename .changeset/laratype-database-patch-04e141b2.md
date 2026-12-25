@@ -2,4 +2,4 @@
 "@laratype/database": patch
 ---
 
-bump the mysql2 devDependency range to ^3.26.1 (GHSA-f763-mv98-7rv9, CVE-2026-139877) so the published package no longer selects a vulnerable mysql2
+Build and test against mysql2 ^3.26.1. mysql2 is installed by the app, not by this package: an app on mysql2 3.24.6 or older must upgrade it to 3.25.0 or later itself (GHSA-f763-mv98-7rv9, CVE-2026-139877).
