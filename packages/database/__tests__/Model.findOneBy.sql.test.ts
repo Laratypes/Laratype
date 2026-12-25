@@ -13,6 +13,7 @@ import {
   ArrayOverlap,
   Between,
   Equal,
+  FindOperator,
   In,
   IsNull,
   LessThan,
@@ -20,6 +21,7 @@ import {
   MoreThan,
   MoreThanOrEqual,
   Not,
+  Or,
   type SelectQueryBuilder,
 } from "typeorm";
 import { format } from "mysql2";
@@ -28,6 +30,7 @@ import Model from "../src/eloquent/Model";
 class SqlUser extends Model {
   declare id: number;
   declare code: string;
+  declare keyBytes: Uint8Array | null;
   declare email: string;
   declare password: string | null;
   declare resetToken: string | null;
@@ -43,6 +46,7 @@ class SqlPost extends Model {
   declare createdAt: Date | null;
   declare author: SqlUser;
   declare owner: SqlUser;
+  declare binaryOwner: SqlUser;
   declare comments: SqlComment[];
 }
 
@@ -79,6 +83,7 @@ const userSchema = new EntitySchema({
   columns: {
     id: { type: Number, primary: true },
     code: { type: String, unique: true },
+    keyBytes: { type: "varbinary", nullable: true, unique: true },
     email: { type: String },
     password: { type: String, nullable: true },
     resetToken: { type: String, nullable: true },
@@ -128,6 +133,11 @@ const postSchema = new EntitySchema({
       type: "many-to-one",
       target: "SqlUser",
       joinColumn: { name: "ownerCode", referencedColumnName: "code" },
+    },
+    binaryOwner: {
+      type: "many-to-one",
+      target: "SqlUser",
+      joinColumn: { name: "binaryOwnerKey", referencedColumnName: "keyBytes" },
     },
     comments: { type: "one-to-many", target: "SqlComment", inverseSide: "post" },
   },
@@ -197,7 +207,7 @@ const lastSql = (): string => {
   const query = queries.at(-1);
   expect(query).toBeDefined();
   const [sql, parameters] = query!.getQueryAndParameters();
-  return format(sql, parameters);
+  return format(sql, parameters, false, "Z");
 };
 
 /** The message of a refused lookup; the test fails when the lookup is accepted. */
@@ -396,6 +406,28 @@ describe("Model.findOneBy() where shapes over real SQL (A9)", () => {
     expect(sql).toContain("< 5");
   });
 
+  it("allows a view in a relation operator only as a Uint8Array on a binary join column", async () => {
+    const u16 = new Uint16Array([1]);
+    const view = new DataView(new ArrayBuffer(1));
+    const bytes = new Uint8Array([1, 2]);
+    for (const operator of [Equal(u16), Equal(view), Equal(bytes), In([u16]), In([view]), In([bytes])]) {
+      const message = await refusedMessage(SqlPost.findOneBy({ author: operator } as never));
+      expect(message).toContain(relationMessage);
+    }
+    expect(queries).toEqual([]);
+
+    await expect(SqlPost.findOneBy({ binaryOwner: Equal(bytes) } as never)).resolves.toBeNull();
+    expect(lastSql()).toContain("X'0102'");
+    await expect(SqlPost.findOneBy({ binaryOwner: In([bytes]) } as never)).resolves.toBeNull();
+    expect(lastSql()).toContain("X'0102'");
+    for (const operator of [Equal(u16), Equal(view), In([u16]), In([view])]) {
+      const message = await refusedMessage(SqlPost.findOneBy({ binaryOwner: operator } as never));
+      expect(message).toContain(relationMessage);
+    }
+    await expect(SqlPost.findOneBy({ author: Equal(new Date(0)) } as never)).resolves.toBeNull();
+    await expect(SqlPost.findOneBy({ author: Equal(Buffer.from([1])) } as never)).resolves.toBeNull();
+  });
+
   it("keeps IsNull() on a relation and a column", async () => {
     await expect(SqlPost.findOneBy({ author: IsNull() } as never)).resolves.toBeNull();
     expect(lastSql()).toContain("`authorId` IS NULL");
@@ -536,6 +568,24 @@ describe("Model.findOneBy() where shapes over real SQL (A9)", () => {
         'cannot filter "id" with',
       );
     }
+  });
+
+  it("counts column operators against the node budget", async () => {
+    await expect(SqlPost.findOneBy({ id: And(Equal(1), Or(Equal(2), Not(3))) } as never)).resolves.toBeNull();
+    const groupSql = lastSql();
+    expect(groupSql).toContain("`id` = 1");
+    expect(groupSql).toContain("`id` = 2");
+    expect(groupSql).toContain("`id` != 3");
+    await expect(SqlPost.findOneBy({ id: IsNull() } as never)).resolves.toBeNull();
+    expect(lastSql()).toContain("`id` IS NULL");
+
+    let graph = Equal(1) as FindOperator<unknown>;
+    for (let level = 0; level < 24; level += 1) {
+      graph = new FindOperator("and", [graph, graph], true, true);
+    }
+    const message = await refusedMessage(SqlPost.findOneBy({ id: graph } as never));
+    expect(message).toContain("more than 10000 objects");
+    expect(queries).toHaveLength(2);
   });
 
   it("refuses a non-primitive element of an array on a plain scalar column", async () => {

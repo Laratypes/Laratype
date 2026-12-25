@@ -774,6 +774,22 @@ describe('Model.findOneBy() where rules (A8 and A9)', () => {
     await expect(PkPost.findOneBy(nestedWhere(16000) as never)).rejects.toThrow(capped)
   })
 
+  it('counts a relation object once toward the depth cap', async () => {
+    const relationChain = (levels: number): Record<string, unknown> => {
+      let where: Record<string, unknown> = { id: 1 }
+      for (let depth = 1; depth < levels; depth += 1) where = { parent: where }
+      return where
+    }
+    await expect(PkNode.findOneBy(relationChain(32) as never)).resolves.toBeNull()
+    const capped = '[@laratype/database] findOneBy() cannot rewrite a where nested deeper than 32 levels'
+    await expect(PkNode.findOneBy(relationChain(33) as never)).rejects.toThrow(capped)
+    const cyclic: Record<string, unknown> = {}
+    cyclic.parent = cyclic
+    await expect(PkNode.findOneBy(cyclic as never)).rejects.toThrow(
+      '[@laratype/database] findOneBy() cannot rewrite a cyclic where: a where object cannot contain itself',
+    )
+  })
+
   it('reduces a relation array entity to its primary key', async () => {
     const post = Object.assign(new PkPost(), { id: 1, title: 'g' })
     await expect(PkComment.findOneBy({ post: [post] } as never)).resolves.toBeNull()
