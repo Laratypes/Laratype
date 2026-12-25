@@ -380,7 +380,8 @@ describe('the same-route check (H37 #322)', () => {
     expect(() => Route.api(orgsApi, (r) => [r.contract(orgs, OkController), r.get('/api/:p{a|[,-0]}', () => 'shadowed')])).toThrow(
       "[@laratype/http] Route.api: r.get('/api/:p{a|[,-0]}') can match the same requests as orgs.show (GET /api/:org/members)",
     )
-    // A `|` at depth 0 is bare in Hono's compile (`^acme` or `zzz$`), so it can span a `/`
+    // A `|` at depth 0 stays spanning: Hono 4.13.22 and older compiled it bare (`^acme` or `zzz$`), so it could span a
+    // `/`; 4.13.23 groups it, and the conservative read is kept
     for (const pattern of ['acme|zzz', 'x|members', '(a)|b']) {
       const path = `/api/:p{${pattern}}` as `/${string}`
       expect(() => Route.api(orgsApi, (r) => [r.contract(orgs, OkController), r.get(path, () => 'shadowed')])).toThrow(
@@ -399,12 +400,16 @@ describe('the same-route check (H37 #322)', () => {
     }
   })
 
-  it('pins the bare top-level alternation on the locked Hono', async () => {
-    // Hono compiles a param pattern bare: `acme|zzz` is `^acme` or `zzz$`, so it answers acme/members
+  it('pins the grouped top-level alternation on the locked Hono', async () => {
+    // Hono 4.13.23 compiles a param pattern as `^(?:p)$`: a top-level `acme|zzz` is one segment, so the contract route
+    // answers acme/members and acmex is no match. 4.13.22 and older compiled it bare (`^acme` or `zzz$`), which is why
+    // the overlap check still reads a top-level `|` as spanning
     const bare = new Hono()
     bare.get('/api/:p{acme|zzz}', (c) => c.text('ad-hoc'))
     bare.get('/api/:org/members', (c) => c.text('contract'))
-    expect(await (await bare.request('/api/acme/members')).text()).toBe('ad-hoc')
+    expect(await (await bare.request('/api/acme/members')).text()).toBe('contract')
+    expect(await (await bare.request('/api/acme')).text()).toBe('ad-hoc')
+    expect((await bare.request('/api/acmex')).status).toBe(404)
     // A grouped alternation is one segment; the contract route answers acme/members
     const grouped = new Hono()
     grouped.get('/api/:p{(?:acme|zzz)}', (c) => c.text('ad-hoc'))

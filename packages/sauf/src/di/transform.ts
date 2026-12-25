@@ -12,6 +12,9 @@
  * constructor gets a flag-only call, `__laratype_deps(Cls, null, { params: [], abstract: true })`:
  * no deps entry, so a subclass still inherits the nearest ancestor's constructor deps.
  *
+ * A type imported from an optional peer (`optionalPeers`) is never a thunk: the dist must not import a package the
+ * consumer may not have installed, so its slot is unresolved and the runtime diagnostic applies (#328).
+ *
  * Ported from the S3 spike (#86, `spikes/v1/s3-di`).
  */
 import { parseSync, visitorKeys } from 'oxc-parser';
@@ -27,6 +30,12 @@ export interface DiTransformOptions {
   helperId?: string;
   /** Extra local names of the `@Inject` decorator, besides `Inject` and imports named `Inject`. */
   injectNames?: string[];
+  /**
+   * Optional peers of the package being built (`peerDependenciesMeta.<name>.optional: true`). A constructor param
+   * typed with a value import from one of them is left unresolved instead of becoming `() => Type`: the built dist
+   * must not import a package its consumer may not have installed. `bun.build.js` passes the package's list.
+   */
+  optionalPeers?: readonly string[];
 }
 
 export interface DiTransformResult {
@@ -46,6 +55,8 @@ interface Binding {
   value?: 'class' | 'enum' | 'import' | 'other';
   type?: 'class' | 'enum' | 'import' | 'alias' | 'typeParam';
   importedName?: string;
+  /** Module specifier of an import binding, checked against `optionalPeers`. */
+  source?: string;
 }
 
 type Scope = Map<string, Binding>;
@@ -102,6 +113,10 @@ export function transformDi(code: string, id: string, options: DiTransformOption
 
   const helperId = options.helperId ?? DI_VIRTUAL_ID;
   const injectNames = new Set(['Inject', ...(options.injectNames ?? [])]);
+  const optionalPeers = options.optionalPeers ?? [];
+  /** Whether a type name imported from `source` must not become a runtime thunk (an optional peer, or a subpath). */
+  const fromOptionalPeer = (source: string | undefined) =>
+    source !== undefined && optionalPeers.some((peer) => source === peer || source.startsWith(`${peer}/`));
 
   const { program, errors } = parseSync(cleanId(id), code, { sourceType: 'module', lang: langOf(id) });
   // Let SWC report syntax errors with its own diagnostics.
@@ -135,6 +150,7 @@ export function transformDi(code: string, id: string, options: DiTransformOption
     if (binding.value) prev.value = binding.value;
     if (binding.type && (!prev.type || TYPE_PRIORITY[binding.type] >= TYPE_PRIORITY[prev.type])) prev.type = binding.type;
     if (binding.importedName) prev.importedName = binding.importedName;
+    if (binding.source) prev.source = binding.source;
   };
 
   const declarePattern = (scope: Scope, pattern: AstNode) => {
@@ -155,6 +171,7 @@ export function transformDi(code: string, id: string, options: DiTransformOption
   const collect = (scope: Scope, statements: AstNode[]) => {
     for (let stmt of statements) {
       if (stmt.type === 'ImportDeclaration') {
+        const source = typeof stmt.source?.value === 'string' ? stmt.source.value : undefined;
         for (const spec of stmt.specifiers) {
           const importedName = spec.type === 'ImportSpecifier'
             ? (spec.imported.name ?? spec.imported.value)
@@ -162,12 +179,16 @@ export function transformDi(code: string, id: string, options: DiTransformOption
           const typeOnly = stmt.importKind === 'type' || spec.importKind === 'type';
           bind(scope, spec.local.name, typeOnly
             ? { type: 'alias', importedName }
-            : { value: 'import', type: 'import', importedName });
+            : { value: 'import', type: 'import', importedName, source });
         }
         continue;
       }
       if (stmt.type === 'TSImportEqualsDeclaration') {
-        bind(scope, stmt.id.name, stmt.importKind === 'type' ? { type: 'alias' } : { value: 'import', type: 'import' });
+        const source = stmt.moduleReference?.type === 'TSExternalModuleReference'
+          ? stmt.moduleReference.expression?.value : undefined;
+        bind(scope, stmt.id.name, stmt.importKind === 'type'
+          ? { type: 'alias' }
+          : { value: 'import', type: 'import', source });
         continue;
       }
       if ((stmt.type === 'ExportNamedDeclaration' || stmt.type === 'ExportDefaultDeclaration') && stmt.declaration) {
@@ -265,6 +286,8 @@ export function transformDi(code: string, id: string, options: DiTransformOption
     const found = lookup(name, 'type');
     // Unbound names are globals (Date, Map, Promise...): kept unresolved, see `#101` decision.
     if (!found || (found.binding.type !== 'class' && found.binding.type !== 'import')) return undefined;
+    // An optional peer may not be installed: `() => Dep` would be a runtime import of it (#328).
+    if (found.binding.type === 'import' && fromOptionalPeer(found.binding.source)) return undefined;
     // `function f(Dep) { class A { constructor(d: Dep) {} } }`: the thunk would see the param, not the type.
     const value = lookup(name, 'value');
     if (!value || value.depth !== found.depth) return undefined;
@@ -305,8 +328,9 @@ export function transformDi(code: string, id: string, options: DiTransformOption
       let root = typeName;
       while (root.type === 'TSQualifiedName') root = root.left;
       // `ns.Foo` needs `ns` as a runtime object (`import * as ns`, TS namespace, class with static members).
-      const value = root.type === 'Identifier' ? lookup(root.name, 'value')?.binding.value : undefined;
-      const thunk = value && value !== 'enum' ? code.slice(typeName.start, typeName.end) : undefined;
+      const binding = root.type === 'Identifier' ? lookup(root.name, 'value')?.binding : undefined;
+      const thunk = binding && binding.value !== 'enum' && !fromOptionalPeer(binding.source)
+        ? code.slice(typeName.start, typeName.end) : undefined;
       return { thunk, text, nullable: false };
     }
     return { text, nullable: false };

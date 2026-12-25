@@ -46,6 +46,10 @@ const ALLOWED_DEFAULT_TRUSTED = /** @type {{ id: string, reason: string }[]} */ 
     id: 'esbuild@0.25.9',
     reason: 'Nested esbuild under tsx; Bun default-runs the same postinstall, so it needs the same name@version approval.',
   },
+  {
+    id: 'vue-demi@0.14.10',
+    reason: 'From @tanstack/vue-query (CL5 #436). Bun default-runs its postinstall, a node -e wrapper that requires scripts/postinstall.js and swallows errors; it only reads the installed vue version and copies the matching lib/v2, v2.7 or v3 build inside its own lib/ folder: no network, no child process, no write outside the package.',
+  },
 ])
 // Bun keys an npm: alias by the alias name and writes the resolved package in [0]. These three
 // come from @isaacs/cliui's dependencies (a transitive package); each is pinned by key, [0] and
