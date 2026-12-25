@@ -1594,7 +1594,9 @@ export default class Model extends BaseEntity {
     if (typeof idOrOptions === "string" || typeof idOrOptions === "number" || typeof idOrOptions === "bigint") {
       const metadata = this.getRepository().metadata;
       const primaryKey = this.primaryKey;
-      const column = ownColumn(metadata, primaryKey) ?? metadata.primaryColumns[0]!;
+      const column = metadata.primaryColumns.find((candidate) => candidate.propertyName === primaryKey)
+        ?? ownColumn(metadata, primaryKey)
+        ?? metadata.primaryColumns[0]!;
       let fit: ReturnType<typeof fitColumnValue>;
       try {
         fit = fitColumnValue(idOrOptions, column);
