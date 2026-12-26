@@ -1579,6 +1579,29 @@ describe("Model.findOneById and findByIds id kinds (A12)", () => {
     expect(whereOf(lastQuery().sql)).toContain("deletedAt");
   });
 
+  it("joins and returns the eager relation for findByIds() and find()", async () => {
+    const eagerRow = {
+      IdEagerOwner_id: 1,
+      IdEagerOwner_name: "owner",
+      IdEagerOwner__target_id: 7,
+      IdEagerOwner__target_name: "target",
+    };
+    for (const [label, run] of [
+      ["findByIds", () => IdEagerOwner.findByIds([1])],
+      ["find", () => IdEagerOwner.find({ where: { id: 1 } } as never)],
+    ] as const) {
+      reset();
+      nextSelectRows = [eagerRow];
+      const owners = await run();
+      expect(lastQuery().sql, label).toContain("LEFT JOIN");
+      expect(owners, label).toHaveLength(1);
+      expect(owners[0], label).toBeInstanceOf(IdEagerOwner);
+      expect(owners[0]!.target, label).toBeInstanceOf(IdEagerTarget);
+      expect(owners[0]!.target.id, label).toBe(7);
+      expect(owners[0]!.target.name, label).toBe("target");
+    }
+  });
+
   it("returns a rejected Promise and never throws synchronously", async () => {
     const rejecting: Array<() => Promise<unknown>> = [
       () => IdNumber.findOneById({ id: 1, name: "x" } as never),
