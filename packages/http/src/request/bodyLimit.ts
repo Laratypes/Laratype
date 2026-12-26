@@ -132,8 +132,7 @@ const configuredLimits = (): unknown => {
  * The app's caps in force: the configured value, else the built-in default, per media type; `false` is no cap.
  * `bodyLimit: false` disables all three caps; a value that is not an object leaves every default in place.
  */
-export const resolveAppBodyLimit = (): ResolvedBodyLimit => {
-  const configured = configuredLimits();
+const limitsOf = (configured: unknown): ResolvedBodyLimit => {
   if (configured === false) return { json: false, form: false, multipart: false };
   const values = configured !== null && typeof configured === "object" ? (configured as Record<string, unknown>) : {};
   return {
@@ -142,6 +141,15 @@ export const resolveAppBodyLimit = (): ResolvedBodyLimit => {
     multipart: capOf(values.multipart, BODY_LIMIT_DEFAULTS.multipart),
   };
 };
+
+/** The app caps at request time: without a config store yet (a bare kernel in a test) the built-in defaults apply. */
+export const resolveAppBodyLimit = (): ResolvedBodyLimit => limitsOf(configuredLimits());
+
+/**
+ * The app caps at route mount, after the config is loaded: a config store that is still missing throws the config
+ * error instead of freezing built-in defaults into the route (H48 #382).
+ */
+export const resolveAppBodyLimitAtBoot = (): ResolvedBodyLimit => limitsOf(readConfig("http.bodyLimit"));
 
 /** Whether a route raises any kind above the app cap: such a route defers its read to the `request` step. */
 export const routeRaisesBodyLimit = (route: ResolvedBodyLimit, app: ResolvedBodyLimit = resolveAppBodyLimit()): boolean =>

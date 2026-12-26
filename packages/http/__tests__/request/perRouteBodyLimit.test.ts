@@ -11,7 +11,7 @@ import { defineApi, defineContract, endpoint } from "@laratype/contract";
 import { BODY_LIMIT_DEFAULTS, enforceBodyLimit, formDataEstimate } from "../../src/request/bodyLimit";
 import { bodyCacheOf } from "../../src/request/bodyCache";
 import { Controller, Middleware, RequestKernel, ResponseKernel, Route, contractAuth, defineMiddleware } from "../../src/index";
-import type { Ctx, EndpointRouteBuilder, Request as RequestSupport } from "../../src/index";
+import type { ApiRoutes, Ctx, EndpointRouteBuilder, Request as RequestSupport } from "../../src/index";
 
 const events = vi.hoisted(() => ({ order: [] as string[] }));
 
@@ -51,15 +51,23 @@ const quiet = () => {
   return vi.spyOn(console, "error").mockImplementation(() => {});
 };
 
-/** An app booted like `sauf dev`: the config store is filled, then the two kernels. */
-const boot = (http?: unknown): Hono => {
-  if (http === undefined) setConfigs({});
-  else setConfigs({ http });
+/** Creates the app and boots both kernels; `Route.api()` is evaluated before `boot()` loads the config. */
+const newApp = (): Hono => {
   const container = new Container({ deps: depsRegistry });
   const app = new Hono();
   container.instance(HTTP_APP, app);
   new RequestKernel(container).boot();
   new ResponseKernel(container).boot();
+  return app;
+};
+
+/** Boots in the real order: `Route.api()` already ran, then the config loads, then the routes mount. */
+const boot = (routes: ApiRoutes, http?: unknown, install?: (app: Hono) => void): Hono => {
+  if (http === undefined) setConfigs({});
+  else setConfigs({ http });
+  const app = newApp();
+  install?.(app);
+  routes.mount(app);
   return app;
 };
 
@@ -103,7 +111,6 @@ const expect413 = async (response: Response): Promise<void> => {
 describe("per-route body limit: resolution and RouteEntry (H48 #382)", () => {
   it("resolves endpoint over contract over app per kind and exposes RouteEntry.bodyLimit", async () => {
     quiet();
-    const app = boot({ bodyLimit: { json: 100, form: 200, multipart: 300 } });
     class Noop extends Middleware {}
     const routes = Route.api(itemsApi, (r) => [
       r.contract(items, Items, {
@@ -114,7 +121,7 @@ describe("per-route body limit: resolution and RouteEntry (H48 #382)", () => {
         },
       }),
     ]);
-    routes.mount(app);
+    const app = boot(routes, { bodyLimit: { json: 100, form: 200, multipart: 300 } });
     const storeRoute = routes.routes.find((route) => route.name === "items.store")!;
     const formRoute = routes.routes.find((route) => route.name === "items.form")!;
     expect(storeRoute.bodyLimit).toEqual({ json: 500, form: 250, multipart: 300 });
@@ -128,21 +135,19 @@ describe("per-route body limit: resolution and RouteEntry (H48 #382)", () => {
 
   it("omits RouteEntry.bodyLimit when every declared value equals the app value", () => {
     quiet();
-    const app = boot({ bodyLimit: { json: 100 } });
     const routes = Route.api(itemsApi, (r) => [r.contract(items, Items, { bodyLimit: { json: 100 } })]);
-    routes.mount(app);
+    boot(routes, { bodyLimit: { json: 100 } });
     for (const route of routes.routes) expect(Object.hasOwn(route, "bodyLimit")).toBe(false);
     // A second kind that differs makes the map present, including the kind equal to the app value
     const mixed = Route.api(itemsApi, (r) => [r.contract(items, Items, { bodyLimit: { json: 100, form: 50 } })]);
-    mixed.mount(boot({ bodyLimit: { json: 100 } }));
+    boot(mixed, { bodyLimit: { json: 100 } });
     expect(mixed.routes[0]!.bodyLimit).toEqual({ json: 100, form: 50, multipart: BODY_LIMIT_DEFAULTS.multipart });
   });
 
   it("keeps false in the resolved map for an app-disabled kind the route does not set", () => {
     quiet();
-    const app = boot({ bodyLimit: { json: false } });
     const routes = Route.api(itemsApi, (r) => [r.contract(items, Items, { bodyLimit: { form: 50 } })]);
-    routes.mount(app);
+    const app = boot(routes, { bodyLimit: { json: false } });
     expect(routes.routes[0]!.bodyLimit).toEqual({
       json: false,
       form: 50,
@@ -152,17 +157,15 @@ describe("per-route body limit: resolution and RouteEntry (H48 #382)", () => {
 
   it("allows an empty bodyLimit map and changes nothing", () => {
     quiet();
-    const app = boot();
     const routes = Route.api(itemsApi, (r) => [
       r.contract(items, Items, { bodyLimit: {}, endpoints: { store: (er) => er.bodyLimit({}) } }),
     ]);
-    routes.mount(app);
+    boot(routes);
     for (const route of routes.routes) expect(Object.hasOwn(route, "bodyLimit")).toBe(false);
   });
 
   it("copies and freezes the maps at r.contract()/r.bodyLimit(): later mutation changes nothing", () => {
     quiet();
-    const app = boot({ bodyLimit: { json: 100 } });
     const contractLimit = { json: 400 };
     const endpointLimit = { json: 500 };
     const routes = Route.api(itemsApi, (r) => {
@@ -179,7 +182,7 @@ describe("per-route body limit: resolution and RouteEntry (H48 #382)", () => {
       contractLimit.json = 1;
       return [item];
     });
-    routes.mount(app);
+    boot(routes, { bodyLimit: { json: 100 } });
     expect(routes.routes.find((route) => route.name === "items.store")!.bodyLimit).toEqual({
       json: 500,
       form: BODY_LIMIT_DEFAULTS.form,
@@ -191,7 +194,6 @@ describe("per-route body limit: resolution and RouteEntry (H48 #382)", () => {
 describe("per-route body limit: the early or deferred read stage (H48 #382)", () => {
   it("reads a lowered kind at the route cap before middleware, and a raised route accepts a body above the app cap under its cap", async () => {
     quiet();
-    const app = boot({ bodyLimit: { json: 128 } });
     let calls = 0;
     class OrderController extends Controller {
       store(ctx: Ctx<typeof items.store>) {
@@ -202,7 +204,7 @@ describe("per-route body limit: the early or deferred read stage (H48 #382)", ()
         return { ok: true };
       }
     }
-    Route.api(itemsApi, (r) => [
+    const routes = Route.api(itemsApi, (r) => [
       r.middleware(
         defineMiddleware(function first(_request, next) {
           events.order.push("middleware-1");
@@ -213,7 +215,8 @@ describe("per-route body limit: the early or deferred read stage (H48 #382)", ()
           return next();
         }),
       ).contract(items, OrderController, { bodyLimit: { json: 4096 } }),
-    ]).mount(app);
+    ]);
+    const app = boot(routes, { bodyLimit: { json: 128 } });
     const response = await app.request("/api/items/store", json("a".repeat(400)));
     expect(response.status).toBe(201);
     expect(await response.json()).toEqual({ name: "a".repeat(400) });
@@ -229,7 +232,6 @@ describe("per-route body limit: the early or deferred read stage (H48 #382)", ()
 
   it("a raised route refuses an unauthenticated client with 401 and never parses the body", async () => {
     quiet();
-    const app = boot({ bodyLimit: { json: 128 } });
     let called = 0;
     class GuardedController extends Controller {
       store() {
@@ -237,9 +239,10 @@ describe("per-route body limit: the early or deferred read stage (H48 #382)", ()
         return { ok: true };
       }
     }
-    Route.api(guardedApi, (r) => [
+    const routes = Route.api(guardedApi, (r) => [
       r.contract(guarded, GuardedController, { bodyLimit: { json: 4096 } }),
-    ]).mount(app);
+    ]);
+    const app = boot(routes, { bodyLimit: { json: 128 } });
     expect(contractAuth()).toBe(denyGuard);
     const parse = vi.spyOn(JSON, "parse");
     const response = await app.request("/api/guarded/store", json("a".repeat(400)));
@@ -252,15 +255,15 @@ describe("per-route body limit: the early or deferred read stage (H48 #382)", ()
 
   it("a raised route's middleware sees no pre-parsed body", async () => {
     quiet();
-    const app = boot({ bodyLimit: { json: 128 } });
     let seen: Record<string, unknown> | undefined;
     const capture = defineMiddleware(function capture(request, next) {
       seen = request.all();
       return next();
     });
-    Route.api(itemsApi, (r) => [
+    const routes = Route.api(itemsApi, (r) => [
       r.middleware(capture).contract(items, Items, { bodyLimit: { json: 4096 } }),
-    ]).mount(app);
+    ]);
+    const app = boot(routes, { bodyLimit: { json: 128 } });
     const response = await app.request("/api/items/store", json("ada"));
     expect(response.status).toBe(201);
     expect(seen).not.toHaveProperty("name");
@@ -269,7 +272,6 @@ describe("per-route body limit: the early or deferred read stage (H48 #382)", ()
 
   it("a raised route whose middleware calls request.all() on a body above the app cap answers 413", async () => {
     quiet();
-    const app = boot({ bodyLimit: { json: 128 } });
     let called = 0;
     class ReadsAll extends Middleware {
       handle(request: RequestSupport, _res: Response, next: (request: RequestSupport) => Promise<unknown>) {
@@ -286,16 +288,16 @@ describe("per-route body limit: the early or deferred read stage (H48 #382)", ()
         return { ok: true };
       }
     }
-    Route.api(itemsApi, (r) => [
+    const routes = Route.api(itemsApi, (r) => [
       r.middleware(ReadsAll).contract(items, Counted, { bodyLimit: { json: 4096 } }),
-    ]).mount(app);
+    ]);
+    const app = boot(routes, { bodyLimit: { json: 128 } });
     await expect413(await app.request("/api/items/store", json("a".repeat(400))));
     expect(called).toBe(0);
   });
 
   it("a mixed route with a lowered kind read before the request step answers 413 at the route's lower cap", async () => {
     quiet();
-    const app = boot({ bodyLimit: { form: 1024, json: 128 } });
     let called = 0;
     class ReadsAll extends Middleware {
       handle(request: RequestSupport, _res: Response, next: (request: RequestSupport) => Promise<unknown>) {
@@ -313,23 +315,23 @@ describe("per-route body limit: the early or deferred read stage (H48 #382)", ()
         return { ok: true };
       }
     }
-    Route.api(itemsApi, (r) => [
+    const routes = Route.api(itemsApi, (r) => [
       r.middleware(ReadsAll).contract(items, Counted, { bodyLimit: { json: 4096, form: 100 } }),
-    ]).mount(app);
+    ]);
+    const app = boot(routes, { bodyLimit: { form: 1024, json: 128 } });
     // 500 bytes: above the route's form cap (100) and under the app's (1024); the middleware read is measured at 100
     await expect413(await app.request("/api/items/form", urlencoded(`name=${"a".repeat(500)}`)));
     expect(called).toBe(0);
     // Even without a middleware read, the request-step own read uses the route cap as it is: its form cap is 100
-    const app2 = boot({ bodyLimit: { form: 1024, json: 128 } });
-    Route.api(itemsApi, (r) => [
+    const routes2 = Route.api(itemsApi, (r) => [
       r.contract(items, Counted, { bodyLimit: { json: 4096, form: 100 } }),
-    ]).mount(app2);
+    ]);
+    const app2 = boot(routes2, { bodyLimit: { form: 1024, json: 128 } });
     await expect413(await app2.request("/api/items/form", urlencoded(`name=${"a".repeat(500)}`)));
   });
 
   it("an app-wide bodyLimit: false still applies a route value, with an early read under the route cap", async () => {
     quiet();
-    const app = boot({ bodyLimit: false });
     let seen: Record<string, unknown> | undefined;
     class CaptureAll extends Middleware {
       handle(request: RequestSupport, _res: Response, next: (request: RequestSupport) => Promise<unknown>) {
@@ -337,9 +339,10 @@ describe("per-route body limit: the early or deferred read stage (H48 #382)", ()
         return next(request);
       }
     }
-    Route.api(itemsApi, (r) => [
+    const routes = Route.api(itemsApi, (r) => [
       r.middleware(CaptureAll).contract(items, Items, { bodyLimit: { json: 64 } }),
-    ]).mount(app);
+    ]);
+    const app = boot(routes, { bodyLimit: false });
     const under = await app.request("/api/items/store", json("a".repeat(20)));
     expect(under.status).toBe(201);
     // The early read parsed the body before middleware, so request.all() already has it
@@ -349,7 +352,6 @@ describe("per-route body limit: the early or deferred read stage (H48 #382)", ()
 
   it("a lowering-only route keeps the early read and answers 413 above its cap", async () => {
     quiet();
-    const app = boot({ bodyLimit: { json: 1024 } });
     const ran: number[] = [];
     class CaptureAll extends Middleware {
       handle(request: RequestSupport, _res: Response, next: (request: RequestSupport) => Promise<unknown>) {
@@ -358,9 +360,10 @@ describe("per-route body limit: the early or deferred read stage (H48 #382)", ()
         return next(request);
       }
     }
-    Route.api(itemsApi, (r) => [
+    const routes = Route.api(itemsApi, (r) => [
       r.middleware(CaptureAll).contract(items, Items, { bodyLimit: { json: 128 } }),
-    ]).mount(app);
+    ]);
+    const app = boot(routes, { bodyLimit: { json: 1024 } });
     expect((await app.request("/api/items/store", json("a".repeat(50)))).status).toBe(201);
     await expect413(await app.request("/api/items/store", json("a".repeat(200))));
     // The early read refused the over-cap body before the route middleware ran
@@ -369,14 +372,15 @@ describe("per-route body limit: the early or deferred read stage (H48 #382)", ()
 
   it("a body cached by an earlier Hono reader before the request step is measured against the smaller cap", async () => {
     quiet();
-    const app = boot({ bodyLimit: { json: 128 } });
-    app.use(async (c, next) => {
-      await c.req.text();
-      await next();
-    });
-    Route.api(itemsApi, (r) => [
+    const routes = Route.api(itemsApi, (r) => [
       r.contract(items, Items, { bodyLimit: { json: 4096 } }),
-    ]).mount(app);
+    ]);
+    const app = boot(routes, { bodyLimit: { json: 128 } }, (app) => {
+      app.use(async (c, next) => {
+        await c.req.text();
+        await next();
+      });
+    });
     // Above the app cap (128) and under the raised route cap (4096): the cache check at the request step applies min
     await expect413(await app.request("/api/items/store", json("a".repeat(400))));
     // Under the app cap the cached body is served and parsed normally
@@ -385,14 +389,15 @@ describe("per-route body limit: the early or deferred read stage (H48 #382)", ()
 
   it("a cached FormData on a raised route is walked against the smaller of the route's and the app's form cap", async () => {
     quiet();
-    const app = boot({ bodyLimit: { form: 10, json: 128 } });
-    app.use(async (c, next) => {
-      await c.req.formData();
-      await next();
-    });
-    Route.api(itemsApi, (r) => [
+    const routes = Route.api(itemsApi, (r) => [
       r.contract(items, Items, { bodyLimit: { json: 4096, form: 1000 } }),
-    ]).mount(app);
+    ]);
+    const app = boot(routes, { bodyLimit: { form: 10, json: 128 } }, (app) => {
+      app.use(async (c, next) => {
+        await c.req.formData();
+        await next();
+      });
+    });
     // Estimate is name(4) + value(20) = 24: above the app's 10 though under the route's 1000
     await expect413(await app.request("/api/items/form", urlencoded(`name=${"a".repeat(20)}`)));
     // Estimate 4 + 1 = 5: under the app cap
@@ -401,7 +406,6 @@ describe("per-route body limit: the early or deferred read stage (H48 #382)", ()
 
   it("moves the Content-Type 400s with the deferred read", async () => {
     quiet();
-    const app = boot({ bodyLimit: { json: 128 } });
     let called = 0;
     class Counted extends Controller {
       store() {
@@ -412,24 +416,25 @@ describe("per-route body limit: the early or deferred read stage (H48 #382)", ()
         return { ok: true };
       }
     }
-    Route.api(itemsApi, (r) => [
+    const routes = Route.api(itemsApi, (r) => [
       r.contract(items, Counted, { bodyLimit: { json: 4096 } }),
-    ]).mount(app);
+    ]);
+    const app = boot(routes, { bodyLimit: { json: 128 } });
     const response = await app.request("/api/items/store", json("ada", "application/json, text/plain"));
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ message: "Invalid Content-Type header: more than one media type." });
     expect(called).toBe(0);
-    // A middleware readBody (request.all()) validates Content-Type too: the 400 is not bypassed by the middleware path
-    const app2 = boot({ bodyLimit: { json: 128 } });
+    // A middleware readBody (request.all()) validates Content-Type too: the 400 applies to the middleware path as well
     class ReadsAll extends Middleware {
       handle(request: RequestSupport, _res: Response, next: (request: RequestSupport) => Promise<unknown>) {
         request.all();
         return next(request);
       }
     }
-    Route.api(itemsApi, (r) => [
+    const routes2 = Route.api(itemsApi, (r) => [
       r.middleware(ReadsAll).contract(items, Counted, { bodyLimit: { json: 4096 } }),
-    ]).mount(app2);
+    ]);
+    const app2 = boot(routes2, { bodyLimit: { json: 128 } });
     const bad = await app2.request("/api/items/store", json("ada", "application/json, text/plain"));
     expect(bad.status).toBe(400);
     expect(await bad.json()).toEqual({ message: "Invalid Content-Type header: more than one media type." });
@@ -442,6 +447,10 @@ describe("per-route body limit: boot refusals (H48 #382)", () => {
   const endpointApi = (limit: unknown) => () =>
     Route.api(itemsApi, ((r: any) => [
       r.contract(items, Items, { endpoints: { store: (er: any) => er.bodyLimit(limit) } }),
+    ]) as never);
+  const endpointNoArg = () => () =>
+    Route.api(itemsApi, ((r: any) => [
+      r.contract(items, Items, { endpoints: { store: (er: any) => er.bodyLimit() } }),
     ]) as never);
   const endpointTwice = () => () =>
     Route.api(itemsApi, ((r: any) => [
@@ -505,17 +514,19 @@ describe("per-route body limit: boot refusals (H48 #382)", () => {
     } finally {
       delete (Object.prototype as { pollutedLimit?: unknown }).pollutedLimit;
     }
-    // A null-prototype map is plain and accepted
+    // A null-prototype map is plain and accepted, and a contract option bodyLimit: undefined is allowed as absent
     const bare = Object.assign(Object.create(null), { json: 10 });
     expect(contractApi({ bodyLimit: bare })).not.toThrow();
+    expect(contractApi({ bodyLimit: undefined })).not.toThrow();
   });
 
   it("refuses every bad endpoint-level r.bodyLimit() value at boot", () => {
     quiet();
     const plain = "items.store: endpoints.store r.bodyLimit() must be a plain object of { json?, form?, multipart? } byte caps";
-    for (const bad of [1024, false, null, "1024", []]) {
+    for (const bad of [1024, false, null, "1024", [], undefined]) {
       expect(endpointApi(bad)).toThrow(plain);
     }
+    expect(endpointNoArg()).toThrow(plain);
     for (const [value, shown] of [
       [Number.NaN, "NaN"],
       [Number.POSITIVE_INFINITY, "Infinity"],
@@ -549,6 +560,73 @@ describe("per-route body limit: boot refusals (H48 #382)", () => {
         r.contract(items, Items, { bodyLimit: { json: 200 } }),
       ]),
     ).toThrow('contract "items" is mounted twice');
+  });
+
+  it("mounting a route with a declared body limit before the config is loaded fails loudly", () => {
+    quiet();
+    const routes = Route.api(itemsApi, (r) => [r.contract(items, Items, { bodyLimit: { json: 100 } })]);
+    const app = newApp();
+    expect(() => routes.mount(app)).toThrow("ran before the configs were loaded");
+  });
+});
+
+describe("per-route body limit: resolution happens at mount after the config loads (H48 #382)", () => {
+  it("an app json cap above the built-in default keeps a route value equal to the built-in default as a lowering", async () => {
+    quiet();
+    const routes = Route.api(itemsApi, (r) => [r.contract(items, Items, { bodyLimit: { json: BODY_LIMIT_DEFAULTS.json } })]);
+    const app = boot(routes, { bodyLimit: { json: 5_000_000 } });
+    expect(routes.routes[0]!.bodyLimit).toEqual({
+      json: BODY_LIMIT_DEFAULTS.json,
+      form: BODY_LIMIT_DEFAULTS.form,
+      multipart: BODY_LIMIT_DEFAULTS.multipart,
+    });
+    await expect413(await app.request("/api/items/store", json("a".repeat(BODY_LIMIT_DEFAULTS.json))));
+    expect((await app.request("/api/items/store", json("ada"))).status).toBe(201);
+  });
+
+  it("app bodyLimit: false plus a route value early-reads under the route cap", async () => {
+    quiet();
+    const routes = Route.api(itemsApi, (r) => [r.contract(items, Items, { bodyLimit: { json: BODY_LIMIT_DEFAULTS.json } })]);
+    const app = boot(routes, { bodyLimit: false });
+    expect(routes.routes[0]!.bodyLimit).toEqual({
+      json: BODY_LIMIT_DEFAULTS.json,
+      form: false,
+      multipart: false,
+    });
+    await expect413(await app.request("/api/items/store", json("a".repeat(BODY_LIMIT_DEFAULTS.json))));
+    expect((await app.request("/api/items/store", json("ada"))).status).toBe(201);
+  });
+
+  it("an app json cap below the default applies to the kind the route does not set", async () => {
+    quiet();
+    const routes = Route.api(itemsApi, (r) => [r.contract(items, Items, { bodyLimit: { form: 50 } })]);
+    const app = boot(routes, { bodyLimit: { json: 100_000 } });
+    expect(routes.routes[0]!.bodyLimit).toEqual({
+      json: 100_000,
+      form: 50,
+      multipart: BODY_LIMIT_DEFAULTS.multipart,
+    });
+    await expect413(await app.request("/api/items/store", json("a".repeat(100_000))));
+    await expect413(await app.request("/api/items/form", urlencoded(`name=${"a".repeat(50)}`)));
+    expect((await app.request("/api/items/form", urlencoded("name=a"))).status).toBe(201);
+  });
+
+  it("an app multipart cap above the default applies to the kind the route does not set", async () => {
+    quiet();
+    const routes = Route.api(itemsApi, (r) => [r.contract(items, Items, { bodyLimit: { form: 50 } })]);
+    const app = boot(routes, { bodyLimit: { multipart: 50_000_000 } });
+    expect(routes.routes[0]!.bodyLimit).toEqual({
+      json: BODY_LIMIT_DEFAULTS.json,
+      form: 50,
+      multipart: 50_000_000,
+    });
+    const body = `--x\r\nContent-Disposition: form-data; name="data"\r\n\r\n${"a".repeat(BODY_LIMIT_DEFAULTS.multipart)}\r\n--x--\r\n`;
+    const response = await app.request("/api/items/form", {
+      method: "POST",
+      headers: { "Content-Type": "multipart/form-data; boundary=x" },
+      body,
+    });
+    expect(response.status).toBe(201);
   });
 });
 

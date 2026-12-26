@@ -62,15 +62,18 @@ class Items extends Controller {
 }
 
 const boot = (): Hono => {
+  // Route.api runs at module import, before ConfigLoadServiceProvider fills the config store; the mount resolves
+  // the route's body limit once the config is loaded
+  const routes = Route.api(itemsApi, (r) => [
+    r.contract(items, Items, { bodyLimit: { json: 4_096 } }),
+  ]);
   setConfigs({ http: { bodyLimit: { json: 128 } } });
   const container = new Container({ deps: depsRegistry });
   const app = new Hono();
   container.instance(HTTP_APP, app);
   new RequestKernel(container).boot();
   new ResponseKernel(container).boot();
-  Route.api(itemsApi, (r) => [
-    r.contract(items, Items, { bodyLimit: { json: 4_096 } }),
-  ]).mount(app);
+  routes.mount(app);
   return app;
 };
 
