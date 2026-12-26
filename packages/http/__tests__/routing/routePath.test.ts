@@ -352,6 +352,35 @@ describe('route path refusal', () => {
     }
   })
 
+  it('serves the URLs docs/v1/http.md lists for the wide forms', async () => {
+    for (const makeRouter of [() => new Hono(), () => new Hono({ router: new TrieRouter() })]) {
+      const app = makeRouter()
+      Route.api(pingTree, (r) => [
+        r.contract(ping, PingController as never),
+        r.get('/wide/:x?/purge/:y?', (_req, params) => ({ params })),
+        r.get('/files/*/:id?', (_req, params) => ({ params })),
+      ]).mount(app)
+      for (const [url, params] of [
+        ['/wide', {}],
+        ['/wide/a', { x: 'a' }],
+        ['/wide/purge', { x: 'purge' }],
+        ['/wide/a/purge', { x: 'a' }],
+        ['/wide/a/purge/b', { x: 'a', y: 'b' }],
+        ['/files', {}],
+        ['/files/a', {}],
+        ['/files/a/b', {}],
+        ['/files/a/b/c/d', {}],
+      ] as const) {
+        const res = await app.request(url)
+        expect(res.status, url).toBe(200)
+        expect(await res.json(), url).toEqual({ params })
+      }
+      for (const url of ['/', '/wide/purge/b', '/wide/a/b', '/wide/a/purge/b/c', '/filesx']) {
+        expect((await app.request(url)).status, url).toBe(404)
+      }
+    }
+  })
+
   it('keeps ":" in a path without a param or wildcard', async () => {
     for (const makeRouter of [() => new Hono(), () => new Hono({ router: new TrieRouter() })]) {
       const app = makeRouter()
