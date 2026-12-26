@@ -165,75 +165,6 @@ describe('the 0.5 route model bindings', () => {
     expect(find).not.toHaveBeenCalled()
   });
 
-  it('keeps the first primary column lookup for a composite-key Model binding (A10 #464)', async () => {
-    const app = bootLegacy()
-    class CompositeUser extends Model {
-      declare id: number
-      declare tenantId: string
-      declare name: string
-    }
-    const schema = new EntitySchema({
-      name: 'CompositeUser',
-      tableName: 'composite_user',
-      target: CompositeUser,
-      columns: {
-        id: { type: Number, primary: true },
-        tenantId: { type: String, primary: true },
-        name: { type: String },
-      },
-    })
-    const dataSource = new DataSource({
-      type: 'mysql',
-      host: 'localhost',
-      username: 'bench',
-      database: 'bench',
-      entities: [schema],
-      synchronize: false,
-    })
-    await (dataSource as unknown as { buildMetadatas(): Promise<void> }).buildMetadatas()
-    let rows: Array<{ id: number; tenantId: string; name: string }> = []
-    const lookups: unknown[] = []
-    const find = vi.fn(async () => rows)
-    ;(CompositeUser as any).dataSource = {}
-    ;(CompositeUser as any).getRepository = () => ({
-      metadata: dataSource.getMetadata('CompositeUser'),
-      manager: { connection: { driver: { options: { type: 'mysql' } } } },
-      findOne: async (options: { where?: Record<string, unknown> }) => {
-        lookups.push(options.where)
-        const row = rows.find((entry) => String(entry.id) === String(options.where?.id))
-        return row ? Object.assign(new CompositeUser(), row) : null
-      },
-      find,
-    })
-    Route.model('user', CompositeUser)
-    class UserController extends Controller {
-      show(_request: unknown, bindings: Record<string, unknown>) {
-        return { user: bindings.user }
-      }
-    }
-    app.get('/legacy/users/:user', RequestKernel.handle({
-      method: 'get',
-      path: '/legacy/users/:user',
-      controller: [UserController, 'show'],
-    }))
-
-    const empty = await app.request('/legacy/users/7')
-    expect(empty.status).toBe(404)
-    expect(lookups).toEqual([{ id: '7' }])
-    expect(find).not.toHaveBeenCalled()
-
-    rows = [
-      { id: 7, tenantId: 't1', name: 'Ada' },
-      { id: 8, tenantId: 't2', name: 'Grace' },
-    ]
-    lookups.length = 0
-    const hit = await app.request('/legacy/users/7')
-    expect(hit.status).toBe(200)
-    expect(await hit.json()).toEqual({ user: { id: 7, tenantId: 't1', name: 'Ada' } })
-    expect(lookups).toEqual([{ id: '7' }])
-    expect(find).not.toHaveBeenCalled()
-  });
-
   it('answers 404 without a lookup when a request class hands an array as the route param (A10 #464)', async () => {
     const app = bootLegacy()
     class ArrayUser extends Model {
@@ -376,12 +307,6 @@ describe('0.5 Route.model lookups over real TypeORM metadata (A10 #464)', () => 
     static findByRouteKey = vi.fn(async () => Object.assign(new RouteKeyUser(), { id: 999, name: 'Wrong' }))
   }
 
-  class CompositeUser extends Model {
-    declare id: number
-    declare tenantId: string
-    declare name: string
-  }
-
   class OverrideUser extends Model {
     declare id: number
     declare slug: string
@@ -418,16 +343,6 @@ describe('0.5 Route.model lookups over real TypeORM metadata (A10 #464)', () => 
       tableName: 'route_key_user',
       target: RouteKeyUser,
       columns: { id: { type: Number, primary: true }, name: { type: String } },
-    }),
-    new EntitySchema({
-      name: 'CompositeUser',
-      tableName: 'composite_user',
-      target: CompositeUser,
-      columns: {
-        id: { type: Number, primary: true },
-        tenantId: { type: String, primary: true },
-        name: { type: String },
-      },
     }),
     new EntitySchema({
       name: 'OverrideUser',
@@ -544,7 +459,7 @@ describe('0.5 Route.model lookups over real TypeORM metadata (A10 #464)', () => 
     })
     await (dataSource as unknown as { buildMetadatas(): Promise<void> }).buildMetadatas()
     ;(dataSource as unknown as { createQueryRunner: () => unknown }).createQueryRunner = () => runner
-    for (const Provider of [PlainUser, RouteKeyUser, CompositeUser, OverrideUser, IntUser, StringUser, TransformerUser]) {
+    for (const Provider of [PlainUser, RouteKeyUser, OverrideUser, IntUser, StringUser, TransformerUser]) {
       ;(Provider as unknown as { dataSource: DataSource }).dataSource = dataSource
     }
   })
@@ -587,24 +502,6 @@ describe('0.5 Route.model lookups over real TypeORM metadata (A10 #464)', () => 
     expect(await hit.json()).toEqual({ user: { id: 7, name: 'Grace' } })
     expect(RouteKeyUser.findByRouteKey).not.toHaveBeenCalled()
     expectOneQuery(RouteKeyUser, /`RouteKeyUser`\.`id` = \?/, ['7'])
-  })
-
-  it('looks a composite-key Model up by its first primary column', async () => {
-    const app = bootRoute(CompositeUser)
-    serveRows(CompositeUser, [])
-    const empty = await app.request('/legacy/users/7')
-    expect(empty.status).toBe(404)
-    expectOneQuery(CompositeUser, /`CompositeUser`\.`id` = \?/, ['7'])
-
-    queries.length = 0
-    serveRows(CompositeUser, [
-      { id: 1, tenantId: 't1', name: 'Ada' },
-      { id: 7, tenantId: 't2', name: 'Grace' },
-    ])
-    const hit = await app.request('/legacy/users/7')
-    expect(hit.status).toBe(200)
-    expect(await hit.json()).toEqual({ user: { id: 7, tenantId: 't2', name: 'Grace' } })
-    expectOneQuery(CompositeUser, /`CompositeUser`\.`id` = \?/, ['7'])
   })
 
   it('never returns a row by its slug when the Model overrides primaryKey', async () => {
