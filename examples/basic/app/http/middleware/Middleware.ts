@@ -5,11 +5,11 @@ import { Middleware, response, type MiddlewareHandler } from "@laratype/http";
  * Passport.authenticate() answers every failed strategy with its `{ challenge, status }` record; a success continues
  * to the handler and returns its response, and a redirect returns the redirect response.
  */
-const isStrategyFailure = (result: unknown): result is { challenge: unknown; status: unknown } =>
-  typeof result === "object" &&
-  result !== null &&
-  Object.hasOwn(result, "challenge") &&
-  Object.hasOwn(result, "status");
+const isStrategyFailure = (result: unknown): result is { challenge: unknown; status: unknown } => {
+  if (typeof result !== "object" || result === null || Object.getPrototypeOf(result) !== Object.prototype) return false;
+  const keys = Object.keys(result);
+  return keys.length === 2 && Object.hasOwn(result, "challenge") && Object.hasOwn(result, "status");
+};
 
 /**
  * The Google callback middleware: v1 has no OAuth-login API, so this keeps the 0.5 passport strategy and is mounted

@@ -52,7 +52,7 @@ afterAll(async () => {
   vi.unstubAllGlobals();
 });
 
-const runMiddleware = async (action: GoogleStubAction) => {
+const runMiddleware = async (action: GoogleStubAction, nextResult: () => unknown = () => ({ reached: true })) => {
   google.install(action);
   const nextCalls: unknown[] = [];
   let seenUser: unknown;
@@ -63,7 +63,7 @@ const runMiddleware = async (action: GoogleStubAction) => {
       nextCalls.push(value);
       seenUser = ContextApi.getUser();
       // The pipeline's next(): an Error is the error path and comes back as the pipeline result
-      return value instanceof Error ? value : { reached: true };
+      return value instanceof Error ? value : nextResult();
     }),
   ) as unknown as Promise<unknown>);
   return { result, nextCalls, seenUser };
@@ -105,6 +105,26 @@ describe("GoogleAuthentication middleware", () => {
     expect(nextCalls[0]).toBeInstanceOf(Error);
     expect((nextCalls[0] as Error).message).toBe("strategy boom");
     expect(result).toBe(nextCalls[0]);
+  });
+
+  it("passes every non-failure next result through unchanged", async () => {
+    const nonEnumerable = Object.defineProperties({}, {
+      challenge: { value: "not the adapter failure" },
+      status: { value: 302 },
+    });
+    const inherited = Object.create({ challenge: "inherited", status: 302 });
+    const instance = Object.assign(new (class Result {})(), { challenge: "class", status: 302 });
+    const protoKey = JSON.parse('{"__proto__":{"challenge":true,"status":302}}');
+    const values = [
+      undefined, null, 0, 42, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY,
+      "x".repeat(10_000), "\uD800\u0007", { length: 1e9 }, [], Object.create(null),
+      nonEnumerable, inherited, instance, protoKey,
+    ];
+    for (const value of values) {
+      const { result, nextCalls } = await runMiddleware({ kind: "success", user: { id: 1 } }, () => value);
+      expect(nextCalls).toHaveLength(1);
+      expect(Object.is(result, value)).toBe(true);
+    }
   });
 
   it("returns the strategy redirect without calling next", async () => {
