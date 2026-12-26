@@ -2,7 +2,22 @@
 // one row per column kind, asserting the result, the query count and the bound parameters.
 import 'reflect-metadata'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BaseEntity, Column, DataSource, Entity, EntitySchema, JoinColumn, ManyToOne, PrimaryColumn, type EntityMetadata } from 'typeorm'
+import {
+  BaseEntity,
+  Column,
+  DataSource,
+  Entity,
+  EntitySchema,
+  ILike,
+  JoinColumn,
+  JoinTable,
+  ManyToMany,
+  ManyToOne,
+  OneToMany,
+  OneToOne,
+  PrimaryColumn,
+  type EntityMetadata,
+} from 'typeorm'
 import { Container, depsRegistry, Facade } from '@laratype/core'
 import { Model } from '@laratype/database'
 import { Hasher } from '@laratype/support'
@@ -29,6 +44,10 @@ const throwingTransformer = {
   },
   from: (value: unknown) => String(value),
 }
+const findOperatorTransformer = {
+  to: (value: unknown) => (value === 'like' ? ILike('x') : String(value)),
+  from: (value: unknown) => String(value),
+}
 
 class LookupUser extends Model {
   declare id: number
@@ -42,6 +61,7 @@ class LookupUser extends Model {
   declare code: string
   declare broken: string
   declare throwing: string
+  declare operatorCode: string
   declare password: string
 }
 
@@ -126,6 +146,152 @@ class RelationAccount extends Model {
   boss!: Author
 }
 
+@Entity('attempt_composite_boss')
+class CompositeBoss extends BaseEntity {
+  @PrimaryColumn({ type: 'int' })
+  tenantId!: number
+
+  @PrimaryColumn({ type: 'int' })
+  id!: number
+}
+
+@Entity('attempt_composite_account')
+class CompositeAccount extends Model {
+  @PrimaryColumn({ type: 'int' })
+  id!: number
+
+  @Column({ type: 'varchar' })
+  email!: string
+
+  @Column({ type: 'varchar', select: false })
+  password!: string
+
+  @ManyToOne(() => CompositeBoss)
+  @JoinColumn([
+    { name: 'bossTenantId', referencedColumnName: 'tenantId' },
+    { name: 'bossId', referencedColumnName: 'id' },
+  ])
+  boss!: CompositeBoss
+}
+
+class OwnerEmbed {
+  @ManyToOne(() => Author)
+  @JoinColumn({ name: 'ownerId' })
+  owner!: Author
+}
+
+@Entity('attempt_embed_relation_account')
+class EmbedRelationAccount extends Model {
+  @PrimaryColumn({ type: 'int' })
+  id!: number
+
+  @Column({ type: 'varchar' })
+  email!: string
+
+  @Column({ type: 'varchar', select: false })
+  password!: string
+
+  @Column(() => OwnerEmbed)
+  data!: OwnerEmbed
+}
+
+class NestedMeta {
+  @Column({ type: 'int' })
+  level!: number
+}
+
+class NestedData {
+  @Column({ type: 'int' })
+  region!: number
+
+  @Column(() => NestedMeta)
+  meta!: NestedMeta
+}
+
+@Entity('attempt_nested_embed_account')
+class NestedEmbedAccount extends Model {
+  @PrimaryColumn({ type: 'int' })
+  id!: number
+
+  @Column({ type: 'varchar' })
+  email!: string
+
+  @Column({ type: 'varchar', select: false })
+  password!: string
+
+  @Column(() => NestedData)
+  data!: NestedData
+}
+
+@Entity('attempt_tag')
+class Tag extends Model {
+  @PrimaryColumn({ type: 'int' })
+  id!: number
+
+  @Column({ type: 'varchar', select: false })
+  password!: string
+
+  @ManyToMany(() => TagAccount, (account) => account.tags)
+  accounts?: any
+}
+
+@Entity('attempt_tag_account')
+class TagAccount extends Model {
+  @PrimaryColumn({ type: 'int' })
+  id!: number
+
+  @Column({ type: 'varchar' })
+  email!: string
+
+  @Column({ type: 'varchar', select: false })
+  password!: string
+
+  @ManyToMany(() => Tag, (tag) => tag.accounts)
+  @JoinTable()
+  tags?: any
+}
+
+@Entity('attempt_parent')
+class RelationParent extends Model {
+  @PrimaryColumn({ type: 'int' })
+  id!: number
+
+  @Column({ type: 'varchar', select: false })
+  password!: string
+
+  @OneToMany(() => RelationChild, (child) => child.parent)
+  children?: any
+
+  @OneToOne(() => RelationProfile, (profile) => profile.parent)
+  profile?: any
+}
+
+@Entity('attempt_child')
+class RelationChild extends Model {
+  @PrimaryColumn({ type: 'int' })
+  id!: number
+
+  @ManyToOne(() => RelationParent, (parent) => parent.children)
+  @JoinColumn({ name: 'parentId' })
+  parent!: any
+}
+
+@Entity('attempt_profile')
+class RelationProfile extends Model {
+  @PrimaryColumn({ type: 'int' })
+  id!: number
+
+  @Column({ type: 'varchar' })
+  email!: string
+
+  @Column({ type: 'varchar', select: false })
+  password!: string
+
+  @OneToOne(() => RelationParent, (parent) => parent.profile)
+  @JoinColumn({ name: 'parentId' })
+  parent!: any
+}
+
 const schemas = [
   new EntitySchema({
     name: 'LookupUser',
@@ -143,6 +309,7 @@ const schemas = [
       code: { type: String, transformer: lowerTransformer },
       broken: { type: String, transformer: brokenTransformer },
       throwing: { type: String, transformer: throwingTransformer },
+      operatorCode: { type: String, transformer: findOperatorTransformer },
       password: { type: String, select: false },
     },
   }),
@@ -231,7 +398,22 @@ beforeAll(async () => {
     host: 'localhost',
     username: 'bench',
     database: 'bench',
-    entities: [...schemas, EmbeddedAccount, ForeignKeyAccount, RelationAccount, Author],
+    entities: [
+      ...schemas,
+      EmbeddedAccount,
+      ForeignKeyAccount,
+      RelationAccount,
+      Author,
+      CompositeBoss,
+      CompositeAccount,
+      EmbedRelationAccount,
+      NestedEmbedAccount,
+      Tag,
+      TagAccount,
+      RelationParent,
+      RelationChild,
+      RelationProfile,
+    ],
     synchronize: false,
   })
   await (dataSource as unknown as { buildMetadatas(): Promise<void> }).buildMetadatas()
@@ -244,6 +426,15 @@ beforeAll(async () => {
     ForeignKeyAccount,
     RelationAccount,
     Author,
+    CompositeBoss,
+    CompositeAccount,
+    EmbedRelationAccount,
+    NestedEmbedAccount,
+    Tag,
+    TagAccount,
+    RelationParent,
+    RelationChild,
+    RelationProfile,
   ]) {
     ;(Provider as unknown as { dataSource: DataSource }).dataSource = dataSource
   }
@@ -416,6 +607,127 @@ describe('TokenGuard.attempt() lookup field types over real TypeORM metadata', (
     expect(make).not.toHaveBeenCalled()
     check.mockRestore()
     make.mockRestore()
+  })
+
+  it('resolves null for a composite relation lookup value before any query', async () => {
+    const metadata = dataSource.getMetadata(CompositeAccount.name)
+    const boss = metadata.relations.find((relation) => relation.propertyPath === 'boss')!
+    expect(boss.joinColumns).toHaveLength(2)
+    const check = vi.spyOn(Hasher.prototype, 'checkAsync')
+    const make = vi.spyOn(Hasher.prototype, 'makeAsync')
+    rowsFor = () => rawRows(metadata, [{ id: 7, email: 'ada@example.com', password: passwordHash }])
+    for (const value of ['x', 1, true]) {
+      queries.length = 0
+      expect(await attemptAs(CompositeAccount, { boss: value, password: 'secret' })).toBeNull()
+      expect(queries).toEqual([])
+    }
+    expect(check).not.toHaveBeenCalled()
+    expect(make).not.toHaveBeenCalled()
+  })
+
+  it('checks a relation inside an embed by its full path and leaves its bare name to TypeORM', async () => {
+    const metadata = dataSource.getMetadata(EmbedRelationAccount.name)
+    const relation = metadata.relations.find((candidate) => candidate.propertyPath === 'data.owner')!
+    const joinDatabaseName = relation.joinColumns[0]!.databaseName
+    const check = vi.spyOn(Hasher.prototype, 'checkAsync')
+    const make = vi.spyOn(Hasher.prototype, 'makeAsync')
+    rowsFor = () => rawRows(metadata, [{ id: 7, email: 'ada@example.com', owner: 1, password: passwordHash }])
+
+    const byFullPath: any = await attemptAs(EmbedRelationAccount, { 'data.owner': 1, password: 'secret' })
+    expect(byFullPath).toMatchObject({ id: 7, email: 'ada@example.com' })
+    expect(queries).toHaveLength(1)
+    expect(queries[0]!.sql).toContain(`WHERE \`user\`.\`${joinDatabaseName}\` = ?`)
+    // TypeORM's own where() reads a dotted key as a nested path; the query stays as it was
+    expect(queries[0]!.parameters).toEqual([undefined])
+
+    queries.length = 0
+    check.mockClear()
+    make.mockClear()
+    expect(await attemptAs(EmbedRelationAccount, { 'data.owner': 'abc', password: 'secret' })).toBeNull()
+    expect(queries).toEqual([])
+
+    for (const value of [1, 'abc']) {
+      queries.length = 0
+      await expect(attemptAs(EmbedRelationAccount, { owner: value, password: 'secret' })).rejects.toThrow(
+        'Property "owner" was not found in "EmbedRelationAccount"',
+      )
+      expect(queries).toEqual([])
+    }
+    expect(check).not.toHaveBeenCalled()
+    expect(make).not.toHaveBeenCalled()
+  })
+
+  it('resolves null for a nested embed name before any query', async () => {
+    const metadata = dataSource.getMetadata(NestedEmbedAccount.name)
+    expect(metadata.allEmbeddeds.some((embedded) => embedded.propertyPath === 'data.meta')).toBe(true)
+    const check = vi.spyOn(Hasher.prototype, 'checkAsync')
+    const make = vi.spyOn(Hasher.prototype, 'makeAsync')
+    rowsFor = () => rawRows(metadata, [{ id: 7, email: 'ada@example.com', password: passwordHash }])
+    for (const value of [1, 'x']) {
+      queries.length = 0
+      expect(await attemptAs(NestedEmbedAccount, { 'data.meta': value, password: 'secret' })).toBeNull()
+      expect(queries).toEqual([])
+    }
+    expect(check).not.toHaveBeenCalled()
+    expect(make).not.toHaveBeenCalled()
+  })
+
+  it('leaves many-to-many and inverse relation names to TypeORM as before', async () => {
+    const check = vi.spyOn(Hasher.prototype, 'checkAsync')
+    const make = vi.spyOn(Hasher.prototype, 'makeAsync')
+
+    const tagAccountMetadata = dataSource.getMetadata(TagAccount.name)
+    rowsFor = () => rawRows(tagAccountMetadata, [{ id: 7, email: 'ada@example.com', password: passwordHash }])
+    const byManyToMany: any = await attemptAs(TagAccount, { tags: 'abc', password: 'secret' })
+    expect(byManyToMany).toMatchObject({ id: 7 })
+    expect(queries).toHaveLength(1)
+    expect(queries[0]!.sql).toContain('WHERE user.attemptTagAccountId = ?')
+    expect(queries[0]!.parameters).toEqual([undefined])
+
+    queries.length = 0
+    const profileMetadata = dataSource.getMetadata(RelationProfile.name)
+    rowsFor = () => rawRows(profileMetadata, [{ id: 7, email: 'ada@example.com', parent: 1, password: passwordHash }])
+    const byOwningOneToOne: any = await attemptAs(RelationProfile, { parent: 1, password: 'secret' })
+    expect(byOwningOneToOne).toMatchObject({ id: 7 })
+    expect(queries).toHaveLength(1)
+    expect(queries[0]!.sql).toContain('WHERE `user`.`parentId` = ?')
+    expect(queries[0]!.parameters).toEqual([1])
+
+    check.mockClear()
+    make.mockClear()
+    const inverseNames: Array<[any, string]> = [
+      [Tag, 'accounts'],
+      [RelationParent, 'children'],
+      [RelationParent, 'profile'],
+    ]
+    for (const [Provider, name] of inverseNames) {
+      queries.length = 0
+      await expect(attemptAs(Provider, { [name]: 1, password: 'secret' })).rejects.toThrow(
+        `Property "${name}" was not found in "${Provider.name}"`,
+      )
+      expect(queries).toEqual([])
+    }
+    expect(check).not.toHaveBeenCalled()
+    expect(make).not.toHaveBeenCalled()
+  })
+
+  it('resolves null for a boolean or date value that does not fit and for a FindOperator transformer result', async () => {
+    const metadata = dataSource.getMetadata(LookupUser.name)
+    const check = vi.spyOn(Hasher.prototype, 'checkAsync')
+    const make = vi.spyOn(Hasher.prototype, 'makeAsync')
+    rowsFor = () => rawRows(metadata, [baseRow()])
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ['boolean string', { active: 'true' }],
+      ['date number', { born: 42 }],
+      ['transformer FindOperator', { operatorCode: 'like' }],
+    ]
+    for (const [label, fields] of cases) {
+      queries.length = 0
+      expect(await attemptAs(LookupUser, { ...fields, password: 'secret' }), label).toBeNull()
+      expect(queries, label).toEqual([])
+    }
+    expect(check).not.toHaveBeenCalled()
+    expect(make).not.toHaveBeenCalled()
   })
 
   it('resolves null for the name of an embed, checks an embedded column path and lets other names reach TypeORM', async () => {
