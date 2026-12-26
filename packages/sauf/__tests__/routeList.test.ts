@@ -91,7 +91,7 @@ describe('sauf route:list', () => {
       r.middleware(Audit).get('/health', () => 'ok').name('health'),
     ]).mount(new Hono());
     expect(routeRow(health!)).toEqual({
-      Method: 'get', path: '/health', Name: 'health', Controller: 'Closure', Middleware: 'Audit', Policies: '-', 'Not enforced': '-', Domain: '-',
+      Method: 'get', path: '/health', Name: 'health', Controller: 'Closure', Middleware: 'Audit', Policies: '-', 'Body limit': '-', 'Not enforced': '-', Domain: '-',
     });
   });
 
@@ -102,8 +102,48 @@ describe('sauf route:list', () => {
 
   it('still reads 0.5 entries', () => {
     expect(routeRow({ method: 'get', path: '/me', controller: [UserController, 'me'], middleware: [Audit], can: [] })).toEqual({
-      Method: 'get', path: '/me', Name: '-', Controller: 'UserController::me', Middleware: 'Audit', Policies: '-', 'Not enforced': '-', Domain: '-',
+      Method: 'get', path: '/me', Name: '-', Controller: 'UserController::me', Middleware: 'Audit', Policies: '-', 'Body limit': '-', 'Not enforced': '-', Domain: '-',
     });
+  });
+
+  it('prints only the body-limit kinds that differ from the app value, with - for the default (H48 #382)', () => {
+    const store = globalThis as { __laratype_configs?: unknown };
+    const base = { method: 'get', path: '/x', controller: [UserController, 'index'], middleware: [], can: [] };
+    try {
+      // No config store: the built-in defaults are the app values
+      delete store.__laratype_configs;
+      expect(routeRow({ ...base, bodyLimit: { json: 2_097_152, form: 1_048_576, multipart: 10_485_760 } })['Body limit']).toBe(
+        'json: 2097152',
+      );
+      expect(routeRow(base)['Body limit']).toBe('-');
+      // An app config with per-kind values and a disabled kind: equal kinds are omitted, false is shown only when it differs
+      store.__laratype_configs = { http: { bodyLimit: { json: false, form: 200, multipart: 500 } } };
+      expect(routeRow({ ...base, bodyLimit: { json: 64, form: 50, multipart: 500 } })['Body limit']).toBe(
+        'json: 64, form: 50',
+      );
+      expect(routeRow({ ...base, bodyLimit: { json: false, form: 200, multipart: 500 } })['Body limit']).toBe('-');
+      expect(routeRow({ ...base, bodyLimit: { json: 64, form: 200, multipart: 600 } })['Body limit']).toBe(
+        'json: 64, multipart: 600',
+      );
+    } finally {
+      delete store.__laratype_configs;
+    }
+  });
+
+  it('shows the Body limit column in the table when a route has one, with - for the default', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const entries = routes.mount(new Hono()).map((route) =>
+      'name' in route && route.name === 'users.index'
+        ? { ...route, bodyLimit: { json: 2_097_152, form: 1_048_576, multipart: 10_485_760 } }
+        : route,
+    );
+    useRegistry(entries);
+    const table = vi.spyOn(Console, 'table').mockImplementation(() => {});
+    expect(await new RouteListCommand().handle()).toBe(0);
+    expect(table.mock.calls[0]![0]).toEqual([
+      expect.objectContaining({ Name: 'users.index', 'Body limit': 'json: 2097152' }),
+      expect.objectContaining({ Name: 'users.posts.destroy', 'Body limit': '-' }),
+    ]);
   });
 
   it('warns when nothing is registered', async () => {

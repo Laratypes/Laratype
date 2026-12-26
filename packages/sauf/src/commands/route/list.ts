@@ -21,8 +21,8 @@ export default class RouteListCommand extends Command {
       return 0;
     }
 
-    // The "Not enforced" and Domain columns only show when a route has a value
-    for (const column of ['Not enforced', 'Domain'] as const) {
+    // The "Body limit", "Not enforced" and Domain columns only show when a route has a value
+    for (const column of ['Body limit', 'Not enforced', 'Domain'] as const) {
       if(!routes.some(route => route[column] !== '-')) {
         routes.forEach(route => delete (route as Partial<typeof route>)[column]);
       }
@@ -42,6 +42,43 @@ export default class RouteListCommand extends Command {
 /** `RouteEntry.unenforced` (validation), which @laratype/http decides (the CLI does not import that optional package). */
 const notEnforcedColumn = (route: Record<string, any>) =>
   route.unenforced?.length ? route.unenforced.join(', ') : '-';
+
+/** The built-in body caps of docs/v1/http.md › Default body limit; the CLI cannot import @laratype/http. */
+const BODY_LIMIT_DEFAULTS = { json: 1_048_576, form: 1_048_576, multipart: 10_485_760 } as const;
+type BodyLimitKind = keyof typeof BODY_LIMIT_DEFAULTS;
+const BODY_LIMIT_KINDS: readonly BodyLimitKind[] = ['json', 'form', 'multipart'];
+
+/**
+ * The app's resolved body caps (`http.bodyLimit`), read from the core config store the same way @laratype/http does:
+ * a finite cap of 0 or more, `false` for no cap, an invalid value keeping the built-in default, and `false` for the
+ * whole map turning all three off.
+ */
+const appBodyLimit = (): Record<BodyLimitKind, number | false> => {
+  const configs = (globalThis as { __laratype_configs?: Record<string, unknown> }).__laratype_configs;
+  const http = configs?.http;
+  const configured = typeof http === 'object' && http !== null ? (http as { bodyLimit?: unknown }).bodyLimit : undefined;
+  if (configured === false) return { json: false, form: false, multipart: false };
+  const values = typeof configured === 'object' && configured !== null ? (configured as Record<string, unknown>) : {};
+  const cap = (value: unknown, fallback: number): number | false =>
+    value === false ? false : typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
+  return {
+    json: cap(values.json, BODY_LIMIT_DEFAULTS.json),
+    form: cap(values.form, BODY_LIMIT_DEFAULTS.form),
+    multipart: cap(values.multipart, BODY_LIMIT_DEFAULTS.multipart),
+  };
+};
+
+/**
+ * `RouteEntry.bodyLimit` (H48 #382), the route's resolved per-kind caps, printed for the kinds that differ from the
+ * app value (`json: 2097152, form: 1024`); `-` for the default.
+ */
+const bodyLimitColumn = (route: Record<string, any>): string => {
+  const resolved = route.bodyLimit;
+  if (typeof resolved !== 'object' || resolved === null) return '-';
+  const app = appBodyLimit();
+  const differing = BODY_LIMIT_KINDS.filter((kind) => resolved[kind] !== app[kind]);
+  return differing.length ? differing.map((kind) => `${kind}: ${resolved[kind]}`).join(', ') : '-';
+};
 
 /**
  * One row of the table. Reads both registry shapes: the v2 entries of `Route.api` (name, method, path, endpoint,
@@ -70,6 +107,7 @@ export const routeRow = (route: Record<string, any>) => ({
     : route.can?.length ? route.can.map((mw: any) => {
       return `${mw.ability}{${mw.args.map((arg: any) => arg.name ? arg.name : `/:${arg}`).join(', ')}}`
     }).join(', ') : '-',
+  'Body limit': bodyLimitColumn(route),
   'Not enforced': notEnforcedColumn(route),
   Domain: route.domain ?? '-',
 });
