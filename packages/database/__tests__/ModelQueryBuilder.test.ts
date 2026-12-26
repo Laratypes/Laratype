@@ -116,11 +116,31 @@ const builder = (rows: Row[] = [], total = rows.length) => {
     { propertyName: 'age', propertyPath: 'age', type: Number },
     { propertyName: 'isActive', propertyPath: 'isActive', type: Boolean },
     { propertyName: 'deletedAt', propertyPath: 'deletedAt', type: Date },
+    { propertyName: 'decimalValue', propertyPath: 'decimalValue', type: 'decimal' },
+    { propertyName: 'bigValue', propertyPath: 'bigValue', type: 'bigint' },
+    { propertyName: 'status', propertyPath: 'status', type: 'enum', enum: ['draft', 'published'] },
+    { propertyName: 'uuidValue', propertyPath: 'uuidValue', type: 'uuid' },
+    { propertyName: 'dateOnly', propertyPath: 'dateOnly', type: 'date' },
+    { propertyName: 'binaryValue', propertyPath: 'binaryValue', type: 'varbinary' },
+    { propertyName: 'jsonValue', propertyPath: 'jsonValue', type: 'json' },
+    { propertyName: 'unknownValue', propertyPath: 'unknownValue', type: 'point' },
     // A column with a value transformer, and one whose transformer array runs in declaration order
     { propertyName: 'lowerEmail', propertyPath: 'lowerEmail', type: String, transformer: lower },
     { propertyName: 'serial', propertyPath: 'serial', type: String, transformer: [lower, prefix] },
     { propertyName: 'prefixed', propertyPath: 'prefixed', type: String, transformer: prefix },
     { propertyName: 'hostile', propertyPath: 'hostile', type: String, transformer: toObject },
+    {
+      propertyName: 'toNumber',
+      propertyPath: 'toNumber',
+      type: Number,
+      transformer: { to: (value: unknown) => (typeof value === 'string' ? Number(value) : value), from: (v: unknown) => v },
+    },
+    {
+      propertyName: 'wrongNumber',
+      propertyPath: 'wrongNumber',
+      type: Number,
+      transformer: { to: () => 'abc', from: (v: unknown) => v },
+    },
     // An embedded column: its leaf `street` is not an own model property
     { propertyName: 'street', propertyPath: 'address.street', type: String },
     // A relation's join column: TypeORM sets relationMetadata and names it after the relation property
@@ -417,11 +437,19 @@ describe('ModelQueryBuilder.where', () => {
     }
   })
 
-  it('accepts the scalar values TypeORM parameterizes', () => {
-    for (const value of SCALAR_VALUES) {
-      const { query, UserQuery } = builder()
-      expect(() => UserQuery.where('email', value as never)).not.toThrow()
-      expect(query.conditions).toHaveLength(1)
+  it('accepts the scalar kinds each column type allows (A10)', () => {
+    const accepted: [string, unknown[]][] = [
+      ['email', ['ada@example.com', new Date('2026-01-02'), Buffer.from('ada')]],
+      ['age', [36, 1n, true, '36', '-1.5']],
+      ['isActive', [true, false, 0, 1, '0', '1']],
+      ['deletedAt', [new Date('2026-01-02'), '2026-01-02']],
+    ]
+    for (const [column, values] of accepted) {
+      for (const value of values) {
+        const { query, UserQuery } = builder()
+        expect(() => UserQuery.where(column, value as never), `${column} ${String(value)}`).not.toThrow()
+        expect(query.conditions).toHaveLength(1)
+      }
     }
   })
 
@@ -520,7 +548,7 @@ describe('ModelQueryBuilder.where', () => {
   it('accepts an in / not in list of 1,000 elements', () => {
     const list = Array.from({ length: 1000 }, (_, index) => index)
     const { UserQuery } = builder()
-    expect(() => UserQuery.where('email', 'in', list as never)).not.toThrow()
+    expect(() => UserQuery.where('id', 'in', list as never)).not.toThrow()
   })
 
   it('truncates a long value in a diagnostic', () => {
@@ -602,6 +630,169 @@ describe('ModelQueryBuilder.where', () => {
       expect(() => UserQuery.where(JSON.parse(`{"${column}": 1}`))).toThrow('has no column')
       expect(query.conditions).toEqual([])
     }
+  })
+})
+
+describe('ModelQueryBuilder.where column value types (A10)', () => {
+  const stringColumns = ['email', 'status', 'uuidValue'] as const
+
+  it('marks column value type refusals with COLUMN_VALUE_TYPE and only that rule carries the code', () => {
+    const codeOf = (run: () => unknown): unknown => {
+      try {
+        run();
+      } catch (error) {
+        return (error as { code?: unknown }).code;
+      }
+      throw new Error('the call was accepted');
+    };
+    const columnRefusals: Array<() => unknown> = [
+      () => builder().UserQuery.where('email', 42 as never),
+      () => builder().UserQuery.where('age', 'abc' as never),
+      () => builder().UserQuery.where('isActive', 'yes' as never),
+      () => builder().UserQuery.where('deletedAt', 42 as never),
+      () => builder().UserQuery.where('email', 'in', ['ada', 42] as never),
+      () => builder().UserQuery.where('hostile', 'ada' as never),
+      () => builder().UserQuery.where({ email: 42 } as never),
+    ];
+    for (const run of columnRefusals) expect(codeOf(run)).toBe('COLUMN_VALUE_TYPE');
+
+    const nonColumnRules: Array<() => unknown> = [
+      () => builder().UserQuery.where('age', 'nope' as never, 1 as never),
+      () => builder().UserQuery.where('missing' as never, 'x' as never),
+      () => builder().UserQuery.where('email', { email: 1 } as never),
+    ];
+    for (const run of nonColumnRules) expect(codeOf(run)).toBeUndefined();
+  })
+
+  it('takes a string on a string-like column and refuses number, boolean and bigint with String(value)', () => {
+    for (const column of stringColumns) {
+      const { query, UserQuery } = builder()
+      UserQuery.where(column, 'ada' as never)
+      expect(parameters(query)).toEqual({ where_0: 'ada' })
+      for (const [value, type] of [[42, 'number'], [true, 'boolean'], [1n, 'bigint']] as const) {
+        const { query: refusedQuery, UserQuery: refused } = builder()
+        expect(() => refused.where(column, value as never)).toThrow(
+          `[@laratype/database] where() takes a string for ${JSON.stringify(column)}: pass String(value), got ${type}`,
+        )
+        expect(refusedQuery.conditions).toEqual([])
+      }
+    }
+    for (const value of [new Date('2026-01-02'), Buffer.from('ada')]) {
+      const { query, UserQuery } = builder()
+      expect(() => UserQuery.where('email', value as never)).not.toThrow()
+      expect(query.conditions).toHaveLength(1)
+    }
+  })
+
+  it('takes a finite number, bigint, boolean or plain decimal string on a numeric column', () => {
+    for (const column of ['age', 'decimalValue', 'bigValue'] as const) {
+      for (const value of [42, -1.5, 1n, true, false, '42', '-7', '+1.5', '01', '1.50']) {
+        const { query, UserQuery } = builder()
+        expect(() => UserQuery.where(column, value as never), `${column} ${String(value)}`).not.toThrow()
+        expect(parameters(query)).toEqual({ where_0: value })
+      }
+      for (const value of ['', ' 1', '1 ', '1e3', '0x10', '1abc', '.5', '1.', 'abc', new Date(0), Buffer.from('x')]) {
+        const { query, UserQuery } = builder()
+        expect(() => UserQuery.where(column, value as never), `${column} ${String(value)}`).toThrow(
+          `[@laratype/database] where() takes a numeric value for ${JSON.stringify(column)}`,
+        )
+        expect(query.conditions).toEqual([])
+      }
+    }
+  })
+
+  it('takes only boolean, 0, 1, "0" or "1" on a boolean column', () => {
+    for (const value of [true, false, 0, 1, '0', '1']) {
+      const { UserQuery } = builder()
+      expect(() => UserQuery.where('isActive', value as never)).not.toThrow()
+    }
+    for (const value of [2, -1, 'true', 'yes', new Date(0), Buffer.from('x')]) {
+      const { query, UserQuery } = builder()
+      expect(() => UserQuery.where('isActive', value as never)).toThrow(
+        '[@laratype/database] where() takes a boolean value for "isActive" (a boolean, 0, 1, "0" or "1"), got',
+      )
+      expect(query.conditions).toEqual([])
+    }
+  })
+
+  it('takes only a Date or a string on a date/time column, refusing Buffer too', () => {
+    for (const column of ['deletedAt', 'dateOnly'] as const) {
+      for (const value of [new Date('2026-01-02'), '2026-01-02']) {
+        const { UserQuery } = builder()
+        expect(() => UserQuery.where(column, value as never)).not.toThrow()
+      }
+      for (const value of [42, true, 1n, Buffer.from('x')]) {
+        const { query, UserQuery } = builder()
+        expect(() => UserQuery.where(column, value as never)).toThrow(
+          `[@laratype/database] where() takes a Date or a string for ${JSON.stringify(column)}, got`,
+        )
+        expect(query.conditions).toEqual([])
+      }
+    }
+  })
+
+  it('keeps binary, json and unknown driver types on their existing scalar rule', () => {
+    for (const value of [Buffer.from('x'), 'x', 1, true, new Date('2026-01-02')]) {
+      const { UserQuery } = builder()
+      expect(() => UserQuery.where('binaryValue', value as never)).not.toThrow()
+    }
+    expect(() => builder().UserQuery.where('binaryValue', new Uint8Array([1]) as never)).toThrow(
+      '[@laratype/database] where() takes a scalar value for "binaryValue"',
+    )
+    for (const column of ['jsonValue', 'unknownValue'] as const) {
+      for (const value of ['text', 1, true, new Date('2026-01-02'), Buffer.from('x')]) {
+        const { UserQuery } = builder()
+        expect(() => UserQuery.where(column, value as never)).not.toThrow()
+      }
+      expect(() => builder().UserQuery.where(column, { a: 1 } as never)).toThrow(
+        `[@laratype/database] where() takes a scalar value for ${JSON.stringify(column)}`,
+      )
+    }
+  })
+
+  it('checks comparison, object and in / not in operands with the same rule and index', () => {
+    for (const operator of ['=', '!=', '<', '<=', '>', '>=', 'like', 'not like'] as const) {
+      expect(() => builder().UserQuery.where('email', operator, 42 as never)).toThrow(
+        '[@laratype/database] where() takes a string for "email": pass String(value), got number',
+      )
+      expect(() => builder().UserQuery.where('age', operator, 'abc' as never)).toThrow(
+        '[@laratype/database] where() takes a numeric value for "age"',
+      )
+    }
+    for (const operator of ['in', 'not in'] as const) {
+      const accepted = builder()
+      accepted.UserQuery.where('age', operator, [1, '2.50', true] as never)
+      expect(parameters(accepted.query)).toEqual({ where_0: [1, '2.50', true] })
+      expect(() => builder().UserQuery.where('email', operator, ['ada', 42] as never)).toThrow(
+        `[@laratype/database] where() takes a string for "email" in ${JSON.stringify(operator)}: pass String(value), got number at index 1`,
+      )
+      expect(() => builder().UserQuery.where('age', operator, ['1e3', 2] as never)).toThrow(
+        `[@laratype/database] where() takes a numeric value for "age" in ${JSON.stringify(operator)}`,
+      )
+    }
+    const objectForm = builder()
+    expect(() => objectForm.UserQuery.where({ age: 1, email: 2 } as never)).toThrow(
+      '[@laratype/database] where() takes a string for "email": pass String(value), got number',
+    )
+    expect(objectForm.query.conditions).toEqual([])
+  })
+
+  it('checks the transformer result against the database type', () => {
+    const accepted = builder()
+    accepted.UserQuery.where('toNumber', '42')
+    expect(parameters(accepted.query)).toEqual({ where_0: 42 })
+    expect(() => builder().UserQuery.where('toNumber', 'abc')).toThrow(
+      '[@laratype/database] where() transformer for "toNumber" returned non-finite number:',
+    )
+    expect(() => builder().UserQuery.where('wrongNumber', 1)).toThrow(
+      '[@laratype/database] where() takes a numeric value for "wrongNumber" (a finite number, a bigint, a boolean or a plain decimal string), got string',
+    )
+    expect(() => builder().UserQuery.where({ wrongNumber: 1 } as never)).toThrow(
+      '[@laratype/database] where() takes a numeric value for "wrongNumber"',
+    )
+    expect(() => builder().UserQuery.where('wrongNumber', 'in', [1])).toThrow(
+      '[@laratype/database] where() takes a numeric value for "wrongNumber" in "in"',
+    )
   })
 })
 
@@ -832,7 +1023,10 @@ describe('ModelQueryBuilder over the real TypeORM builder', () => {
       columns: {
         id: { type: Number, primary: true, generated: true },
         email: { type: String },
+        age: { type: Number },
+        decimalValue: { type: 'decimal', precision: 10, scale: 2 },
         isActive: { type: Boolean },
+        joinedOn: { type: Date },
         lowerEmail: { type: String, transformer: lower },
         hostile: { type: String, transformer: toObject },
       },
@@ -891,6 +1085,30 @@ describe('ModelQueryBuilder over the real TypeORM builder', () => {
     const [sql, parameters] = builder.getQueryAndParameters()
     expect(sql).toContain('WHERE `User`.`email` = ?')
     expect(parameters).toEqual(['ada@example.com'])
+  })
+
+  it('applies the one column-type rule before the real builder sees a value (A10)', async () => {
+    const repository = await realRepository()
+    const query = new ModelQueryBuilder<Row>(repository)
+    expect(() => query.where('email', 42)).toThrow(
+      '[@laratype/database] where() takes a string for "email": pass String(value), got number',
+    )
+    expect(() => query.where('decimalValue', '1e3')).toThrow(
+      '[@laratype/database] where() takes a numeric value for "decimalValue"',
+    )
+    expect(() => query.where('joinedOn', Buffer.from('x'))).toThrow(
+      '[@laratype/database] where() takes a Date or a string for "joinedOn", got object',
+    )
+    const builder = (query as unknown as { query: SelectQueryBuilder<Row> }).query
+    const [refusedSql, refusedParameters] = builder.getQueryAndParameters()
+    expect(refusedSql).not.toContain('WHERE')
+    expect(refusedParameters).toEqual([])
+
+    query.where('decimalValue', '1.50').where('isActive', 1 as never)
+    const [sql, parameters] = builder.getQueryAndParameters()
+    expect(sql).toContain('`User`.`decimalValue` = ?')
+    expect(sql).toContain('`User`.`isActive` = ?')
+    expect(parameters).toEqual(['1.50', 1])
   })
 
   it('applies a column transformer to a comparison value once, before TypeORM sees it', async () => {

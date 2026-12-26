@@ -2,11 +2,13 @@ import type { ObjectLiteral, Repository, SelectQueryBuilder } from "typeorm";
 import ModelError from "../exceptions/ModelError";
 import {
   type ColumnMetadata,
+  type ColumnValueReason,
+  fitColumnValue,
   formatValue,
   isScalarValue,
   ownColumn,
-  transformTo,
   valueType,
+  withColumnValueType,
 } from "./internal";
 
 /**
@@ -73,6 +75,39 @@ const MAX_IN_VALUES = 1000;
 /** The scalar kinds a diagnostic lists. */
 const SCALAR_KINDS = "a string, a finite number, a bigint, a boolean, a valid Date or a Buffer";
 
+/** The value expected for a column type family, for a type-mismatch diagnostic. */
+const columnTypeMessage = (column: string, reason: ColumnValueReason, value: unknown): string => {
+  if (reason === "string") {
+    return `[@laratype/database] where() takes a string for ${formatValue(column)}: pass String(value), got ${valueType(value)}`;
+  }
+  if (reason === "numeric") {
+    return `[@laratype/database] where() takes a numeric value for ${formatValue(column)} (a finite number, a bigint, a boolean or a plain decimal string), got ${valueType(value)}`;
+  }
+  if (reason === "boolean") {
+    return `[@laratype/database] where() takes a boolean value for ${formatValue(column)} (a boolean, 0, 1, "0" or "1"), got ${valueType(value)}`;
+  }
+  return `[@laratype/database] where() takes a Date or a string for ${formatValue(column)}, got ${valueType(value)}`;
+};
+
+const columnTypeInMessage = (
+  column: string,
+  operator: string,
+  reason: ColumnValueReason,
+  value: unknown,
+  index: number,
+): string => {
+  if (reason === "string") {
+    return `[@laratype/database] where() takes a string for ${formatValue(column)} in ${formatValue(operator)}: pass String(value), got ${valueType(value)} at index ${index}`;
+  }
+  if (reason === "numeric") {
+    return `[@laratype/database] where() takes a numeric value for ${formatValue(column)} in ${formatValue(operator)} (a finite number, a bigint, a boolean or a plain decimal string), got ${valueType(value)} at index ${index}`;
+  }
+  if (reason === "boolean") {
+    return `[@laratype/database] where() takes a boolean value for ${formatValue(column)} in ${formatValue(operator)} (a boolean, 0, 1, "0" or "1"), got ${valueType(value)} at index ${index}`;
+  }
+  return `[@laratype/database] where() takes a Date or a string for ${formatValue(column)} in ${formatValue(operator)}, got ${valueType(value)} at index ${index}`;
+};
+
 /** The builder's message text, in one place (errors-and-comments.md › Errors). */
 const errors = {
   firstArgument: (value: unknown): string =>
@@ -101,6 +136,15 @@ const errors = {
   transformerInElement: (column: string, operator: string, type: string, index: number): string =>
     `[@laratype/database] where() transformer for ${formatValue(column)} returned ${type} at index ${index}`
     + ` in ${formatValue(operator)}: a transformer must return a scalar value (${SCALAR_KINDS})`,
+  columnType: (column: string, reason: ColumnValueReason, value: unknown): string =>
+    columnTypeMessage(column, reason, value),
+  columnTypeIn: (
+    column: string,
+    operator: string,
+    reason: ColumnValueReason,
+    value: unknown,
+    index: number,
+  ): string => columnTypeInMessage(column, operator, reason, value, index),
   inLength: (column: string, operator: string, length: number): string =>
     `[@laratype/database] where() takes at most ${MAX_IN_VALUES} elements for ${formatValue(column)}`
     + ` in ${formatValue(operator)}, got ${length}`,
@@ -152,7 +196,7 @@ export default class ModelQueryBuilder<T extends object = object> {
       for (const [name, value] of Object.entries(columnOrWhere as Record<string, unknown>)) {
         const property = this.column(name, "where");
         this.assertValue(property.propertyName, value);
-        conditions.push([property, this.transformed(property, value)]);
+        conditions.push([property, this.checkedScalar(property, value)]);
       }
       for (const [property, value] of conditions) {
         this.pushComparison(property.propertyName, "=", value);
@@ -164,7 +208,7 @@ export default class ModelQueryBuilder<T extends object = object> {
     if (rest.length === 1) {
       this.assertValue(column.propertyName, rest[0]);
       // The facade builds the equality condition itself: TypeORM's object form would apply transformer.to again
-      this.pushComparison(column.propertyName, "=", this.transformed(column, rest[0]));
+      this.pushComparison(column.propertyName, "=", this.checkedScalar(column, rest[0]));
       return this;
     }
 
@@ -175,11 +219,11 @@ export default class ModelQueryBuilder<T extends object = object> {
     }
     this.assertDefined(column.propertyName, value);
     if (operator === "in" || operator === "not in") {
-      const values = this.inValues(column.propertyName, operator, value);
+      const values = this.inValues(column, operator, value);
       this.pushIn(column, operator, values);
     } else {
       this.assertValue(column.propertyName, value);
-      this.pushComparison(column.propertyName, operator, this.transformed(column, value));
+      this.pushComparison(column.propertyName, operator, this.checkedScalar(column, value));
     }
     return this;
   }
@@ -260,36 +304,70 @@ export default class ModelQueryBuilder<T extends object = object> {
 
   /**
    * An in / not in operand: an array of at most 1,000 scalars, with no holes, null or undefined. Each element is
-   * read once, into a fresh list, so an array getter cannot return a different value to the transform / bind.
+   * read once, checked against the column's type rule, and its transformed value is kept so an array getter cannot
+   * return a different value to the transform / bind.
    */
-  private inValues(column: string, operator: "in" | "not in", value: unknown): unknown[] {
+  private inValues(column: ColumnMetadata, operator: "in" | "not in", value: unknown): unknown[] {
     if (!Array.isArray(value)) {
       throw new ModelError(errors.arrayOperand(operator, value));
     }
     const length = value.length;
     if (length > MAX_IN_VALUES) {
-      throw new ModelError(errors.inLength(column, operator, length));
+      throw new ModelError(errors.inLength(column.propertyName, operator, length));
     }
     const values: unknown[] = [];
     for (let index = 0; index < length; index++) {
       const element = value[index];
-      this.assertDefined(column, element);
+      this.assertDefined(column.propertyName, element);
       if (!isScalarValue(element)) {
-        throw new ModelError(errors.inElement(column, operator, element, index));
+        throw new ModelError(errors.inElement(column.propertyName, operator, element, index));
       }
-      values.push(element);
+      values.push(this.checkedScalar(column, element, operator, index));
     }
     return values;
   }
 
-  /** An operator value with the column's `transformer.to` applied, which must still be a scalar. */
-  private transformed(column: ColumnMetadata, value: unknown): unknown {
-    if (column.transformer === undefined) return value;
-    const transformed = transformTo(column.transformer, value);
-    if (!isScalarValue(transformed)) {
-      throw new ModelError(errors.transformerValue(column.propertyName, valueType(transformed)));
+  /**
+   * Checks one scalar against the column's one A10 rule (docs/v1/database.md › Model), applying the column
+   * transformer's `to` once; the transformed value is what gets bound. A transformer result that is not a scalar on a
+   * non-json column is refused with the existing transformer diagnostic, and a scalar of the wrong type gets the
+   * column-type diagnostic (a string-like column suggests String(value)).
+   */
+  private checkedScalar(
+    column: ColumnMetadata,
+    value: unknown,
+    operator?: "in" | "not in",
+    index?: number,
+  ): unknown {
+    const fit = fitColumnValue(value, column);
+    if (!fit.ok) {
+      if (fit.reason === "non-scalar") {
+        if (column.transformer !== undefined) {
+          if (operator !== undefined && index !== undefined) {
+            throw withColumnValueType(new ModelError(
+              errors.transformerInElement(column.propertyName, operator, valueType(fit.value), index),
+            ));
+          }
+          throw withColumnValueType(new ModelError(errors.transformerValue(column.propertyName, valueType(fit.value))));
+        }
+        throw new ModelError(errors.scalarValue(column.propertyName, fit.value));
+      }
+      if (operator !== undefined && index !== undefined) {
+        throw withColumnValueType(new ModelError(
+          errors.columnTypeIn(column.propertyName, operator, fit.reason, fit.value, index),
+        ));
+      }
+      throw withColumnValueType(new ModelError(errors.columnType(column.propertyName, fit.reason, fit.value)));
     }
-    return transformed;
+    if (!isScalarValue(fit.value)) {
+      if (operator !== undefined && index !== undefined) {
+        throw withColumnValueType(new ModelError(
+          errors.transformerInElement(column.propertyName, operator, valueType(fit.value), index),
+        ));
+      }
+      throw withColumnValueType(new ModelError(errors.transformerValue(column.propertyName, valueType(fit.value))));
+    }
+    return fit.value;
   }
 
   /**
@@ -302,26 +380,16 @@ export default class ModelQueryBuilder<T extends object = object> {
     this.query.andWhere(`${this.query.alias}.${column} ${SQL_COMPARISONS[operator]} :${name}`, { [name]: value });
   }
 
-  /** Adds `column IN / NOT IN (:...parameter)` with every element transformed once; an empty list matches none/all. */
+  /** Adds `column IN / NOT IN (:...parameter)` with every element already transformed once; an empty list matches none/all. */
   private pushIn(column: ColumnMetadata, operator: "in" | "not in", values: readonly unknown[]): void {
-    const transformed = values.map((element, index) => {
-      if (column.transformer === undefined) return element;
-      const value = transformTo(column.transformer, element);
-      if (!isScalarValue(value)) {
-        throw new ModelError(
-          errors.transformerInElement(column.propertyName, operator, valueType(value), index),
-        );
-      }
-      return value;
-    });
-    if (transformed.length === 0) {
+    if (values.length === 0) {
       this.query.andWhere(operator === "in" ? "0=1" : "1=1");
       return;
     }
     const name = `where_${this.parameterCount++}`;
     this.query.andWhere(
       `${this.query.alias}.${column.propertyName} ${operator === "in" ? "IN" : "NOT IN"} (:...${name})`,
-      { [name]: transformed },
+      { [name]: values },
     );
   }
 

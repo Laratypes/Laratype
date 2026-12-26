@@ -68,6 +68,11 @@ interface PrimaryKeyModel {
   };
 }
 
+/** A model a token lookup can use: the primary key metadata plus its `findOneBy(where)` lookup. */
+interface TokenLookupModel extends PrimaryKeyModel {
+  findOneBy(where: Record<string, unknown>): Promise<unknown>;
+}
+
 /** The primary key's property name: a model without one cannot be loaded by a token, so it is a configuration error. */
 const primaryKeyOf = (model: PrimaryKeyModel): string => {
   const primaryKey = ModelManagement.getPrimaryKeyFromModel(model);
@@ -75,6 +80,33 @@ const primaryKeyOf = (model: PrimaryKeyModel): string => {
     throw new InternalException(`[@laratype/auth] Model ${model.name} does not have a primary key defined.`);
   }
   return primaryKey;
+};
+
+/** Whether a thrown error is a column value type refusal from the database rule (docs/v1/database.md › Diagnostics). */
+const isColumnValueTypeError = (error: unknown): boolean =>
+  typeof error === "object" && error !== null && (error as { code?: unknown }).code === "COLUMN_VALUE_TYPE";
+
+/**
+ * Looks a model up by a token id through `findOneBy({ [primaryKey]: id })`: the id is tried as given first, and only
+ * when that lookup is refused with `COLUMN_VALUE_TYPE` and the id is a finite number is it tried once more as
+ * `String(id)`. An id that is not a string, a finite number or a bigint answers `false` before any query; a second
+ * refusal answers `false`; every other error rejects.
+ */
+const findUserByKey = async <T>(model: TokenLookupModel, id: unknown): Promise<T | false> => {
+  const primaryKey = primaryKeyOf(model);
+  if (typeof id !== "string" && typeof id !== "number" && typeof id !== "bigint") return false;
+  if (typeof id === "number" && !Number.isFinite(id)) return false;
+  const lookup = async (key: string | number | bigint): Promise<T | false> => {
+    try {
+      const user = (await model.findOneBy({ [primaryKey]: key })) as T | null | undefined;
+      return user ?? false;
+    } catch (error) {
+      if (!isColumnValueTypeError(error)) throw error;
+      if (typeof key !== "number" || !Number.isFinite(key)) return false;
+      return lookup(String(key));
+    }
+  };
+  return lookup(id);
 };
 
 /** A primary column's value in the id map: an embed nests it under the embed's property (`{ data: { region } }`). */
@@ -204,14 +236,8 @@ export default class TokenGuard<User = any> {
         return false;
       }
       // Without a token record nothing can revoke the token, so its user is loaded by the id it carries
-      const primaryKey = primaryKeyOf(provider);
       // issueToken() signs the primary key's value under `payload.id`, whatever the column is called
-      const id = decoded.payload?.id;
-      if (id === undefined || id === null) {
-        return false;
-      }
-      const user = await provider.findOneBy({ [primaryKey]: id } as any);
-      return (user as User) ?? false;
+      return findUserByKey<User>(provider as TokenLookupModel, decoded.payload?.id);
     }
 
     // The record names the model the token was issued for, so its own primary key loads the user, not always `id`
@@ -221,9 +247,7 @@ export default class TokenGuard<User = any> {
     if (!modelResource || !isProviderModel(modelResource, provider) || type !== verifyRecord.tokenable_type) {
       return false;
     }
-    const user = await modelResource.findOneBy({
-      [primaryKeyOf(modelResource)]: verifyRecord.tokenable_id,
-    } as any);
+    const user = await findUserByKey<User>(modelResource as TokenLookupModel, verifyRecord.tokenable_id);
 
     if (!user) {
       return false;

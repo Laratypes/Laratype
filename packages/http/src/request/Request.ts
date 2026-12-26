@@ -37,6 +37,10 @@ const loggablePath = (path: string): string =>
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
+/** Whether a thrown error is a column value type refusal from the database rule (docs/v1/database.md › Diagnostics). */
+const isColumnValueTypeError = (error: unknown): boolean =>
+  typeof error === "object" && error !== null && (error as { code?: unknown }).code === "COLUMN_VALUE_TYPE";
+
 /**
  * The query `processData` parsed for a request, for the contract input: one parse per request, shared by the 0.5
  * `input()` and the endpoint's query schema (H31 #308). Hono's `query()` and `queries()` parse the URL on every call,
@@ -186,20 +190,28 @@ export default class Request extends AppServiceProvider {
       Object.entries(modelBindings).map(async ([key, binding]) => {
         const isModel = this.isModel(binding);
         let modelInstance;
-        if(isModel) {
+        // A route parameter is a path string: any other value is a miss before any model or resolver lookup
+        if (typeof binding.param !== "string") {
+          modelInstance = null;
+        }
+        else if(isModel) {
           const modelClass = binding.model;
           const paramValue = binding.param;
           const primaryKey = ModelManagement.getPrimaryKeyFromModel(modelClass);
           if(!primaryKey) {
             throw new InternalException(`Model ${modelClass.name} does not have a primary key defined.`)
           }
-          
-          modelInstance = await modelClass.findOne({
-            where: {
-              [primaryKey]: paramValue
-            }
-          });
-          
+          try {
+            modelInstance = await modelClass.findOne({
+              where: {
+                [primaryKey]: paramValue
+              }
+            });
+          } catch (error) {
+            if (!isColumnValueTypeError(error)) throw error;
+            // A key that does not fit its column is a miss (404), like a missing row
+            modelInstance = null;
+          }
         }
         else {
           modelInstance = await binding.model(binding.param);
