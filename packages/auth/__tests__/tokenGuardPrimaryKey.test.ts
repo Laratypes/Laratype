@@ -237,6 +237,17 @@ describe('TokenGuard with a composite or embedded primary key', () => {
     })
   })
 
+  it('answers false for a value that is no token, without a query', async () => {
+    const values = [
+      undefined, null, 1, NaN, Infinity, {}, { length: 1e9 }, JSON.parse('{"__proto__": {"a": 1}}'),
+      '', '__proto__', 'x'.repeat(100_000), '\uD800', '\u0000',
+    ]
+    for (const value of values) {
+      await expect(guardFor(TwoNumberKey).verify(value as any)).resolves.toBe(false)
+    }
+    expect(queries).toEqual([])
+  })
+
   it('keeps the no-primary-key error for a model without a primary column', async () => {
     const promise = guardFor(NoKey).verify(validToken('NoKey'))
     await expect(promise).rejects.toHaveProperty('message', '[@laratype/auth] Model NoKey does not have a primary key defined.')

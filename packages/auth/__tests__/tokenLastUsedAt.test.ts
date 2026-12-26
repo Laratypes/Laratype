@@ -201,6 +201,16 @@ describe('the last_used_at write of TokenGuard.verify()', () => {
     expect(changed).toMatchObject([{ shard: 1, id: 1, token }])
   })
 
+  it('writes a record whose key part is 0', async () => {
+    const token = sign()
+    await dataSource.getRepository(CompositeToken).insert(record(token, { shard: 0, id: 0 }))
+
+    await guardFor(CompositeToken).verify(token)
+
+    const [after] = await rows(CompositeToken)
+    expect(after.last_used_at).not.toContain('2025-01-01')
+  })
+
   it.each([
     ['no primary key', UnkeyedToken, [{ id: 1 }, { id: 2 }]],
     ['one part of its primary key', HalfKeyedToken, [{ shard: 1, id: 1 }, { shard: 1, id: 2 }]],
