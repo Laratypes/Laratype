@@ -1,6 +1,9 @@
+import { InternalException } from "@laratype/support";
+
 /**
  * The query builder operations the guard uses: a TypeORM `SelectQueryBuilder`, or a test fixture with the same
- * methods. `expressionMap.wheres` is the one TypeORM field read to keep a model's own conditions as one unit.
+ * methods. `expressionMap.wheres` is read to keep a model's own conditions as one unit, and
+ * `expressionMap.commonTableExpressions` to see the parameters they bring in.
  */
 export interface LookupQueryBuilder {
   where(where: unknown, parameters?: Record<string, unknown>): unknown;
@@ -8,7 +11,9 @@ export interface LookupQueryBuilder {
   expressionMap?: {
     wheres?: unknown[];
     parameters?: Record<string, unknown>;
+    commonTableExpressions?: Array<{ queryBuilder: string | { expressionMap?: { queryType?: string } } }>;
   };
+  getQuery?(): string;
   getParameters?(): Record<string, unknown>;
 }
 
@@ -26,6 +31,24 @@ const parametersOf = (builder: LookupQueryBuilder): Record<string, unknown> => {
     }
   }
   return builder.expressionMap?.parameters ?? {};
+};
+
+/**
+ * TypeORM merges the parameters of a common table expression into the outer query only while it generates the SQL, so
+ * the SQL is generated once before the lookup parameters get their names. An insert, update or delete builder creates
+ * new names on every generation, so no lookup name is safe next to it.
+ */
+const mergeCteParameters = (builder: LookupQueryBuilder): void => {
+  const expressions = builder.expressionMap?.commonTableExpressions;
+  if (!expressions?.length) return;
+  const writes = expressions.some(({ queryBuilder }) =>
+    typeof queryBuilder !== "string" && queryBuilder.expressionMap?.queryType !== "select");
+  if (writes) {
+    throw new InternalException(
+      "[@laratype/auth] A login lookup cannot use a model query with an insert, update or delete common table expression.",
+    );
+  }
+  builder.getQuery?.();
 };
 
 /** Keeps the model's own WHERE clauses as one parenthesized condition before the lookup condition follows with AND. */
@@ -74,6 +97,7 @@ const renameCollidingParameters = (
  * without conditions keeps the plain `where()` SQL. Joins, `withDeleted()` and selects on the builder are untouched.
  */
 export const applyLookupScope = <Q extends LookupQueryBuilder>(builder: Q, condition: LookupCondition): Q => {
+  mergeCteParameters(builder);
   if (condition.kind === "fields") {
     if (wrapModelScope(builder)) {
       builder.andWhere(condition.fields);
