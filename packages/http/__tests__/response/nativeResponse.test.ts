@@ -1,6 +1,8 @@
 // A native web Response returned by a middleware or handler is sent as it is: status, statusText, headers, every
 // Set-Cookie and body, with the context headers merged and the 5xx header scrub when its status is 5xx.
 import "reflect-metadata";
+import { createServer } from "node:http";
+import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
@@ -273,23 +275,34 @@ const features: Feature[] = [
   },
   {
     name: "500 keeps status and body with the error header scrub",
-    make: () => new Response("the handler's error body", {
-      status: 500,
-      headers: {
-        "Content-Type": "text/plain; charset=utf-8",
-        "Cache-Control": "public, max-age=60",
-        "ETag": '"v1"',
-        "Last-Modified": "Wed, 21 Oct 2015 07:28:00 GMT",
-        "Set-Cookie": "sid=abc; Path=/",
-        "X-Why": "kept",
-      },
-    }),
+    make: () => {
+      const body = "the handler's error body";
+      return new Response(body, {
+        status: 500,
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Content-Length": String(body.length),
+          "Content-Disposition": 'inline; filename="error.txt"',
+          "Cache-Control": "public, max-age=60",
+          "ETag": '"v1"',
+          "Last-Modified": "Wed, 21 Oct 2015 07:28:00 GMT",
+          "Set-Cookie": "sid=abc; Path=/",
+          "Location": "/escape",
+          "Refresh": "0; url=/escape",
+          "X-Why": "kept",
+        },
+      });
+    },
     assert: async (response) => {
       expect(response.status).toBe(500);
       expect(response.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+      expect(response.headers.get("content-length")).toBe(String("the handler's error body".length));
+      expect(response.headers.get("content-disposition")).toBe('inline; filename="error.txt"');
       expect(response.headers.get("cache-control")).toBe("no-store");
       expect(response.headers.get("etag")).toBeNull();
       expect(response.headers.get("last-modified")).toBeNull();
+      expect(response.headers.get("location")).toBeNull();
+      expect(response.headers.get("refresh")).toBeNull();
       expect(response.headers.getSetCookie()).toEqual([]);
       expect(response.headers.get("x-why")).toBe("kept");
       expect(await response.text()).toBe("the handler's error body");
@@ -394,6 +407,235 @@ describe("a native Response is sent as it is", () => {
     expect(response.headers.get("x-context")).toBe("1");
   });
 
+  it("sends a new Response copy each time and never mutates a shared Response", async () => {
+    const sharedEmpty = new Response(null, {
+      status: 401,
+      statusText: "Shared Denied",
+      headers: { "WWW-Authenticate": "Bearer", "Set-Cookie": "own=1; Path=/" },
+    });
+    const sharedText = new Response("shared body", {
+      status: 200,
+      statusText: "Shared OK",
+      headers: { "Content-Type": "text/plain", "X-Shared": "1", "Set-Cookie": "own=2; Path=/" },
+    });
+    const initialEmpty = [...sharedEmpty.headers];
+    const initialText = [...sharedText.headers];
+    const app = bootApp((app) => {
+      app.use(async (c, next) => {
+        const id = c.req.header("X-Request-Id");
+        if (id) {
+          c.header("Set-Cookie", `ctx=${id}; Path=/`);
+          c.header("Access-Control-Allow-Origin", `https://${id}.test`);
+        }
+        await next();
+        const late = c.req.header("X-Late");
+        if (late) c.res.headers.set("X-Late-Id", late);
+      });
+    });
+    Route.api(defineApi({}), (r) => [
+      r.get("/empty", () => sharedEmpty),
+      r.get("/text", () => sharedText),
+    ]).mount(app);
+
+    for (const [path, id, status, body, statusText] of [
+      ["/empty", "a", 401, "", "Shared Denied"],
+      ["/empty", "b", 401, "", "Shared Denied"],
+      ["/text", "a", 200, "shared body", "Shared OK"],
+      ["/text", "b", 200, "shared body", "Shared OK"],
+      ["/text", "", 200, "shared body", "Shared OK"],
+    ] as const) {
+      const response = await app.request(path, {
+        headers: { ...(id ? { "X-Request-Id": id, "X-Late": id } : {}) },
+      });
+      expect(response, `${path} ${id}`).not.toBe(path === "/empty" ? sharedEmpty : sharedText);
+      expect(response.status, `${path} ${id}`).toBe(status);
+      expect(response.statusText, `${path} ${id}`).toBe(statusText);
+      expect(await response.text(), `${path} ${id}`).toBe(body);
+      const cookies = response.headers.getSetCookie();
+      if (path === "/empty") {
+        expect(cookies, id).toEqual(id ? ["own=1; Path=/", `ctx=${id}; Path=/`] : ["own=1; Path=/"]);
+        expect(response.headers.get("www-authenticate"), id).toBe("Bearer");
+      } else {
+        expect(cookies, id).toEqual(id ? ["own=2; Path=/", `ctx=${id}; Path=/`] : ["own=2; Path=/"]);
+        expect(response.headers.get("x-shared"), id).toBe("1");
+      }
+      if (id) {
+        expect(response.headers.get("access-control-allow-origin"), id).toBe(`https://${id}.test`);
+        expect(response.headers.get("x-late-id"), id).toBe(id);
+      } else {
+        expect(response.headers.get("x-late-id")).toBeNull();
+      }
+    }
+    expect([...sharedEmpty.headers]).toEqual(initialEmpty);
+    expect([...sharedText.headers]).toEqual(initialText);
+    expect(sharedEmpty.headers.getSetCookie()).toEqual(["own=1; Path=/"]);
+    expect(sharedText.headers.getSetCookie()).toEqual(["own=2; Path=/"]);
+    expect(sharedEmpty.headers.get("access-control-allow-origin")).toBeNull();
+    expect(sharedText.headers.get("access-control-allow-origin")).toBeNull();
+    expect(sharedEmpty.headers.get("x-late-id")).toBeNull();
+    expect(sharedText.headers.get("x-late-id")).toBeNull();
+  });
+
+  it("reads ctx.res lazily and hands a 0.5 middleware the real context Response", async () => {
+    let contextRes: Response | undefined;
+    let seenRes: unknown;
+    const app = bootApp((app) => {
+      app.use(async (c, next) => {
+        contextRes = c.res;
+        await next();
+      });
+    });
+    class HeaderMiddleware extends Middleware {
+      handle(_request: unknown, res: Response): Promise<unknown> {
+        seenRes = res;
+        res.headers.append("Set-Cookie", "s=1; Path=/");
+        return res as unknown as Promise<unknown>;
+      }
+    }
+    class Target extends Controller { index() { return { ran: true }; } }
+    app.get("/target", RequestKernel.handle({
+      method: "get",
+      path: "/target",
+      controller: [Target as never, "index"],
+      middleware: [HeaderMiddleware],
+    }));
+    const response = await app.request("/target");
+    expect(seenRes).toBe(contextRes);
+    expect(response.headers.getSetCookie()).toEqual(["s=1; Path=/"]);
+  });
+
+  it.each([false, true])("answers a logged generic 500 for Response.error() with context headers: %s", async (withContext) => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const app = bootApp((app) => {
+      if (!withContext) return;
+      app.use(async (c, next) => {
+        c.header("X-Context", "1");
+        c.header("Set-Cookie", "ctx=1; Path=/");
+        await next();
+      });
+    });
+    Route.api(defineApi({}), (r) => [
+      r.get("/target", () => Response.error()),
+    ]).mount(app);
+    const response = await app.request("/target");
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ message: "Server Error" });
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("x-context"), String(withContext)).toBe(withContext ? "1" : null);
+    expect(errors).toHaveBeenCalledTimes(1);
+    expect((errors.mock.calls[0]![0] as Error).message).toContain("the response status 0 cannot be sent");
+  });
+
+  it("answers a logged 500 for a native or lightweight Response whose stream was drained", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const drained = async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("drained"));
+          controller.close();
+        },
+      });
+      const reader = stream.getReader();
+      while (!(await reader.read()).done) {
+        // read it to the end
+      }
+      reader.releaseLock();
+      return stream;
+    };
+    class LightweightLike extends Response {
+      constructor(body: ReadableStream<Uint8Array>, status: number) {
+        super(null, { status });
+        Object.defineProperty(this, Symbol("cache"), {
+          value: [status, body, { "Content-Type": "text/plain" }],
+        });
+      }
+    }
+    const app = bootApp();
+    Route.api(defineApi({}), (r) => [
+      r.get("/native", async () => new Response(await drained())),
+      r.get("/lightweight", async () => new LightweightLike(await drained(), 201) as unknown as Response),
+    ]).mount(app);
+    for (const path of ["/native", "/lightweight"]) {
+      errors.mockClear();
+      const response = await app.request(path);
+      expect(response.status, path).toBe(500);
+      expect(await response.json(), path).toEqual({ message: "Server Error" });
+      expect(errors, path).toHaveBeenCalledTimes(1);
+      if (path === "/lightweight") {
+        expect((errors.mock.calls[0]![0] as Error).message, path).toMatch(/body has already been read/);
+      }
+    }
+  });
+
+  it("drops Content-Encoding and Content-Length from a decoded fetch result, but keeps an app-built gzip Response", async () => {
+    const original = "compressed upstream answer";
+    const compressed = gzipSync(Buffer.from(original));
+    const upstream = createServer((_request, response) => {
+      response.writeHead(200, {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Content-Encoding": "gzip",
+        "Content-Length": String(compressed.length),
+      });
+      response.end(compressed);
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+    const port = (upstream.address() as { port: number }).port;
+    try {
+      const app = bootApp();
+      Route.api(defineApi({}), (r) => [
+        r.get("/fetched", async () => fetch(`http://127.0.0.1:${port}/`)),
+        r.get("/built", () => new Response(compressed as unknown as BodyInit, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/plain; charset=utf-8",
+            "Content-Encoding": "gzip",
+            "Content-Length": String(compressed.length),
+          },
+        })),
+      ]).mount(app);
+
+      const fetched = await app.request("/fetched");
+      expect(fetched.status).toBe(200);
+      expect(fetched.headers.get("content-encoding")).toBeNull();
+      expect(fetched.headers.get("content-length")).toBeNull();
+      expect(await fetched.text()).toBe(original);
+
+      const built = await app.request("/built");
+      expect(built.status).toBe(200);
+      expect(built.headers.get("content-encoding")).toBe("gzip");
+      expect(built.headers.get("content-length")).toBe(String(compressed.length));
+      expect(Buffer.from(await built.arrayBuffer()).equals(compressed)).toBe(true);
+    } finally {
+      await new Promise<void>((resolve, reject) => upstream.close((error) => (error ? reject(error) : resolve())));
+    }
+  });
+
+  it("sends a native Response from a middleware after next() as it is on a 0.5 route and an ad-hoc route", async () => {
+    class Replace extends Middleware {
+      async handle(request: any, _res: any, next: any) {
+        await next(request);
+        return new Response("replaced", { status: 202, headers: { "X-Replaced": "1" } });
+      }
+    }
+    const app = bootApp();
+    class Target extends Controller { index() { return { ran: true }; } }
+    app.get("/legacy", RequestKernel.handle({
+      method: "get",
+      path: "/legacy",
+      controller: [Target as never, "index"],
+      middleware: [Replace],
+    }));
+    Route.api(defineApi({}), (r) => [
+      r.middleware(Replace).get("/adhoc", () => ({ ran: true })),
+    ]).mount(app);
+    for (const path of ["/legacy", "/adhoc"]) {
+      const response = await app.request(path);
+      expect(response.status, path).toBe(202);
+      expect(response.headers.get("x-replaced"), path).toBe("1");
+      expect(await response.text(), path).toBe("replaced");
+    }
+  });
+
   it("answers a logged 500 for a Response whose body was already read", async () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     const app = bootApp();
@@ -443,6 +685,22 @@ describe("the native Response brand", () => {
     expect(response.headers.get("x-not-a-response")).toBeNull();
     expect(response.headers.get("content-type")).toMatch(/^application\/json/);
     expect(await response.json()).toEqual({ status: 401, headers: {}, body: "not a response" });
+  });
+
+  it("does not treat an app object with its own cache symbol as a Response", async () => {
+    const app = bootApp();
+    const value = {
+      value: 1,
+      [Symbol("cache")]: [201, "cached", { "X-Cache": "1" }],
+    };
+    Route.api(defineApi({}), (r) => [
+      r.get("/target", () => value as never),
+    ]).mount(app);
+    const response = await app.request("/target");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-cache")).toBeNull();
+    expect(response.headers.get("content-type")).toMatch(/^application\/json/);
+    expect(await response.json()).toEqual({ value: 1 });
   });
 
   it("does not treat a tagged plain object without the Response members as a Response", async () => {

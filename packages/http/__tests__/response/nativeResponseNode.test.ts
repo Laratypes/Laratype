@@ -26,8 +26,8 @@ interface RawResponse {
   body: string;
 }
 
-const request = (port: number, path: string, method = "GET"): Promise<RawResponse> => new Promise((resolve, reject) => {
-  const req = httpRequest({ host: "127.0.0.1", port, path, method }, (res) => {
+const request = (port: number, path: string, method = "GET", headers: Record<string, string> = {}): Promise<RawResponse> => new Promise((resolve, reject) => {
+  const req = httpRequest({ host: "127.0.0.1", port, path, method, headers }, (res) => {
     const chunks: Buffer[] = [];
     res.on("data", (chunk: Buffer) => chunks.push(chunk));
     res.on("end", () => resolve({
@@ -53,6 +53,8 @@ let port = 0;
 let contractControllerCalls = 0;
 let app: Hono;
 let createdLightweight: Response | undefined;
+let sharedLightEmpty: Response;
+let sharedLightText: Response;
 
 beforeAll(async () => {
   const container = new Container({ deps: depsRegistry });
@@ -81,6 +83,25 @@ beforeAll(async () => {
     }
   }
 
+  app.use(async (c, next) => {
+    if (c.req.path.startsWith("/adhoc/shared/")) {
+      const id = c.req.header("X-Request-Id");
+      if (id) {
+        c.header("Set-Cookie", `ctx=${id}; Path=/`);
+        c.header("Access-Control-Allow-Origin", `https://${id}.test`);
+      }
+      await next();
+      const late = c.req.header("X-Late");
+      if (late) c.res.headers.set("X-Late-Id", late);
+      return;
+    }
+    if (c.req.path === "/adhoc/error" && c.req.header("X-Context")) {
+      c.header("X-Context", "1");
+      c.header("Set-Cookie", "ctx=1; Path=/");
+    }
+    await next();
+  });
+
   // Ad-hoc routes: the lightweight Response class installed globally is constructed at request time.
   Route.api(defineApi({}), (r) => [
     r.middleware(middlewareReturning(() => {
@@ -108,8 +129,11 @@ beforeAll(async () => {
       status: 500,
       headers: {
         "Content-Type": "text/plain",
+        "Content-Disposition": 'inline; filename="error.txt"',
         "Cache-Control": "public, max-age=60",
         "ETag": '"v1"',
+        "Location": "/escape",
+        "Refresh": "0; url=/escape",
         "X-Why": "kept",
       },
     }))).get("/adhoc/mw/500", () => ({ shouldNotRun: true })),
@@ -133,6 +157,37 @@ beforeAll(async () => {
       createdLightweight = new Response("lightweight", { status: 201, headers: { "X-Lightweight": "1" } });
       return createdLightweight;
     }),
+    r.get("/adhoc/shared/empty", () => sharedLightEmpty),
+    r.get("/adhoc/shared/text", () => sharedLightText),
+    r.get("/adhoc/error", () => Response.error()),
+    r.get("/adhoc/drained", async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("drained"));
+          controller.close();
+        },
+      });
+      const reader = stream.getReader();
+      while (!(await reader.read()).done) {
+        // read it to the end, then release the lock
+      }
+      reader.releaseLock();
+      return new Response(stream);
+    }),
+    r.get("/adhoc/drained-native", async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("drained"));
+          controller.close();
+        },
+      });
+      const reader = stream.getReader();
+      while (!(await reader.read()).done) {
+        // read it to the end, then release the lock
+      }
+      reader.releaseLock();
+      return new NativeResponse(stream);
+    }),
   ]).mount(app);
 
   Route.api(defineApi({ target: { contract: mwContract, path: "/api/contract-mw", scopes: [] } }), (r) => [
@@ -147,6 +202,14 @@ beforeAll(async () => {
   ]).mount(app);
 
   server = createServer(getRequestListener(app.fetch));
+  sharedLightEmpty = new Response(null, {
+    status: 401,
+    headers: { "WWW-Authenticate": "Bearer", "Set-Cookie": "own=1; Path=/" },
+  });
+  sharedLightText = new Response("shared text", {
+    status: 200,
+    headers: { "X-Shared": "1", "Set-Cookie": "own=2; Path=/" },
+  });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   port = (server.address() as AddressInfo).port;
   expect(globalThis.Response).not.toBe(NativeResponse);
@@ -219,20 +282,81 @@ describe("native Response through @hono/node-server", () => {
     expect(cookies.headers["x-cookies"]).toBe("1");
   });
 
-  it("scrubs a returned 5xx Response's headers only, keeping status and body", async () => {
+  it("scrubs a returned 5xx Response's headers only, keeping status, body and body headers", async () => {
     const response = await request(port, "/adhoc/mw/500");
     expect(response.status).toBe(500);
     expect(response.headers["cache-control"]).toBe("no-store");
     expect(response.headers.etag).toBeUndefined();
+    expect(response.headers.location).toBeUndefined();
+    expect(response.headers.refresh).toBeUndefined();
+    expect(response.headers["content-disposition"]).toBe('inline; filename="error.txt"');
     expect(response.headers["x-why"]).toBe("kept");
     expect(response.body).toBe("boom");
   });
 
-  it("returns the lightweight Response without materializing its cached body", async () => {
+  it("sends a new Response copy each time and leaves a shared lightweight Response unchanged", async () => {
+    const beforeEmpty = [...sharedLightEmpty.headers];
+    const beforeText = [...sharedLightText.headers];
+    for (const [path, id, status, body, ownCookie] of [
+      ["/adhoc/shared/empty", "a", 401, "", "own=1; Path=/"],
+      ["/adhoc/shared/empty", "b", 401, "", "own=1; Path=/"],
+      ["/adhoc/shared/text", "a", 200, "shared text", "own=2; Path=/"],
+      ["/adhoc/shared/text", "b", 200, "shared text", "own=2; Path=/"],
+      ["/adhoc/shared/text", "", 200, "shared text", "own=2; Path=/"],
+    ] as const) {
+      const response = await request(port, path, "GET", id ? { "X-Request-Id": id, "X-Late": id } : {});
+      expect(response.status, `${path} ${id}`).toBe(status);
+      expect(response.body, `${path} ${id}`).toBe(body);
+      const cookies = [...(response.headers["set-cookie"] ?? [])].sort();
+      expect(cookies, `${path} ${id}`).toEqual([ownCookie, ...(id ? [`ctx=${id}; Path=/`] : [])].sort());
+      if (id) {
+        expect(response.headers["access-control-allow-origin"], id).toBe(`https://${id}.test`);
+        expect(response.headers["x-late-id"], id).toBe(id);
+      } else {
+        expect(response.headers["x-late-id"]).toBeUndefined();
+      }
+    }
+    expect([...sharedLightEmpty.headers]).toEqual(beforeEmpty);
+    expect([...sharedLightText.headers]).toEqual(beforeText);
+    expect(sharedLightEmpty.headers.getSetCookie()).toEqual(["own=1; Path=/"]);
+    expect(sharedLightText.headers.getSetCookie()).toEqual(["own=2; Path=/"]);
+    expect(sharedLightEmpty.headers.get("access-control-allow-origin")).toBeNull();
+    expect(sharedLightText.headers.get("x-late-id")).toBeNull();
+  });
+
+  it("answers a logged generic 500 for Response.error() with and without context headers", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const withContext of [false, true]) {
+      const response = await request(port, "/adhoc/error", "GET", withContext ? { "X-Context": "1" } : {});
+      expect(response.status).toBe(500);
+      expect(JSON.parse(response.body)).toEqual({ message: "Server Error" });
+      expect(response.headers["x-context"], String(withContext)).toBe(withContext ? "1" : undefined);
+      expect(response.headers["set-cookie"]).toBeUndefined();
+    }
+    expect(errors).toHaveBeenCalledTimes(2);
+    expect((errors.mock.calls[0]![0] as Error).message).toContain("the response status 0 cannot be sent");
+  });
+
+  it("answers a logged generic 500 for a drained stream in a lightweight and a native Response", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const path of ["/adhoc/drained", "/adhoc/drained-native"]) {
+      errors.mockClear();
+      const response = await request(port, path);
+      expect(response.status, path).toBe(500);
+      expect(JSON.parse(response.body), path).toEqual({ message: "Server Error" });
+      expect(errors, path).toHaveBeenCalledTimes(1);
+      if (path === "/adhoc/drained") {
+        expect((errors.mock.calls[0]![0] as Error).message, path).toMatch(/body has already been read/);
+      }
+    }
+  });
+
+  it("returns a new lightweight Response copy without materializing its cached body", async () => {
     const response = await app.fetch(new NativeRequest("http://localhost/adhoc/handler/lightweight"));
-    expect(response).toBe(createdLightweight);
+    expect(response).not.toBe(createdLightweight);
     // The private cache tuple the lightweight class keeps is still there: the body getter never materialized it
     expect(Object.getOwnPropertySymbols(response).some((key) => key.description === "cache")).toBe(true);
+    expect(Object.getOwnPropertySymbols(createdLightweight!).some((key) => key.description === "cache")).toBe(true);
     expect(response.status).toBe(201);
     expect(response.headers.get("x-lightweight")).toBe("1");
     expect(await response.text()).toBe("lightweight");
@@ -252,6 +376,8 @@ describe("native Response through @hono/node-server", () => {
     expect(refused.headers["x-refused"]).toBeUndefined();
     expect(refused.headers["cache-control"]).toBe("no-store");
     expect(errors).toHaveBeenCalledTimes(1);
-    expect((errors.mock.calls[0]![0] as Error).message).toContain("cannot return a native Response");
+    expect((errors.mock.calls[0]![0] as Error).message).toContain(
+      "a contract route cannot answer with a native Response once the handler step has completed",
+    );
   });
 });

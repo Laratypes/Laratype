@@ -11,7 +11,7 @@ import { defineApi, defineContract, endpoint } from "@laratype/contract";
 import type { AnyContract } from "@laratype/contract";
 import {
   Controller, Middleware, RequestKernel, ResponseKernel, Route, contractAuth, contractPolicies,
-  defineMiddleware, registerContractAuth, registerContractPolicies,
+  defineInterceptor, defineMiddleware, registerContractAuth, registerContractPolicies,
 } from "../../src/index";
 import type { ContractPolicyChecks } from "../../src/index";
 
@@ -101,7 +101,7 @@ describe("a native Response from a contract handler is refused", () => {
 
       expect(errors).toHaveBeenCalledTimes(1);
       const logged = errors.mock.calls[0]![0] as Error;
-      expect(logged.message).toContain("[@laratype/http] things.object: a contract handler cannot return a native Response");
+      expect(logged.message).toContain("[@laratype/http] things.object: a contract route cannot answer with a native Response once the handler step has completed");
       for (const phrase of GUIDANCE) expect(logged.message).toContain(phrase);
       expect(logged.message).not.toContain("secret");
     }
@@ -120,7 +120,7 @@ describe("a native Response from a contract handler is refused", () => {
     expect(await response.json()).toEqual({ message: "Server Error" });
     expect(response.headers.get("x-refused")).toBeNull();
     expect(errors).toHaveBeenCalledTimes(1);
-    expect((errors.mock.calls[0]![0] as Error).message).toContain(`[@laratype/http] ${route}: a contract handler cannot return a native Response`);
+    expect((errors.mock.calls[0]![0] as Error).message).toContain(`[@laratype/http] ${route}: a contract route cannot answer with a native Response once the handler step has completed`);
   });
 
   it("is checked before output validation and serialization", async () => {
@@ -143,7 +143,7 @@ describe("a native Response from a contract handler is refused", () => {
     expect(response.status).toBe(500);
     expect(schemaCalls).toBe(0);
     expect(errors).toHaveBeenCalledTimes(1);
-    expect((errors.mock.calls[0]![0] as Error).message).toContain("cannot return a native Response");
+    expect((errors.mock.calls[0]![0] as Error).message).toContain("cannot answer with a native Response once the handler step has completed");
     expect((errors.mock.calls[0]![0] as Error).message).not.toContain("response schema");
   });
 
@@ -156,7 +156,7 @@ describe("a native Response from a contract handler is refused", () => {
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ message: "Server Error" });
     expect(errors).toHaveBeenCalledTimes(1);
-    expect((errors.mock.calls[0]![0] as Error).message).toContain("things.object: a contract handler cannot return a native Response");
+    expect((errors.mock.calls[0]![0] as Error).message).toContain("things.object: a contract route cannot answer with a native Response once the handler step has completed");
   });
 
   it("cancels the refused Response's stream body, without reading it", async () => {
@@ -203,7 +203,27 @@ describe("a native Response from a contract handler is refused", () => {
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ message: "Server Error" });
     expect(errors).toHaveBeenCalledTimes(1);
-    expect((errors.mock.calls[0]![0] as Error).message).toContain("cannot return a native Response");
+    expect((errors.mock.calls[0]![0] as Error).message).toContain("cannot answer with a native Response once the handler step has completed");
+  });
+
+  it("names the route when a contract middleware returns an already read Response", async () => {
+    class Read extends Middleware {
+      async handle() {
+        const response = new Response("already read");
+        await response.text();
+        return response;
+      }
+    }
+    const app = bootApp();
+    const api = defineApi({ things: { contract, path: "/api/things", scopes: [] } });
+    (Route.api as any)(api, (r: any) => [r.middleware(Read).contract(contract, ResultController)]).mount(app);
+    const response = await app.request("/api/things/object");
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ message: "Server Error" });
+    expect(errors).toHaveBeenCalledTimes(1);
+    expect((errors.mock.calls[0]![0] as Error).message).toContain(
+      "[@laratype/http] things.object: a native Response whose body has already been read cannot be sent: return an unread Response",
+    );
   });
 
   it("checks only the returned value: a Response nested inside returned data stays as it is today", async () => {
@@ -241,7 +261,7 @@ describe("a native Response from a contract handler is refused", () => {
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ message: "Server Error" });
     expect(errors).toHaveBeenCalledTimes(1);
-    expect((errors.mock.calls[0]![0] as Error).message).toContain("things.object: a contract handler cannot return a native Response");
+    expect((errors.mock.calls[0]![0] as Error).message).toContain("things.object: a contract route cannot answer with a native Response once the handler step has completed");
   });
 
   it("sends a native Response from a middleware on a contract route as it is, without running the handler", async () => {
@@ -269,6 +289,114 @@ describe("a native Response from a contract handler is refused", () => {
     expect(response.headers.get("x-guard")).toBe("1");
     expect(await response.text()).toBe("blocked");
     expect(handlerCalls).toBe(0);
+  });
+});
+
+describe("a native Response after the handler step is refused whoever built it", () => {
+  const one = defineContract()({ index: endpoint.get("/").response(anything) });
+  const mountOne = (app: Hono, middleware: unknown, controller: new () => Controller) => {
+    const api = defineApi({ things: { contract: one, path: "/api/things", scopes: [] } } as never);
+    (Route.api as any)(api, (r: any) => [r.middleware(middleware).contract(one, controller)]).mount(app);
+  };
+
+  it.each([
+    ["body", false, "0.5"],
+    ["clone", false, "0.5"],
+    ["json", false, "0.5"],
+    ["body", true, "typed"],
+    ["clone", true, "typed"],
+    ["json", true, "typed"],
+  ] as const)("%s pattern from %s middleware", async (pattern, typed, _label) => {
+    let handlerCalls = 0;
+    let value: unknown = pattern === "json"
+      ? { ok: true }
+      : new Response("handler body", { status: 201, headers: { "X-Handler": "1" } });
+    class WrappedController extends Controller {
+      index() { handlerCalls += 1; return value; }
+    }
+    const wrap = (r: unknown) => pattern === "body"
+      ? new Response((r as Response).body, r as Response)
+      : pattern === "clone"
+        ? (r as Response).clone()
+        : Response.json(r);
+    const middleware = typed
+      ? defineMiddleware(async (_request, next) => wrap(await next()))
+      : class Wrap extends Middleware {
+        async handle(request: any, _res: any, next: any) {
+          return wrap(await next(request));
+        }
+      };
+    const app = bootApp();
+    mountOne(app, middleware, WrappedController as never);
+    const response = await app.request("/api/things");
+    expect(response.status, `${pattern}/${_label}`).toBe(500);
+    expect(await response.json()).toEqual({ message: "Server Error" });
+    expect(handlerCalls, `${pattern}/${_label}`).toBe(1);
+    expect(errors).toHaveBeenCalledTimes(1);
+    expect((errors.mock.calls[0]![0] as Error).message).toContain(
+      "[@laratype/http] things.index: a contract route cannot answer with a native Response once the handler step has completed",
+    );
+    expect((errors.mock.calls[0]![0] as Error).message).not.toContain("X-Handler");
+  });
+
+  it.each([
+    ["0.5", false],
+    ["typed", true],
+  ] as const)("sends a native Response from a %s middleware when next() throws", async (_label, typed) => {
+    let handlerCalls = 0;
+    class ThrowingController extends Controller {
+      index(): unknown { handlerCalls += 1; throw new Error("handler failed"); }
+    }
+    const answer = () => new Response("caught", { status: 429, headers: { "X-Caught": "1" } });
+    const middleware = typed
+      ? defineMiddleware(async (_request, next) => {
+        try {
+          return await next();
+        } catch {
+          return answer();
+        }
+      })
+      : class Catch extends Middleware {
+        async handle(request: any, _res: any, next: any) {
+          try {
+            return await next(request);
+          } catch {
+            return answer();
+          }
+        }
+      };
+    const app = bootApp();
+    mountOne(app, middleware, ThrowingController as never);
+    const response = await app.request("/api/things");
+    expect(response.status).toBe(429);
+    expect(response.headers.get("x-caught")).toBe("1");
+    expect(await response.text()).toBe("caught");
+    expect(handlerCalls).toBe(1);
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it("refuses a native Response returned by an interceptor", async () => {
+    let handlerCalls = 0;
+    class InterceptedController extends Controller {
+      index() { handlerCalls += 1; return { ok: true }; }
+    }
+    const interceptor = defineInterceptor(() => new Response("intercepted", {
+      status: 200,
+      headers: { "X-Interceptor": "1" },
+    }) as never);
+    const app = bootApp();
+    const api = defineApi({ things: { contract: one, path: "/api/things", scopes: [] } } as never);
+    (Route.api as any)(api, (r: any) => [
+      r.contract(one, InterceptedController, { endpoints: { index: (e: any) => e.interceptor(interceptor) } }),
+    ]).mount(app);
+    const response = await app.request("/api/things");
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ message: "Server Error" });
+    expect(handlerCalls).toBe(0);
+    expect(errors).toHaveBeenCalledTimes(1);
+    expect((errors.mock.calls[0]![0] as Error).message).toContain(
+      "[@laratype/http] things.index: a contract route cannot answer with a native Response once the handler step has completed",
+    );
   });
 });
 

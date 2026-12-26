@@ -1,3 +1,5 @@
+import { Readable } from "node:stream";
+
 /**
  * Recognition and safe access for a web platform `Response` (the native fetch response), shared by the 0.5 response
  * kernel and the contract response path. Internal to `@laratype/http`: not exported from the package index.
@@ -6,16 +8,50 @@
 /** The private `[status, body, headers]` tuple @hono/node-server's lightweight Response keeps under a "cache" symbol. */
 export type ResponseCache = [number, unknown, HeadersInit];
 
+/** The platform's native Response prototype, the deepest Response prototype before Object.prototype. */
+const platformResponsePrototype: object | undefined = (() => {
+  try {
+    const ResponseClass = (globalThis as { Response?: { prototype?: object } }).Response;
+    let proto: object | null = ResponseClass?.prototype ?? null;
+    let deepest: object | undefined;
+    while (proto && proto !== Object.prototype) {
+      deepest = proto;
+      proto = Object.getPrototypeOf(proto);
+    }
+    return deepest;
+  } catch {
+    return undefined;
+  }
+})();
+
+/** Whether `value` inherits from the platform's Response.prototype (a native or lightweight Response, not a plain object). */
+const inheritsPlatformResponse = (value: object): boolean => {
+  if (!platformResponsePrototype) return false;
+  try {
+    let proto = Object.getPrototypeOf(value);
+    while (proto) {
+      if (proto === platformResponsePrototype) return true;
+      proto = Object.getPrototypeOf(proto);
+    }
+    return false;
+  } catch {
+    return false;
+  }
+};
+
 /**
  * The body-stream guard's layout read (docs/v1/http.md › Node adapter: stream errors › The private response layout is
  * checked once): @hono/node-server's lightweight Response keeps `[status, body, headers]` under an own symbol described
  * "cache". Reading its `body` getter would materialize a native Response, so the cache is read directly when present.
+ * The tuple counts only on an object inheriting from the platform's Response.prototype with a number status, so an app
+ * object with its own cache symbol is not a Response.
  */
 export const readResponseCache = (response: object): ResponseCache | undefined => {
+  if (!inheritsPlatformResponse(response)) return undefined;
   for (const key of Object.getOwnPropertySymbols(response)) {
     if (key.description !== "cache") continue;
     const value = (response as Record<symbol, unknown>)[key];
-    if (Array.isArray(value) && value.length === 3) {
+    if (Array.isArray(value) && value.length === 3 && typeof value[0] === "number") {
       return value as ResponseCache;
     }
   }
@@ -73,16 +109,43 @@ export const nativeResponseStatus = (response: Response, cache = readResponseCac
   cache ? cache[0] : response.status;
 
 /**
- * Whether the Response's body was already read, or its stream is locked: sending such a body would crash the adapter or
- * answer empty. A cached lightweight Response has not materialized its body yet, so only its cached stream can be locked.
+ * The URL of a fetch Response, or an empty string for a locally built one. A cached lightweight Response has no URL and
+ * its getter would materialize it, so it counts as locally built.
+ */
+export const nativeResponseUrl = (response: Response, cache = readResponseCache(response)): string => {
+  if (cache) return "";
+  try {
+    return response.url;
+  } catch {
+    return "";
+  }
+};
+
+/** A web ReadableStream that was disturbed (read or cancelled), even after its lock was released. */
+const isStreamDisturbed = (stream: ReadableStream<unknown>): boolean => {
+  try {
+    // Node's types only list Node streams, but Readable.isDisturbed reads a web stream's disturbance too
+    return Readable.isDisturbed(stream as unknown as Parameters<typeof Readable.isDisturbed>[0]);
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Whether the Response's body was already read, its stream is locked or drained: sending such a body would crash the
+ * adapter or answer empty. A cached lightweight Response has not materialized its body yet, so its raw cached stream is
+ * checked directly.
  */
 export const isResponseBodyUsed = (response: Response, cache = readResponseCache(response)): boolean => {
   if (cache) {
-    const body = cache[1] as { locked?: unknown } | null | undefined;
-    return typeof body === "object" && body !== null && body.locked === true;
+    const body = cache[1] as { getReader?: unknown; locked?: unknown } | null | undefined;
+    if (typeof body !== "object" || body === null || typeof body.getReader !== "function") return false;
+    const stream = body as ReadableStream<unknown>;
+    return stream.locked === true || isStreamDisturbed(stream);
   }
   try {
-    return response.bodyUsed || response.body?.locked === true;
+    const body = response.body;
+    return response.bodyUsed || body?.locked === true || (body != null && isStreamDisturbed(body));
   } catch {
     return true;
   }

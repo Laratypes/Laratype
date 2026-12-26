@@ -79,9 +79,9 @@ const snapshotExtension = (ext: object): object => {
 /** The ctx keys of a contract route an extension cannot replace: the validated input and the pinned endpoint. */
 const RESERVED_EXTENSION_KEYS: ReadonlySet<string> = new Set(["query", "body", "endpoint"]);
 
-/** Where the final pipeline value came from: a contract middleware (native Response sent as is) or the handler path. */
+/** Whether the handler step (handler plus interceptors) completed with a value. */
 type PipelineOutcome = {
-  origin?: 'handler' | 'middleware',
+  handlerCompleted?: boolean,
 };
 
 type PipeLineType = {
@@ -315,11 +315,13 @@ export default class Request extends AppServiceProvider {
     }
   }
 
-  public static async pipeline(requestInstance: RequestSupport, pipelines: PipeLineType[], routeOption: KernelRouteParams, res: Response, outcome?: PipelineOutcome) {
+  public static async pipeline(requestInstance: RequestSupport, pipelines: PipeLineType[], routeOption: KernelRouteParams, res: Response | (() => Response), outcome?: PipelineOutcome) {
     if(pipelines.length) {
       const pipeline = async () => {
         let index = 0;
         let error: any;
+        // Interceptors wrap the handler: the handler step completes only when the whole interceptor chain returns
+        let interceptorDepth = 0;
         // What the handler gets: the 0.5 request, or the ctx of a contract route
         let handlerArg: unknown = requestInstance;
         // The `r.bind()` models, resolved once by the bindings step and merged into the ctx params (H7 #118)
@@ -349,7 +351,7 @@ export default class Request extends AppServiceProvider {
             else if(currentPipelineType === 'controller') {
               if(routeOption.controller) {
                 const answer = await this.controllerKernel(routeOption.controller)(handlerArg);
-                if(outcome) outcome.origin = 'handler';
+                if(outcome && interceptorDepth === 0) outcome.handlerCompleted = true;
                 return answer;
               }
               // An ad-hoc route (`r.get('/health', () => 'ok')`, H12 #139) has no contract: its handler gets the 0.5
@@ -357,7 +359,7 @@ export default class Request extends AppServiceProvider {
               if('handler' in routeOption) {
                 const { handler } = routeOption;
                 const answer = await handler(requestInstance, ContextApi.getModelBindings());
-                if(outcome) outcome.origin = 'handler';
+                if(outcome && interceptorDepth === 0) outcome.handlerCompleted = true;
                 return answer;
               }
               return await next(arg);
@@ -441,9 +443,7 @@ export default class Request extends AppServiceProvider {
               // One run of the rest of the pipeline per middleware: a second next() would advance the shared index again
               // and run the controller a second time (H6 #117)
               let called = false;
-              let downstreamCalled = false;
-              let downstreamResult: unknown;
-              const returned = await middleware.handle(requestInstance, async (ext): Promise<unknown> => {
+              return await middleware.handle(requestInstance, async (ext): Promise<unknown> => {
                 if(called) {
                   throw new TypeError(`[@laratype/http] typed middleware ${name} called next() more than once`);
                 }
@@ -458,13 +458,8 @@ export default class Request extends AppServiceProvider {
                   this.checkExtension(extension, name, requestInstance, routeOption.endpoint !== undefined);
                   extensions.push(extension);
                 }
-                const answer = await next(arg);
-                downstreamCalled = true;
-                downstreamResult = answer;
-                return answer;
+                return await next(arg);
               });
-              if(outcome && !(downstreamCalled && returned === downstreamResult)) outcome.origin = 'middleware';
-              return returned;
             }
             else if(currentPipelineType === 'interceptors') {
               // The chain wraps the handler (H11 #138): the first registered is outermost, next() runs the rest once.
@@ -485,9 +480,14 @@ export default class Request extends AppServiceProvider {
                   return await run();
                 });
               };
-              const answer = await run();
-              if(outcome) outcome.origin = 'handler';
-              return answer;
+              interceptorDepth += 1;
+              try {
+                const answer = await run();
+                if(outcome) outcome.handlerCompleted = true;
+                return answer;
+              } finally {
+                interceptorDepth -= 1;
+              }
             }
             else {
               // Constructor DI (H21 #269): the middleware comes from the request's container, as the controller does
@@ -504,17 +504,10 @@ export default class Request extends AppServiceProvider {
               // one to read after `next()` (H21 #269)
               const previousResult = middleware.getPreviousResult();
               middleware.setPreviousResult(arg);
-              let downstreamCalled = false;
-              let downstreamResult: unknown;
               try {
-                const returned = await middleware.handle(requestInstance, res, async (nextArg?: unknown) => {
-                  const answer = await next(nextArg);
-                  downstreamCalled = true;
-                  downstreamResult = answer;
-                  return answer;
-                });
-                if(outcome && !(downstreamCalled && returned === downstreamResult)) outcome.origin = 'middleware';
-                return returned;
+                // Read ctx.res lazily only here, for the 0.5 middleware: it gets the real context Response
+                const middlewareRes = typeof res === 'function' ? res() : res;
+                return await middleware.handle(requestInstance, middlewareRes, next);
               } finally {
                 middleware.setPreviousResult(previousResult);
               }
@@ -653,23 +646,9 @@ export default class Request extends AppServiceProvider {
 
         try {
           const outcome: PipelineOutcome = {};
-          // Lazy so a route without a 0.5 middleware does not initialize Hono's response store: a native Response can
-          // then be assigned by Hono as it is, without rebuilding (or materializing its lightweight class)
-          const middlewareResponse = new Proxy({} as Response, {
-            get(_target, property) {
-              const response = ctx.res;
-              const value = Reflect.get(response, property, response);
-              return typeof value === "function" ? value.bind(response) : value;
-            },
-            set(_target, property, value) {
-              return Reflect.set(ctx.res, property, value, ctx.res);
-            },
-            has(_target, property) { return property in ctx.res; },
-            ownKeys() { return Reflect.ownKeys(ctx.res); },
-            getOwnPropertyDescriptor(_target, property) { return Reflect.getOwnPropertyDescriptor(ctx.res, property); },
-            getPrototypeOf() { return Reflect.getPrototypeOf(ctx.res); },
-          });
-          const pipelineResult = await this.pipeline(transformedRequest, pipelines, routeOption, middlewareResponse, outcome);
+          // A getter so a route without a 0.5 middleware does not initialize Hono's response store: a native Response
+          // can then be assigned by Hono as it is, without rebuilding (or materializing its lightweight class)
+          const pipelineResult = await this.pipeline(transformedRequest, pipelines, routeOption, () => ctx.res, outcome);
           if(pipelineResult instanceof Error) {
             throw pipelineResult;
           }
@@ -681,7 +660,7 @@ export default class Request extends AppServiceProvider {
               pipelineResult,
               routeOption.endpoint,
               routeOption.name ?? routeOption.path,
-              outcome.origin !== 'middleware',
+              outcome.handlerCompleted === true,
             )
             : ResponseKernel.resolveResponse(ctx, pipelineResult, routeOption);
         }
