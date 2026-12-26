@@ -333,6 +333,10 @@ const errors = {
     `[@laratype/database] ${method}() cannot filter by the relation "${path}": the referenced column "${column}" has no value for its join column`,
   writeRelationKey: (method: string, path: string, key: string): string =>
     `[@laratype/database] ${method}() cannot filter by the relation "${path}": "${key}" is not a referenced join column`,
+  writeRelationArrayValue: (method: string, path: string, key: string): string =>
+    `[@laratype/database] ${method}() cannot filter by the relation "${path}": "${key}" cannot be an array`,
+  writeEmbedNoCondition: (method: string, path: string): string =>
+    `[@laratype/database] ${method}() cannot filter by the embed "${path}": it yields no condition`,
   findByIdsIds: (model: string, value: unknown): string =>
     `[@laratype/database] ${model}.findByIds() takes an array of ids, got ${valueType(value)}`,
 };
@@ -1613,17 +1617,22 @@ const bindWriteColumnValue = (
   path: string,
   key: string,
   codeAlways: boolean,
+  method?: WriteMethod,
 ): unknown => {
   const fit = fitColumnValue(value, column);
   if (fit.ok) return fit.value;
   if (codeAlways) {
+    const message = (text: string): string =>
+      method === undefined
+        ? text
+        : text.replace("[@laratype/database] findOneBy()", `[@laratype/database] ${method}()`);
     if (fit.reason === "non-scalar") {
       if (column.transformer !== undefined) {
-        throw withColumnValueType(new Error(errors.transformerNotScalar(path, fit.value)));
+        throw withColumnValueType(new Error(message(errors.transformerNotScalar(path, fit.value))));
       }
-      throw withColumnValueType(new Error(columnNotPrimitive(key)));
+      throw withColumnValueType(new Error(message(columnNotPrimitive(key))));
     }
-    throw withColumnValueType(new Error(errors.columnType(path, fit.reason, fit.value)));
+    throw withColumnValueType(new Error(message(errors.columnType(path, fit.reason, fit.value))));
   }
   throwColumnFit(fit, column, path, key);
 };
@@ -1830,12 +1839,12 @@ const compileWriteColumnValue = (
       assertNoCredential(value, credentialField, state, depth + 1);
       return condition(bindWriteColumnValue(value, column, label, key, false), value);
     }
-    if (value.length === 0) {
-      throw new Error(insideRelation ? nestedEntityKeyOnly : emptyWhere);
-    }
     if (column.transformer !== undefined) {
       assertNoCredential(value, credentialField, state, depth + 1);
       return condition(bindWriteColumnValue(value, column, label, key, false), value);
+    }
+    if (value.length === 0) {
+      throw new Error(insideRelation ? nestedEntityKeyOnly : emptyWhere);
     }
     for (let index = 0; index < value.length; index += 1) {
       const element = value[index];
@@ -1883,31 +1892,18 @@ const assertRelationOnlyJoinKeys = (
   };
   const walk = (container: Record<string, unknown>, prefix: string): void => {
     for (const key in container) {
+      // Credential and nested relation keys keep their own diagnostics from the validation walk.
+      if (key === credentialField) continue;
       const path = prefix === "" ? key : `${prefix}.${key}`;
+      const entry = container[key];
+      if (Array.isArray(entry)) throw new Error(errors.writeRelationArrayValue(method, label, path));
       const kind = classify(path);
       if (kind === undefined) {
-        // Credential and nested relation keys keep their own diagnostics from the validation walk.
-        if (key === credentialField || metadata.findRelationWithPropertyPath?.(path) !== undefined) continue;
+        if (metadata.findRelationWithPropertyPath?.(path) !== undefined) continue;
         throw new Error(errors.writeRelationKey(method, label, path));
       }
       if (kind !== "container") continue;
-      const entry = container[key];
-      if (Array.isArray(entry)) {
-        for (let index = 0; index < entry.length; index += 1) {
-          const item = entry[index];
-          if (
-            item !== null
-            && typeof item === "object"
-            && !Array.isArray(item)
-            && !(item instanceof FindOperator)
-            && !(item instanceof Date)
-            && !Buffer.isBuffer(item)
-            && !ArrayBuffer.isView(item)
-          ) {
-            walk(item as Record<string, unknown>, path);
-          }
-        }
-      } else if (
+      if (
         entry !== null
         && typeof entry === "object"
         && !(entry instanceof FindOperator)
@@ -2031,29 +2027,30 @@ const compileWriteEmbeddedValue = (
     const branches: string[] = [];
     for (let index = 0; index < value.length; index += 1) {
       const entry = value[index];
-      if (entry === null || entry === undefined) throw new Error(nullWhere(label, entry));
-      if (!isContainer(entry)) throw new Error(whereNotObject(label, entry));
+      const entryLabel = `${label}[${index}]`;
+      if (entry === null || entry === undefined) throw new Error(nullWhere(entryLabel, entry));
+      if (!isContainer(entry)) throw new Error(whereNotObject(entryLabel, entry));
       const conditions = compileWriteBranch(
         entry,
         metadata,
         state,
         depth + 2,
         path,
-        label,
+        entryLabel,
         relationDepth,
         ctx,
         state.model,
         capture,
         insideRelation,
       );
-      if (conditions.length > 0) branches.push(renderWriteBranch(conditions));
+      if (conditions.length === 0) throw new Error(errors.writeEmbedNoCondition(state.method, entryLabel));
+      branches.push(renderWriteBranch(conditions));
     }
-    if (branches.length === 0) return [];
     return [branches.length === 1 ? branches[0]! : `(${branches.join(" OR ")})`];
   }
   if (value === null || value === undefined) throw new Error(nullWhere(label, value));
   if (!isContainer(value)) throw new Error(whereNotObject(label, value));
-  return compileWriteBranch(
+  const conditions = compileWriteBranch(
     value,
     metadata,
     state,
@@ -2066,6 +2063,8 @@ const compileWriteEmbeddedValue = (
     capture,
     insideRelation,
   );
+  if (conditions.length === 0) throw new Error(errors.writeEmbedNoCondition(state.method, label));
+  return conditions;
 };
 
 /** Compiles one where object's conditions for a write, with the same checks as the finder rewrite. */
@@ -2104,7 +2103,7 @@ const compileWriteBranch = (
         if (insideRelation || relationDepth > 0 || prefix !== "" || relation.embeddedMetadata !== undefined) {
           throw new Error(errors.writeDeeperRelation(state.method, keyLabel));
         }
-        conditions.push(...compileWriteRelation(
+        const added = compileWriteRelation(
           value,
           relation,
           state,
@@ -2113,11 +2112,13 @@ const compileWriteBranch = (
           keyLabel,
           ctx,
           metadata,
-        ));
+        );
+        if (added.length === 0) throw new Error(insideRelation ? nestedEntityKeyOnly : emptyWhere);
+        conditions.push(...added);
         continue;
       }
       if (embedded !== undefined) {
-        conditions.push(...compileWriteEmbeddedValue(
+        const added = compileWriteEmbeddedValue(
           value,
           metadata,
           state,
@@ -2128,11 +2129,13 @@ const compileWriteBranch = (
           ctx,
           capture,
           insideRelation,
-        ));
+        );
+        if (added.length === 0) throw new Error(errors.writeEmbedNoCondition(state.method, keyLabel));
+        conditions.push(...added);
         continue;
       }
       if (column === undefined) throw new EntityPropertyNotFoundError(path, metadata);
-      conditions.push(compileWriteColumnValue(
+      const condition = compileWriteColumnValue(
         value,
         column,
         key,
@@ -2144,7 +2147,9 @@ const compileWriteBranch = (
         ctx,
         capture,
         insideRelation,
-      ));
+      );
+      if (condition.length === 0) throw new Error(insideRelation ? nestedEntityKeyOnly : emptyWhere);
+      conditions.push(condition);
     }
     return conditions;
   } finally {
@@ -2167,7 +2172,7 @@ const compileWriteCriteria = (
       const { property, column } = writePrimaryColumn(model, metadata);
       const values: unknown[] = [];
       for (let index = 0; index < criteria.length; index += 1) {
-        values.push(bindWriteColumnValue(criteria[index], column, property, property, true));
+        values.push(bindWriteColumnValue(criteria[index], column, property, property, true, method));
       }
       return {
         sql: renderPrimaryIdCondition(column, values, ctx),
@@ -2234,7 +2239,7 @@ const compileWriteCriteria = (
     }
   }
   const { property, column } = writePrimaryColumn(model, metadata);
-  const value = bindWriteColumnValue(criteria, column, property, property, true);
+  const value = bindWriteColumnValue(criteria, column, property, property, true, method);
   return {
     sql: renderPrimaryIdCondition(column, [value], ctx),
     parameters: ctx.params,
@@ -2281,30 +2286,32 @@ const idMapForColumnValue = (column: ColumnMetadata, value: unknown): Record<str
   return map;
 };
 
+const isIdMapValue = (value: unknown): value is object =>
+  value !== null
+  && typeof value === "object"
+  && !Array.isArray(value)
+  && !(value instanceof Date)
+  && !Buffer.isBuffer(value)
+  && !(value instanceof Uint8Array);
+
 /** The clean id map for one id key, or `undefined` when it does not fit its column (a miss or omitted id). */
 const resolveIdKey = (
   metadata: EntityMetadata,
   id: unknown,
-  singleColumn?: ColumnMetadata,
+  primitiveColumn?: ColumnMetadata,
 ): Record<string, unknown> | undefined => {
   try {
-    const columns = singleColumn === undefined ? metadata.primaryColumns : [singleColumn];
-    const isMap =
-      id !== null
-      && typeof id === "object"
-      && !Array.isArray(id)
-      && !(id instanceof Date)
-      && !Buffer.isBuffer(id)
-      && !(id instanceof Uint8Array);
-    if (isMap) {
+    if (isIdMapValue(id)) {
+      // Id maps always use the database primary columns, as at 7f7255ef and as write object criteria do.
       const map: Record<string, unknown> = {};
-      for (const column of columns) {
-        const value = column.getEntityValue(id as object);
+      for (const column of metadata.primaryColumns) {
+        const value = column.getEntityValue(id);
         if (!fitColumnValue(value, column).ok) return undefined;
         mergeIdMap(map, idMapForColumnValue(column, value));
       }
       return map;
     }
+    const columns = primitiveColumn === undefined ? metadata.primaryColumns : [primitiveColumn];
     if (columns.length !== 1) return undefined;
     const column = columns[0]!;
     if (!fitColumnValue(id, column).ok) return undefined;
@@ -2794,18 +2801,27 @@ async function guardedFindByIds<T extends BaseEntity>(this: ModelClass<T>, ids: 
   }
   const override = overrideIdColumn(this as unknown as typeof Model, metadata);
   const valid: Record<string, unknown>[] = [];
+  const mapKeys: Record<string, unknown>[] = [];
+  const primitiveKeys: Record<string, unknown>[] = [];
   for (let index = 0; index < ids.length; index += 1) {
     const key = resolveIdKey(metadata, ids[index], override);
-    if (key !== undefined) valid.push(key);
+    if (key === undefined) continue;
+    valid.push(key);
+    if (isIdMapValue(ids[index])) mapKeys.push(key);
+    else primitiveKeys.push(key);
   }
   if (valid.length === 0) return [];
-  if (override !== undefined) {
-    const values = valid.map((key) => key[override.propertyName]);
-    const finder = repository as unknown as { find(options: unknown): Promise<T[]> };
+  const findByIds = repository as unknown as { findByIds(keys: unknown[]): Promise<T[]> };
+  if (override === undefined) return findByIds.findByIds(valid);
+  if (primitiveKeys.length === 0) return findByIds.findByIds(mapKeys);
+  const values = primitiveKeys.map((key) => key[override.propertyName]);
+  const finder = repository as unknown as { find(options: unknown): Promise<T[]> };
+  if (mapKeys.length === 0) {
     return finder.find({ where: { [override.propertyName]: In(values) } });
   }
-  const finder = repository as unknown as { findByIds(keys: unknown[]): Promise<T[]> };
-  return finder.findByIds(valid);
+  const mapped = await findByIds.findByIds(mapKeys);
+  const primitives = await finder.find({ where: { [override.propertyName]: In(values) } });
+  return [...mapped, ...primitives];
 }
 
 /** `findOneById(id)` with a key that does not fit resolved `null` before any query (A11). */
@@ -2815,7 +2831,7 @@ async function guardedFindOneById<T extends BaseEntity>(this: ModelClass<T>, id:
   const override = overrideIdColumn(this as unknown as typeof Model, metadata);
   const key = resolveIdKey(metadata, id, override);
   if (key === undefined) return null;
-  if (override !== undefined) {
+  if (override !== undefined && !isIdMapValue(id)) {
     const finder = repository as unknown as { findOne(options: unknown): Promise<T | null> };
     return finder.findOne({ where: { [override.propertyName]: key[override.propertyName] } });
   }
