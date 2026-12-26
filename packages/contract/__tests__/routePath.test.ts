@@ -47,41 +47,90 @@ describe('route path check', () => {
     }
   })
 
-  it('refuses # or @ followed by a digit in a param name, and accepts other names', () => {
-    for (const [path, name, token] of [
-      ['/api/:a#0/:b', 'a#0', '#0'],
-      ['/api/:a@1/:b', 'a@1', '@1'],
-      ['/api/:id#2', 'id#2', '#2'],
-      ['/api/prefix/:u@2/detail', 'u@2', '@2'],
-      ['/x/:a#0?', 'a#0', '#0'],
-    ] as const) {
-      endpointRefuses(
-        path,
-        `param ${JSON.stringify(name)}: the name contains ${JSON.stringify(token)}; a param name must not contain "#" or "@" followed by a digit, or by a backslash and a digit`,
-      )
-    }
-    for (const path of ['/api/:id', '/api/:id#x/:b', '/api/:a@b/:c']) {
+  const NAME_RULE = 'a param name is one or more ASCII letters, digits, "_" or "-"'
+  const OPTIONAL_RULE = 'a param is optional only at the end of a path that ends with "?"'
+  const nameIssue = (name: string, hint?: string) =>
+    `param ${JSON.stringify(name)}: ${NAME_RULE}${hint === undefined ? '' : `; ${hint}`}`
+
+  it('accepts a param name of ASCII letters, digits, "_" and "-"', () => {
+    for (const path of [
+      '/api/:id',
+      '/api/:user_id/:post-id/:A1',
+      '/api/:1',
+      '/api/:__proto__',
+      '/api/:constructor{[a-z]+}',
+      '/api/:a?',
+      '/api/:a?/:b?',
+      '/api/:a{[0-9]+}?',
+      `/api/:${'a'.repeat(10_000)}`,
+    ]) {
       expect(() => get(path), path).not.toThrow()
     }
   })
 
-  it('refuses # or @ followed by a backslash and a digit, at definition and in defineApi', () => {
-    const contract = defineContract()({ index: endpoint.get('/') })
-    const nameRule = 'a param name must not contain "#" or "@" followed by a digit, or by a backslash and a digit'
-    const regexRule = 'a param regex must not contain "#" or "@" followed by a digit, or by a backslash and a digit'
-    for (const [path, detail] of [
-      [String.raw`/:a{1}/:@\0(`, String.raw`param "@\\0(": the name contains "@\\0"; ${nameRule}`],
-      [String.raw`/:a{[0-9]+}/:b@\0`, String.raw`param "b@\\0": the name contains "@\\0"; ${nameRule}`],
-      [String.raw`/:a{[0-9]+}/:b{y@\0}`, String.raw`param "b": the regex "y@\\0" contains "@\\0"; ${regexRule}`],
-      [String.raw`/x/:p{a#\1}`, String.raw`param "p": the regex "a#\\1" contains "#\\1"; ${regexRule}`],
-    ] as const) {
-      endpointRefuses(path, detail)
-      expect(() => defineApi({ users: { contract, path, scopes: [] } } as never), path).toThrow(
-        `[@laratype/contract] defineApi: "users": route ${JSON.stringify(path)}: ${detail}`,
-      )
+  it('refuses any other character in a param name', () => {
+    for (const name of ['a b', 'a+b', 'a*', 'a|b', 'a$', 'a^', 'a)', 'a\\', 'a#x', 'a%20', 'a,b', 'a;b', 'a=b', 'a&b', "a'b", 'a~', 'a!', 'caf\u00e9', 'a\uD800', '.a', '@a']) {
+      expect(() => get(`/api/:${name}/x`), name).toThrow(`param ${JSON.stringify(name)}: ${NAME_RULE}`)
     }
-    for (const path of [String.raw`/x/:p{[a-z]+@\d+}`, String.raw`/x/:p{@\w+}`, '/x/:id@']) {
-      expect(() => get(path), path).not.toThrow()
+  })
+
+  it('refuses a param written with its regex in parentheses and shows the braced form', () => {
+    for (const [path, name, hint] of [
+      [String.raw`/:id(\d+)`, 'id', String.raw`:id{\d+}`],
+      [String.raw`/:id(\d{2})/x`, 'id', String.raw`:id{\d{2}}`],
+      [String.raw`/:id(a|b)`, 'id', ':id{a|b}'],
+      [String.raw`/:id(\d+)?`, 'id', String.raw`:id{\d+}?`],
+      // a regex the check refuses is not shown
+      [String.raw`/:id(a$)`, 'id', ':name{regex}'],
+      [String.raw`/:id(\d+)(x)`, 'id', ':name{regex}'],
+      [String.raw`/:id()`, 'id', ':name{regex}'],
+      [String.raw`/:id(\d+).json`, String.raw`id(\d+).json`, ':name{regex}'],
+      [String.raw`/:id(`, 'id(', ':name{regex}'],
+    ] as const) {
+      endpointRefuses(path, nameIssue(name, `write "${hint}"`))
+    }
+    // a "/" inside the parentheses splits the segment
+    expect(() => get('/:id([^/]+)')).toThrow(nameIssue('id([^', 'write ":name{regex}"'))
+  })
+
+  it('refuses a "?" in the middle of a path', () => {
+    for (const [path, name] of [
+      ['/x/:id?/y', 'id?'],
+      ['/x/:first?/:id', 'first?'],
+      ['/x/:a??', 'a?'],
+      ['/x/:a?b', 'a?b'],
+    ] as const) {
+      endpointRefuses(path, nameIssue(name, OPTIONAL_RULE))
+    }
+  })
+
+  it('refuses text after a param name and says where to put it', () => {
+    for (const [path, name, hint] of [
+      ['/:file.json', 'file.json', String.raw`put ".json" in its own segment (":file/.json"), or make it part of the regex (":file{[^/]+\.json}")`],
+      ['/:id:publish', 'id:publish', 'put "publish" in its own segment (":id/publish"), or make it part of the regex (":id{[^/]+:publish}")'],
+      ['/:id@', 'id@', 'put "@" in its own segment (":id/@"), or make it part of the regex (":id{[^/]+@}")'],
+      // a path that ends with "?" takes no regex with "/"
+      ['/:file.json/:a?', 'file.json', 'put ".json" in its own segment (":file/.json")'],
+      ['/:id@2', 'id@2', undefined],
+      ['/:id#0', 'id#0', undefined],
+      ['/:id.json{[0-9]+}', 'id.json', undefined],
+      ['/:.json', '.json', undefined],
+    ] as const) {
+      endpointRefuses(path, nameIssue(name, hint))
+    }
+  })
+
+  it('shows only hints the check accepts', () => {
+    for (const path of [String.raw`/:id(\d+)`, String.raw`/:id(\d+)/:a?`, '/:file.json', '/:id:publish', '/:id@', '/:file.json/:a?', '/:id.a-b_c:d@e']) {
+      let message = ''
+      try {
+        get(path)
+      } catch (error) {
+        message = (error as Error).message
+      }
+      const hints = [...message.split('; ').at(-1)!.matchAll(/"(:[^"]*)"/g)].map((match) => match[1]!)
+      expect(hints.length, path).toBeGreaterThan(0)
+      for (const hint of hints) expect(() => get(`/${hint}`), `${path} -> ${hint}`).not.toThrow()
     }
   })
 
@@ -240,10 +289,8 @@ describe('route path check', () => {
   it('checks optional param forms without refusing the ? of a param', () => {
     for (const path of [
       '/x/:id?',
-      '/x/:first?/:id',
       '/x/:first?/fixed/:last?',
       '/x/:id{[0-9]+}?',
-      '/x/:id?/details',
       '/mixed/:first?/:post/:last?',
     ]) {
       expect(() => get(path), path).not.toThrow()
@@ -279,7 +326,7 @@ describe('route path check', () => {
     ]) {
       expect(() => get(path), path).toThrow(/the segment ":[^"]*" is not a complete param/)
     }
-    for (const path of ['/api/:id', '/api/:id{[0-9]+}', '/api/:id?', '/api/:id?/details', '/api/:id/a']) {
+    for (const path of ['/api/:id', '/api/:id{[0-9]+}', '/api/:id?', '/api/:id/a']) {
       expect(() => get(path), path).not.toThrow()
     }
   })

@@ -674,8 +674,7 @@ const checkBindingKeys = (
 /**
  * The paths a route matches, with param names dropped: `/users/:user/posts/:id{[0-9]+}` → `/users/:/posts/:{[0-9]+}`
  * (a trailing slash counts, for Hono's strict routing). Hono serves a last optional param (`/posts/:id?`) as two
- * routes, `/posts` and `/posts/:`; its `checkOptionalParameter` expands only a path that ends with the `?`, so
- * `/posts/:id?/` is one route with a param named `id?` and a trailing slash.
+ * routes, `/posts` and `/posts/:`; its `checkOptionalParameter` expands only a path that ends with the `?`.
  */
 const routeShapes = (path: string): string[] => {
   const parts = segments(path).map((segment) => segment.replace(/^:[^{?]*/, ":"));

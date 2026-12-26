@@ -235,10 +235,10 @@ describe('the same-route check (H37 #322)', () => {
     expect(() =>
       Route.api(appApi, (r) => [r.contract(users, UserController), r.get('/items/', () => 'a'), r.get('/items/', () => 'b')]),
     ).toThrow("[@laratype/http] Route.api: r.get('/items/') is the same route as another r.get('/items/')")
-    // Hono expands an optional param only when the path ends with it: /items/:id?/ is not /items/
+    // A param is optional only at the end of a path that ends with "?"
     expect(() =>
       Route.api(appApi, (r) => [r.contract(users, UserController), r.get('/items/:id?/', () => 'a'), r.get('/items/', () => 'b')]),
-    ).not.toThrow()
+    ).toThrow('a param is optional only at the end of a path that ends with "?"')
   })
 
   it('accepts ad-hoc routes that cannot answer a contract route', () => {
@@ -447,12 +447,11 @@ describe('the same-route check (H37 #322)', () => {
     )
   })
 
-  it('reads a non-last ? as part of the param name, as Hono does', () => {
-    // Hono expands only a path that ends with "?", so /a/:x?/b is a one-segment param named "x?" and matches /a/b
+  it('refuses a non-last ? before it compares routes', () => {
     const y = defineContract()({ show: endpoint.get('/:y/b').response(anything) })
     const yApi = defineApi({ y: { contract: y, path: '/a', scopes: [] } })
     expect(() => Route.api(yApi, (r) => [r.contract(y, OkController), r.get('/a/:x?/b', () => 'shadowed')])).toThrow(
-      "[@laratype/http] Route.api: r.get('/a/:x?/b') is the same route as y.show",
+      '[@laratype/http] Route.api: r.get(\'/a/:x?/b\'): param "x?": a param name is one or more ASCII letters, digits, "_" or "-"; a param is optional only at the end of a path that ends with "?"',
     )
   })
 

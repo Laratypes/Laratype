@@ -169,11 +169,11 @@ describe('route path refusal', () => {
     for (const [path, detail] of [
       [
         String.raw`/:a{1}/:@\0(`,
-        String.raw`param "@\\0(": the name contains "@\\0"; a param name must not contain "#" or "@" ${rule}`,
+        String.raw`param "@\\0(": a param name is one or more ASCII letters, digits, "_" or "-"`,
       ],
       [
         String.raw`/:a{[0-9]+}/:b@\0`,
-        String.raw`param "b@\\0": the name contains "@\\0"; a param name must not contain "#" or "@" ${rule}`,
+        String.raw`param "b@\\0": a param name is one or more ASCII letters, digits, "_" or "-"`,
       ],
       [
         String.raw`/:a{[0-9]+}/:b{y@\0}`,
@@ -195,7 +195,6 @@ describe('route path refusal', () => {
     for (const [path, url, params] of [
       [String.raw`/api/m/:p{[a-z]+@\d+}`, '/api/m/abc@12', { p: 'abc@12' }],
       [String.raw`/api/w/:p{@\w+}`, '/api/w/@abc', { p: '@abc' }],
-      ['/api/n/:id@', '/api/n/x', { 'id@': 'x' }],
     ] as const) {
       const app = new Hono()
       Route.api(pingTree, (r) => [
@@ -225,7 +224,7 @@ describe('route path refusal', () => {
         apps: app,
       } as never),
     ).toThrow(
-      '[@laratype/http] route GET "/:a#0": param "a#0": the name contains "#0"; a param name must not contain "#" or "@" followed by a digit, or by a backslash and a digit',
+      '[@laratype/http] route GET "/:a#0": param "a#0": a param name is one or more ASCII letters, digits, "_" or "-"',
     )
   })
 
@@ -242,18 +241,19 @@ describe('route path refusal', () => {
     ).not.toThrow()
   })
 
-  it('accepts the ? forms of a param accepted by the rule', () => {
-    expect(() => endpoint.get('/x/:id?')).not.toThrow()
-    expect(() => endpoint.get('/x/:id{[0-9]+}?')).not.toThrow()
+  it('accepts an optional param at the end of a path and refuses a "?" in the middle of one', () => {
+    for (const path of ['/x/:id?', '/x/:id{[0-9]+}?', '/x/:a?/:b?']) {
+      expect(() => endpoint.get(path as `/${string}`), path).not.toThrow()
+    }
+    const detail = 'param "id?": a param name is one or more ASCII letters, digits, "_" or "-"; a param is optional only at the end of a path that ends with "?"'
     expect(() =>
       Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get('/x/:id?/y', () => 'ok')]),
-    ).not.toThrow()
-    const app = new Hono()
+    ).toThrow(`[@laratype/http] Route.api: r.get('/x/:id?/y'): ${detail}`)
     expect(() =>
       defineRouteGroup('/api', { path: '/x/:id?/y', method: 'get', controller: [LegacyController, 'show'] } as never, {
-        apps: app,
+        apps: new Hono(),
       } as never),
-    ).not.toThrow()
+    ).toThrow(`[@laratype/http] route GET "/api/x/:id?/y": ${detail}`)
   })
 
   it('refuses a mid-path ? after a regex and a regex with "/" when the path ends with ?', () => {

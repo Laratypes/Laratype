@@ -146,8 +146,49 @@ const routeRegexBraceIssue = (pattern: string): string | undefined => {
 /** A named group, named backreference or numbered backreference in a param regex. */
 const PARAM_REGEX_GROUP = /\(\?<(?![=!])[^>]*>|\\k(?:<[^>]*>)?|\\[1-9]/;
 
-/** Text a param name or regex must not contain: "#" or "@" followed by a digit, or by a backslash and a digit. */
+/** Text a param regex must not contain: "#" or "@" followed by a digit, or by a backslash and a digit. */
 const PARAM_MARKER = /[#@]\\?[0-9]/;
+
+/** A whole param name, and the run of name characters at the start of a longer text. */
+const PARAM_NAME = /^[A-Za-z0-9_-]+$/;
+const PARAM_NAME_START = /^[A-Za-z0-9_-]*/;
+/** A param written with its regex in parentheses: the name, the regex text and an optional "?". */
+const PARAM_IN_PARENTHESES = /^:([A-Za-z0-9_-]+)\(([^]*)\)(\??)$/;
+/** Text after a param name that a hint can move to its own segment or into the regex. */
+const PARAM_SUFFIX = /^[.:@][A-Za-z0-9_.:@-]*$/;
+
+/** Whether the check accepts `segment` in a path, one that ends with "?" when `optionalPath` is true. */
+const acceptsSegment = (segment: string, optionalPath: boolean): boolean =>
+  !PATH_CONTROLS.test(segment) && routePathIssue(optionalPath ? `/${segment}/:x?` : `/${segment}`) === undefined;
+
+/** Why the name of a param is refused, with what to write instead, without naming the route. */
+const paramNameIssue = (name: string, regex: string | undefined, optionalPath: boolean): string => {
+  const issue = `param ${JSON.stringify(name)}: a param name is one or more ASCII letters, digits, "_" or "-"`;
+  const start = PARAM_NAME_START.exec(name)![0];
+  const suffix = name.slice(start.length);
+  if (suffix.startsWith("?")) return `${issue}; a param is optional only at the end of a path that ends with "?"`;
+  if (suffix.startsWith("(")) return `${issue}; write ":name{regex}"`;
+  if (start === "" || regex !== undefined || !PARAM_SUFFIX.test(suffix)) return issue;
+  const hints: string[] = [];
+  const text = suffix.replace(/^:+/, "");
+  const segments = `:${start}/${text}`;
+  if (text !== "" && !text.startsWith(":") && acceptsSegment(segments, optionalPath)) {
+    hints.push(`put ${JSON.stringify(text)} in its own segment ("${segments}")`);
+  }
+  const inRegex = `:${start}{[^/]+${suffix.replaceAll(".", "\\.")}}`;
+  if (acceptsSegment(inRegex, optionalPath)) hints.push(`make it part of the regex ("${inRegex}")`);
+  return hints.length === 0 ? issue : `${issue}; ${hints.join(", or ")}`;
+};
+
+/** Why a param written as `:name(regex)` is refused; undefined for any other segment. */
+const parenthesesIssue = (segment: string, optionalPath: boolean): string | undefined => {
+  const match = PARAM_IN_PARENTHESES.exec(segment);
+  if (match === null) return undefined;
+  const [, name, regex, optional] = match as unknown as [string, string, string, string];
+  const braced = `:${name}{${regex}}${optional}`;
+  const hint = acceptsSegment(braced, optionalPath) ? braced : ":name{regex}";
+  return `param ${JSON.stringify(name)}: a param name is one or more ASCII letters, digits, "_" or "-"; write "${hint}"`;
+};
 
 /** Why a param's regex text is refused, without naming the route or the param. */
 const paramRegexIssue = (pattern: string): string | undefined => {
@@ -219,11 +260,10 @@ export const routePathIssue = (path: string): string | undefined => {
     return { segment, param: parseRouteParam(text) };
   });
   for (const { segment, param } of parsed) {
+    const parentheses = parenthesesIssue(segment, optionalPath);
+    if (parentheses !== undefined) return parentheses;
     if (param !== undefined) {
-      const nameMarker = PARAM_MARKER.exec(param.name);
-      if (nameMarker !== null) {
-        return `param ${JSON.stringify(param.name)}: the name contains ${JSON.stringify(nameMarker[0])}; a param name must not contain "#" or "@" followed by a digit, or by a backslash and a digit`;
-      }
+      if (!PARAM_NAME.test(param.name)) return paramNameIssue(param.name, param.regex, optionalPath);
       if (param.regex === undefined) continue;
       if (optionalPath && param.regex.includes("/")) {
         return `param ${JSON.stringify(param.name)}: the regex ${JSON.stringify(param.regex)} contains "/", which a param regex must not contain when the path ends with "?"`;
