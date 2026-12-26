@@ -12,7 +12,10 @@ export interface LookupQueryBuilder {
     wheres?: unknown[];
     parameters?: Record<string, unknown>;
     commonTableExpressions?: Array<{
-      queryBuilder: string | { expressionMap?: { queryType?: string }; getParameters?(): Record<string, unknown> };
+      queryBuilder: string | {
+        expressionMap?: { queryType?: string; parameters?: Record<string, unknown> };
+        getParameters?(): Record<string, unknown>;
+      };
     }>;
   };
   getQuery?(): string;
