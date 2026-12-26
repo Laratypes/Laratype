@@ -343,9 +343,15 @@ describe('the verify() scope check', () => {
     ['takeNoneWithJoin', [true, false, true]],
     ['take', [true, false, true]],
     ['takeWithJoin', [true, false, true]],
-    ['compositeKey', [true, false, true]],
   ])('keeps the model query scope: %s', async (name, expected) => {
     expect(await answers(checked[name]!)).toEqual(expected)
+  })
+
+  it('refuses a composite-key model, which attempt() still logs in', async () => {
+    const { User } = checked.compositeKey!
+    await expect(guardFor(User).verify(sign(1, User.name))).rejects.toThrow('composite or embedded primary key')
+    expect(await guardFor(User).attempt({ id: 1, password: 'secret' })).not.toBeNull()
+    expect(await guardFor(User).attempt({ id: 2, password: 'secret' })).toBeNull()
   })
 
   it('lets attempt() reach a soft-deleted user only with withDeleted()', async () => {

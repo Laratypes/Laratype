@@ -289,19 +289,12 @@ describe('TokenGuard.verify() lookups over real TypeORM metadata (A10)', () => {
     }
   })
 
-  it('keeps a composite-key Model lookup on its first primary column and ignores an override of primaryKey', async () => {
+  it('refuses a composite-key Model before any query and ignores an override of primaryKey', async () => {
     for (const viaRecord of [false, true]) {
       queries.length = 0
-      serveRows(CompositeUser, [
-        { id: 1, tenantId: 't1', name: 'Ada' },
-        { id: 7, tenantId: 't2', name: 'Grace' },
-      ])
-      const found = await verifyAs(CompositeUser, 7, viaRecord)
-      expect(found.result).toMatchObject({ id: 7, tenantId: 't2', name: 'Grace' })
-      expect(queries).toHaveLength(1)
-      expect(queries[0]!.sql).toContain('FROM `composite_user` `CompositeUser`')
-      expect(queries[0]!.sql).toMatch(/`CompositeUser`\.`id` = \?/)
-      expect(queries[0]!.parameters).toEqual([7])
+      serveRows(CompositeUser, [{ id: 7, tenantId: 't2', name: 'Grace' }])
+      await expect(verifyAs(CompositeUser, 7, viaRecord)).rejects.toThrow('composite or embedded primary key')
+      expect(queries).toEqual([])
     }
 
     for (const viaRecord of [false, true]) {

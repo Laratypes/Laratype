@@ -756,70 +756,34 @@ describe('the model query scope of TokenGuard login and token verification', () 
     expect(loginOutside).toBeNull()
     expect(queries).toHaveLength(1)
 
+    // A token guard refuses a composite key before the user query and the scope query
+    const refusal = 'composite or embedded primary key'
     queries = []
-    const verified = await guardFor(fixture.CompositeUser).verify(sign(7, fixture.CompositeUser.name))
-    expect(verified).toMatchObject({ id: 7, tenantId: 1, email: 'ada@example.com' })
-    expect(queries).toHaveLength(kind === 'none' ? 1 : 2)
-    if (kind !== 'none') {
-      expect(queries[1]!.sql).toContain('`user`.`id` = ?')
-      expect(queries[1]!.sql).toContain('`user`.`tenantId` = ?')
-      expectScopeSql(queries[1]!.sql, kind)
-
-      queries = []
-      const verifiedOutside = await guardFor(fixture.CompositeUser).verify(sign(8, fixture.CompositeUser.name))
-      expect(verifiedOutside).toBe(false)
-      expect(queries).toHaveLength(2)
-      expect(queries[1]!.sql).toContain('`user`.`id` = ?')
-      expect(queries[1]!.sql).toContain('`user`.`tenantId` = ?')
-      expectScopeSql(queries[1]!.sql, kind)
-    }
+    await expect(guardFor(fixture.CompositeUser).verify(sign(7, fixture.CompositeUser.name))).rejects.toThrow(refusal)
+    expect(queries).toEqual([])
 
     const Token = fixture.Token
     Token.saveCalls = 0
     const compositeToken = sign(7, fixture.CompositeUser.name)
     tables[fixture.tokenTable] = [tokenRecordRow(fixture.CompositeUser.name, { token: compositeToken, tokenable_id: 7 })]
     queries = []
-    const withRecord = await guardFor(fixture.CompositeUser, Token).verify(compositeToken)
-    expect(withRecord).toMatchObject({ id: 7, tenantId: 1 })
-    expect(Token.saveCalls).toBe(1)
-    expect(queries).toHaveLength(kind === 'none' ? 2 : 3)
-    if (kind !== 'none') {
-      expect(queries[2]!.sql).toContain('`user`.`id` = ?')
-      expect(queries[2]!.sql).toContain('`user`.`tenantId` = ?')
-    }
-
-    if (kind !== 'none') {
-      queries = []
-      Token.saveCalls = 0
-      const outsideToken = sign(8, fixture.CompositeUser.name)
-      tables[fixture.tokenTable] = [tokenRecordRow(fixture.CompositeUser.name, { token: outsideToken, tokenable_id: 8 })]
-      const withRecordOutside = await guardFor(fixture.CompositeUser, Token).verify(outsideToken)
-      expect(withRecordOutside).toBe(false)
-      expect(Token.saveCalls).toBe(0)
-      expect(queries).toHaveLength(3)
-    }
+    await expect(guardFor(fixture.CompositeUser, Token).verify(compositeToken)).rejects.toThrow(refusal)
+    expect(Token.saveCalls).toBe(0)
+    expect(queries).toHaveLength(1)
   })
 
-  it('answers false without an extra query when the loaded row has no complete composite key', async () => {
+  it('answers false without a scope query when the loaded row has no complete primary key', async () => {
     const fixture = fixtures.find((candidate) => candidate.kind === 'where')!
-    tables = {
-      scope_team: [{ id: 1, name: 'core' }],
-      [fixture.compositeTable]: [
-        { id: 7, email: 'ada@example.com', active: true, teamId: 1, deletedAt: null, password: passwordHash },
-      ],
+    seed(fixture)
+    // findOneBy() is the app's to override, so the row it loads may lack its key
+    fixture.User.findOneBy = async () => new fixture.User()
+    try {
+      queries = []
+      expect(await guardFor(fixture.User).verify(sign(7, fixture.User.name))).toBe(false)
+      expect(queries).toEqual([])
+    } finally {
+      delete fixture.User.findOneBy
     }
-    queries = []
-    expect(await guardFor(fixture.CompositeUser).verify(sign(7, fixture.CompositeUser.name))).toBe(false)
-    expect(queries).toHaveLength(1)
-
-    const Token = fixture.Token
-    Token.saveCalls = 0
-    const token = sign(7, fixture.CompositeUser.name)
-    tables[fixture.tokenTable] = [tokenRecordRow(fixture.CompositeUser.name, { token, tokenable_id: 7 })]
-    queries = []
-    expect(await guardFor(fixture.CompositeUser, Token).verify(token)).toBe(false)
-    expect(Token.saveCalls).toBe(0)
-    expect(queries).toHaveLength(2)
   })
 
   it.each(scopeKinds)('does not rehash a 0.5 sha256 hash outside the scope for %s', async (kind) => {

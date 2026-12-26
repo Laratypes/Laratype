@@ -80,13 +80,23 @@ interface TokenLookupModel extends PrimaryKeyModel {
   createQueryBuilder?(alias?: string): LookupQuery;
 }
 
-/** The primary key's property name: a model without one cannot be loaded by a token, so it is a configuration error. */
+/**
+ * The primary key's property name, read from the metadata. A token names a user by one value, so a model without a
+ * primary column, with a composite key or with a key inside an embed is a configuration error.
+ */
 const primaryKeyOf = (model: PrimaryKeyModel): string => {
-  const primaryKey = ModelManagement.getPrimaryKeyFromModel(model);
-  if (!primaryKey) {
+  const columns = model.getRepository().metadata?.primaryColumns;
+  const column = columns?.[0];
+  if (!column) {
     throw new InternalException(`[@laratype/auth] Model ${model.name} does not have a primary key defined.`);
   }
-  return primaryKey;
+  if (columns.length > 1 || (column.propertyPath ?? column.propertyName) !== column.propertyName) {
+    throw new InternalException(
+      `[@laratype/auth] Model ${model.name} has a composite or embedded primary key; `
+      + "a token guard needs a model with one top-level primary column.",
+    );
+  }
+  return column.propertyName;
 };
 
 /**
@@ -271,7 +281,8 @@ export default class TokenGuard<User = any> {
 
   /**
    * The user `token` belongs to, or `false` when it is unknown, expired, was issued for another guard or model, or
-   * does not verify. A provider model (or the token's model) without a primary key throws `InternalException`.
+   * does not verify. A provider model (or the token's model) that does not have exactly one top-level primary column
+   * throws `InternalException`.
    * The token record lookup applies the token model's query scope alongside `token` and `expires_at`. The user lookup
    * stays `findOneBy()`; when the user model overrides `createQueryBuilder()`, the found row is also checked by one more
    * query through the same helper by its full primary key, and a row outside that scope or without a complete key
@@ -478,7 +489,10 @@ export default class TokenGuard<User = any> {
     return user;
   }
 
-  /** Signs a token for `user`, and stores it when the app has a PersonalAccessToken model. */
+  /**
+   * Signs a token for `user`, and stores it when the app has a PersonalAccessToken model. The user's model needs one
+   * top-level primary column.
+   */
   async issueToken(user: User, options: JWTSignOptions): Promise<string> {
     const provider: typeof Model = this.config.provider;
     // Another model is refused where the token is signed (A6 #335). Without a token record, verify() loads the
@@ -491,10 +505,8 @@ export default class TokenGuard<User = any> {
         `[@laratype/auth] Guard "${this.name}" issues tokens for ${provider.name}, not ${modelName}.`,
       );
     }
-    const fieldIdName = ModelManagement.getPrimaryKeyFromModelInstance(user as any);
-    if (!fieldIdName) {
-      throw new InternalException(`[@laratype/auth] Model ${(user as object).constructor.name} does not have a primary key defined.`);
-    }
+    // The user's own model: a subclass of the provider may have another primary key
+    const fieldIdName = primaryKeyOf(ModelManagement.getModelByName((user as object).constructor.name) as PrimaryKeyModel);
     const payload = {
       id: (user as any)[fieldIdName],
       // verify() compares it with the provider (no token record) or the record's tokenable_type (A6 #335)
