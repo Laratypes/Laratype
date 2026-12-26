@@ -281,7 +281,7 @@ export const fitColumnDatabaseValue = (value: unknown, column: ColumnMetadata): 
  * A transformer column applies `transformer.to` first and checks the result with `fitColumnDatabaseValue()`; the
  * returned `value` is the transformed value, while a caller that hands the value to TypeORM's `find` keeps the
  * original so TypeORM applies `to` once. A non-scalar result on a non-json column is refused; a json column owns its
- * value. Binary and unknown driver types keep A9's behaviour (any scalar; `Uint8Array` is checked by the caller).
+ * value, a binary column takes a string, a Buffer or a Uint8Array, and an unknown driver type takes any scalar.
  */
 export const fitColumnValue = (value: unknown, column: ColumnMetadata): ColumnValueFit => {
   if (column.transformer !== undefined) {
