@@ -3,8 +3,8 @@
  * methods. `expressionMap.wheres` is the one TypeORM field read to keep a model's own conditions as one unit.
  */
 export interface LookupQueryBuilder {
-  where(where: any, parameters?: Record<string, unknown>): any;
-  andWhere(where: any, parameters?: Record<string, unknown>): any;
+  where(where: unknown, parameters?: Record<string, unknown>): unknown;
+  andWhere(where: unknown, parameters?: Record<string, unknown>): unknown;
   expressionMap?: {
     wheres?: unknown[];
     parameters?: Record<string, unknown>;

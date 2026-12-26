@@ -25,6 +25,8 @@ class ScopeTeam extends BaseEntity {
 
 class ScopeTokenBase extends Model {
   declare last_used_at: Date
+  static saveCalls?: number
+  static lastUsedAt?: Date
   override async save(): Promise<this> {
     const ModelClass = this.constructor as unknown as { saveCalls?: number; lastUsedAt?: Date }
     ModelClass.saveCalls = (ModelClass.saveCalls ?? 0) + 1
@@ -32,6 +34,21 @@ class ScopeTokenBase extends Model {
     return this
   }
 }
+
+/** A token model whose override uses the alias argument, as an app's scoped token model can. */
+class AliasTokenModel extends ScopeTokenBase {
+  static override createQueryBuilder(alias?: string) {
+    return super.createQueryBuilder(alias).where(`${alias}.revoked = 0`)
+  }
+}
+
+class AliasTokenParent extends ScopeTokenBase {
+  static override createQueryBuilder(alias?: string) {
+    return super.createQueryBuilder(alias).where(`${alias}.revoked = 0`)
+  }
+}
+
+class AliasTokenChild extends AliasTokenParent {}
 
 const applyScope = (qb: any, kind: Exclude<ScopeKind, 'none' | 'inherited'>, target: Target): any => {
   switch (kind) {
@@ -140,6 +157,7 @@ const tokenSchema = (name: string, tableName: string, target: any) =>
       last_used_at: { type: Date, nullable: true },
       tenantId: { type: Number },
       active: { type: Boolean },
+      revoked: { type: Boolean },
     },
     relations: {
       team: { type: 'many-to-one', target: 'ScopeTeam', joinColumn: { name: 'teamId' }, nullable: true, eager: false },
@@ -148,6 +166,8 @@ const tokenSchema = (name: string, tableName: string, target: any) =>
 
 const withDeletedSchema = userSchema('ScopeWithDeletedUser', 'scope_user_with_deleted', WithDeletedUser, false)
 const selectSchema = userSchema('ScopeSelectUser', 'scope_user_select', SelectUser, false)
+const aliasTokenSchema = tokenSchema('AliasTokenModel', 'scope_alias_token', AliasTokenModel)
+const aliasChildTokenSchema = tokenSchema('AliasTokenChild', 'scope_alias_token_child', AliasTokenChild)
 
 const made: Array<{ kind: ScopeKind; User: any; CompositeUser: any; Token: any; userTable: string; compositeTable: string; tokenTable: string; schemas: EntitySchema[] }> = []
 for (const kind of scopeKinds) {
@@ -189,6 +209,8 @@ const allClasses = [
   WithDeletedUser,
   SelectUser,
   ScopeTeam,
+  AliasTokenModel,
+  AliasTokenChild,
 ]
 
 interface QueryRecord { sql: string; parameters: unknown[] }
@@ -468,6 +490,9 @@ const guardFor = (provider: unknown, tokenModel?: unknown) =>
 const sign = (id: unknown, type: string) =>
   jsonwebtoken.sign({ guard: 'api', payload: { id, type } }, KEY)
 
+const signUnique = (id: unknown, type: string, jti: string) =>
+  jsonwebtoken.sign({ guard: 'api', payload: { id, type }, jti }, KEY)
+
 const userRow = (overrides: Record<string, unknown> = {}) => ({
   id: 7,
   tenantId: 1,
@@ -533,7 +558,14 @@ beforeAll(async () => {
     host: 'localhost',
     username: 'bench',
     database: 'bench',
-    entities: [teamSchema, ...made.flatMap(({ schemas }) => schemas), withDeletedSchema, selectSchema],
+    entities: [
+      teamSchema,
+      ...made.flatMap(({ schemas }) => schemas),
+      withDeletedSchema,
+      selectSchema,
+      aliasTokenSchema,
+      aliasChildTokenSchema,
+    ],
     synchronize: false,
   })
   await (dataSource as unknown as { buildMetadatas(): Promise<void> }).buildMetadatas()
@@ -840,5 +872,62 @@ describe('the model query scope of TokenGuard login and token verification', () 
     expect(queries[0]!.sql).toContain('`user`.`id` AS `user_id`')
     expect(queries[0]!.sql).toContain('`user`.`password` AS `user_password`')
     expect(queries[0]!.sql.slice(queries[0]!.sql.indexOf('SELECT'), queries[0]!.sql.indexOf(' FROM '))).not.toContain('user_email')
+  })
+
+  it('passes the token model the alias TypeORM uses by default, keeping its SQL the same', async () => {
+    const fixture = fixtures.find((candidate) => candidate.kind === 'none')!
+    const token = signUnique(7, fixture.User.name, 'default-alias')
+    tables = {
+      scope_team: [{ id: 1, name: 'core' }],
+      [fixture.userTable]: [userRow()],
+      [fixture.tokenTable]: [tokenRecordRow(fixture.User.name, { token, tokenable_id: 7 })],
+    }
+    const expectedSql = fixture.Token.createQueryBuilder()
+      .where('token = :token and expires_at > :expires_at', { token, expires_at: new Date() })
+      .getQueryAndParameters()[0]
+    queries = []
+    fixture.Token.saveCalls = 0
+    const result = await guardFor(fixture.User, fixture.Token).verify(token)
+    expect(result).toMatchObject({ id: 7, email: 'ada@example.com' })
+    expect(fixture.Token.saveCalls).toBe(1)
+    expect(queries).toHaveLength(2)
+    expect(queries[0]!.sql).toBe(expectedSql)
+    expect(queries[0]!.sql).toContain(`FROM \`${fixture.tokenTable}\` \`${fixture.Token.name}\``)
+    expect(queries[0]!.parameters[0]).toBe(token)
+  })
+
+  it.each([
+    ['the model', AliasTokenModel, 'scope_alias_token'],
+    ['a parent class', AliasTokenChild, 'scope_alias_token_child'],
+  ])('passes the default alias to a token model override that uses it on %s', async (_label, Token, tokenTable) => {
+    const fixture = fixtures.find((candidate) => candidate.kind === 'none')!
+    const liveToken = signUnique(7, fixture.User.name, `live-${Token.name}`)
+    const revokedToken = signUnique(7, fixture.User.name, `revoked-${Token.name}`)
+    tables = {
+      scope_team: [{ id: 1, name: 'core' }],
+      [fixture.userTable]: [userRow()],
+      [tokenTable]: [
+        tokenRecordRow(fixture.User.name, { token: liveToken, tokenable_id: 7, revoked: 0 }),
+        tokenRecordRow(fixture.User.name, { token: revokedToken, tokenable_id: 7, revoked: 1 }),
+      ],
+    }
+    Token.saveCalls = 0
+    queries = []
+    const live = await guardFor(fixture.User, Token).verify(liveToken)
+    expect(live).toMatchObject({ id: 7, email: 'ada@example.com' })
+    expect(Token.saveCalls).toBe(1)
+    expect(queries).toHaveLength(2)
+    expect(queries[0]!.sql).toContain(`FROM \`${tokenTable}\` \`${Token.name}\``)
+    expect(queries[0]!.sql).toContain('`revoked` = 0')
+    expect(queries[0]!.sql).not.toContain('undefined')
+
+    Token.saveCalls = 0
+    queries = []
+    const revoked = await guardFor(fixture.User, Token).verify(revokedToken)
+    expect(revoked).toBe(false)
+    expect(Token.saveCalls).toBe(0)
+    expect(queries).toHaveLength(1)
+    expect(queries[0]!.sql).toContain('`revoked` = 0')
+    expect(queries[0]!.sql).not.toContain('undefined')
   })
 })

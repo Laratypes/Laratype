@@ -5,7 +5,7 @@ import { Hash, ModelManagement, InternalException } from "@laratype/support";
 import type { Hasher } from "@laratype/support";
 import JWTVerification from "../verifications/jwt";
 import UnsupportedVerificationModeException from "../exceptions/UnsupportVerificationModeException";
-import { applyLookupScope } from "./lookupScope";
+import { applyLookupScope, type LookupQueryBuilder } from "./lookupScope";
 import { passwordFieldOf } from "./passwordField";
 import type { GuardConfig } from "./tokens";
 
@@ -69,10 +69,15 @@ interface PrimaryKeyModel {
   };
 }
 
+/** The token lookup's query builder: the shared scope operations plus reading its one row. */
+interface LookupQuery extends LookupQueryBuilder {
+  getOne(): Promise<unknown>;
+}
+
 /** A model a token lookup can use: the primary key metadata plus its `findOneBy(where)` lookup. */
 interface TokenLookupModel extends PrimaryKeyModel {
   findOneBy(where: Record<string, unknown>): Promise<unknown>;
-  createQueryBuilder?(alias?: string): any;
+  createQueryBuilder?(alias?: string): LookupQuery;
 }
 
 /** The primary key's property name: a model without one cannot be loaded by a token, so it is a configuration error. */
@@ -277,7 +282,7 @@ export default class TokenGuard<User = any> {
     let verifyRecord: any;
 
     if (this.tokenModel) {
-      verifyRecord = await applyLookupScope(this.tokenModel.createQueryBuilder(), {
+      verifyRecord = await applyLookupScope(this.tokenModel.createQueryBuilder(this.tokenModel.name), {
         kind: "sql",
         sql: 'token = :token and expires_at > :expires_at',
         parameters: {
