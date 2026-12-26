@@ -123,12 +123,8 @@ describe('scanFiles', () => {
     expect(folderControl).toContain('"[a\\u0001b]"');
     expect(folderControl).not.toContain('\u0001');
 
-    // DEL, the C1 controls, the line separators and the bidi controls are escaped like the C0 controls
-    const hidden = [
-      '\u007f', '\u0080', '\u0085', '\u009f',
-      '\u061c', '\u200e', '\u200f', '\u202a', '\u202e', '\u2066', '\u2069',
-      '\u2028', '\u2029',
-    ];
+    // DEL, the C1 controls and the bidi controls are escaped like the C0 controls
+    const hidden = ['\u007f', '\u0080', '\u0085', '\u009f', '\u061c', '\u200e', '\u200f', '\u202a', '\u202e', '\u2066', '\u2069'];
     for (const char of hidden) {
       const code = char.charCodeAt(0).toString(16).padStart(4, '0');
       const paramFolder = messageOf([`users/[a${char}b]/posts.ts`]);
@@ -156,18 +152,20 @@ describe('scanFiles', () => {
   });
 
   it('reports a base of any wrong type as a ScanError, never a TypeError from quoting it', () => {
+    const nonEnumerable = Object.defineProperty({}, 'hidden', { enumerable: false, value: 1 });
     const values: unknown[] = [
       undefined, null, 0, 1, NaN, Infinity, -Infinity, {}, [], { length: 1e9 },
-      JSON.parse('{"__proto__": 1}'), Symbol('x'), () => {}, 'x'.repeat(10_000),
+      JSON.parse('{"__proto__": 1}'), nonEnumerable, Object.assign(Object.create(null), { length: 1 }), Symbol('x'),
+      () => {}, 'x'.repeat(10_000),
     ];
-    for (const base of values) {
+    for (const [index, base] of values.entries()) {
       let error: unknown;
       try {
         scanFiles(['users.ts'], base as never);
       } catch (caught) {
         error = caught;
       }
-      expect(error, typeof base === 'symbol' ? 'Symbol' : String(base).slice(0, 20)).toBeInstanceOf(ScanError);
+      expect(error, `value #${index}`).toBeInstanceOf(ScanError);
       expect((error as Error).message).toMatch(/^base .* must be/);
     }
   });

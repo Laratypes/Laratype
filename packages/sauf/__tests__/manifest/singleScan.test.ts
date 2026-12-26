@@ -8,6 +8,7 @@ import { appManifest, type AppManifest } from '@laratype/support';
 import { laratypeManifest, primeManifest } from '../../src/manifest/plugin';
 import { MANIFEST_ID, useAppManifest } from '../../src/manifest/load';
 import * as scanModule from '../../src/manifest/scan';
+import type { ManifestScanError } from '../../src/manifest/scan';
 import LaratypeDevCommand from '../../src/commands/dev';
 import { CommandManager } from '../../src/bin/warmup';
 
@@ -50,19 +51,19 @@ afterAll(() => {
 });
 
 describe('laratype:manifest primed scan', () => {
-  it('reuses the primed scan across the warmup and dev loads without scanning again', async () => {
+  it('uses the primed scan for the first load, then scans again for a later load', async () => {
     const dir = project('reuse');
     const plugin = laratypeManifest({ projectDir: dir });
     const scan = vi.spyOn(scanModule, 'scanManifest');
     const servers: ViteDevServer[] = [];
     try {
-      primeManifest(plugin);
+      primeManifest(plugin, scanModule.scanManifest(dir));
       expect(scan).toHaveBeenCalledTimes(1);
 
-      const warmup = await devServer(dir, plugin);
-      servers.push(warmup);
-      const warmupManifest = await useAppManifest((id) => warmup.ssrLoadModule(id));
-      expect(warmupManifest.models.map((e) => e.name)).toEqual(['User']);
+      const firstServer = await devServer(dir, plugin);
+      servers.push(firstServer);
+      const first = await useAppManifest((id) => firstServer.ssrLoadModule(id));
+      expect(first.models.map((e) => e.name)).toEqual(['User']);
       expect(scan).toHaveBeenCalledTimes(1);
 
       // The dev server is a second Vite server with the same plugin instance, as dev.boot creates it
@@ -70,7 +71,7 @@ describe('laratype:manifest primed scan', () => {
       servers.push(dev);
       const devManifest = await useAppManifest((id) => dev.ssrLoadModule(id));
       expect(devManifest.models.map((e) => e.name)).toEqual(['User']);
-      expect(scan).toHaveBeenCalledTimes(1);
+      expect(scan).toHaveBeenCalledTimes(2);
     } finally {
       scan.mockRestore();
       await Promise.all(servers.map((server) => server.close()));
@@ -83,7 +84,7 @@ describe('laratype:manifest primed scan', () => {
     const scan = vi.spyOn(scanModule, 'scanManifest');
     const server = await devServer(dir, plugin);
     try {
-      primeManifest(plugin);
+      primeManifest(plugin, scanModule.scanManifest(dir));
       const first = (await server.ssrLoadModule(MANIFEST_ID)).default as AppManifest;
       expect(first.models.map((e) => e.name)).toEqual(['User']);
       expect(scan).toHaveBeenCalledTimes(1);
@@ -106,15 +107,14 @@ describe('laratype:manifest primed scan', () => {
     }
   });
 
-  it('does not reuse the primed result when a file changes between the scan and the first load (appStart)', async () => {
+  it('does not reuse the primed result when a file changes between the scan and appStart', async () => {
     const dir = project('between');
     const plugin = laratypeManifest({ projectDir: dir });
     const scan = vi.spyOn(scanModule, 'scanManifest');
     const server = await devServer(dir, plugin);
     try {
-      primeManifest(plugin); // the warmup scan sees User only
+      primeManifest(plugin, scanModule.scanManifest(dir)); // the warmup scan sees User only
       write(dir, 'app/models/Zebra.ts', 'export default class Zebra {}\n');
-      server.watcher.emit('add', join(dir, 'app/models/Zebra.ts'));
 
       const manifest = await server.ssrLoadModule(MANIFEST_ID).then((m) => m.default as AppManifest);
       expect(manifest.models.map((e) => e.name)).toEqual(['User', 'Zebra']);
@@ -132,8 +132,16 @@ describe('laratype:manifest primed scan', () => {
     const scan = vi.spyOn(scanModule, 'scanManifest');
     const server = await devServer(dir, plugin);
     try {
-      primeManifest(plugin);
-      const message = '[laratype:manifest] models/User is in both app/src/models/User.ts and app/models/User.ts: rename or remove one';
+      let error: unknown;
+      try {
+        scanModule.scanManifest(dir);
+      } catch (caught) {
+        error = caught;
+      }
+      primeManifest(plugin, error as ManifestScanError);
+      const message =
+        '[laratype:manifest] models/User is in both app/src/models/User.ts and app/models/User.ts: ' +
+        'rename or remove one';
       const broken = (await server.ssrLoadModule(MANIFEST_ID)).default as AppManifest;
       expect(broken.error).toBe(message);
       expect(scan).toHaveBeenCalledTimes(1);
@@ -164,7 +172,8 @@ describe('sauf dev start path', () => {
     write(
       dir,
       'app/console/commands/Demo.ts',
-      'import { Command } from "@laratype/console";\nexport default class Demo extends Command { static signature = "demo"; }\n',
+      'import { Command } from "@laratype/console";\n' +
+        'export default class Demo extends Command { static signature = "demo"; }\n',
     );
     // Lets the app resolve the workspace packages, as a real project resolves its node_modules
     const repoNodeModules = fileURLToPath(new URL('../../../../node_modules', import.meta.url));
@@ -209,8 +218,9 @@ describe('sauf dev start path', () => {
       scan.mockRestore();
       process.argv = previousArgv;
       process.chdir(previousCwd);
-      if (previousManifest) (globalThis as { __laratype_manifest?: AppManifest }).__laratype_manifest = previousManifest;
-      else delete (globalThis as { __laratype_manifest?: AppManifest }).__laratype_manifest;
+      const store = globalThis as { __laratype_manifest?: AppManifest };
+      if (previousManifest) store.__laratype_manifest = previousManifest;
+      else delete store.__laratype_manifest;
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);

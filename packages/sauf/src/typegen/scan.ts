@@ -41,17 +41,20 @@ export interface ContractTree {
   readonly folders: readonly ScannedFolder[];
 }
 
-/** Characters `JSON.stringify()` leaves raw that must not reach the terminal: DEL, C1 controls, line separators, bidi. */
-const UNSAFE = /[\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\u2028\u2029]/g;
+/** Characters `JSON.stringify()` leaves raw that must not reach the terminal: DEL, C1 controls and bidi controls. */
+const UNSAFE = /[\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
-/** `JSON.stringify()` with DEL, the C1 controls, the line separators and the bidi controls escaped like other controls. */
+/** `JSON.stringify()` with DEL, the C1 controls and the bidi controls escaped like the other control characters. */
 const quote = (value: unknown): string =>
-  (JSON.stringify(value) ?? "undefined").replace(UNSAFE, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  (JSON.stringify(value) ?? "undefined").replace(
+    UNSAFE,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
 
 /**
- * A scan, config or output-path error. Every name it echoes (folder, file, stem, route) is `JSON.stringify`-quoted and
- * its DEL, C1 control, line separator and bidi characters are escaped as `\uXXXX`, so a control character, bidi
- * control or ANSI escape never reaches the terminal raw.
+ * A scan, config or output-path error. Every folder, file, stem, route and base name the scan echoes is
+ * `JSON.stringify`-quoted and its DEL, C1 control and bidi characters are escaped as `\uXXXX`, so a control character,
+ * bidi control or ANSI escape in them never reaches the terminal raw.
  */
 export class ScanError extends Error {
   constructor(message: string, options?: ErrorOptions) {

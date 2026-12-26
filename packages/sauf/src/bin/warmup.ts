@@ -1,6 +1,6 @@
 import type { ConsoleCommand } from "@laratype/console";
 import { program } from "commander"
-import { resolveModule, type AppManifest } from "@laratype/support";
+import { resolveModule, type AppManifest, type ManifestEntry, type ManifestKind } from "@laratype/support";
 import { resolve } from "node:path";
 import { importRootCommands, importRouteConsoleCommands, type EntryLoader } from "../utils";
 import { slash } from "../typegen/sync";
@@ -8,8 +8,9 @@ import Transpile from "../utils/transplie";
 import { RollupPluginSwc } from "../utils/plugin";
 import { laratypeDi } from "../di/plugin";
 import { laratypeApi } from "../typegen/plugin";
-import { useAppManifest } from "../manifest";
-import { laratypeManifest, primeManifest } from "../manifest/plugin";
+import { MANIFEST_DIRS, ManifestScanError, scanManifest, type ScannedEntry } from "../manifest";
+import { MANIFEST_PLUGIN_NAME, laratypeManifest, primeManifest } from "../manifest/plugin";
+import { applyAppManifest } from "../manifest/load";
 import Command, { assertCommandNameFree } from "../utils/command";
 import "../utils/banner"
 
@@ -102,14 +103,39 @@ export class CommandManager {
 
     globalThis.__sauf_transpiler_instance = runner.ssrLoadModule.bind(runner);
 
-    // One plain scan registers the commands and is reused by the dev server's manifest plugin (no second scan)
-    primeManifest(manifestPlugin);
-
+    // One plain scan registers the commands and is handed to the dev server's manifest plugin (no second scan)
+    const projectDir = process.cwd();
+    const loadEntry = (entry: ScannedEntry) => runner.ssrLoadModule(slash(resolve(projectDir, entry.path)));
+    const entries = (list: readonly ScannedEntry[]): ManifestEntry[] =>
+      list.map((entry) => ({ ...entry, load: () => loadEntry(entry) }));
+    let manifest: AppManifest;
+    try {
+      const scan = scanManifest(projectDir);
+      primeManifest(manifestPlugin, scan);
+      const providers = scan.providers;
+      const kinds = Object.fromEntries(
+        (Object.keys(scan.kinds) as ManifestKind[]).map((kind) => [kind, entries(scan.kinds[kind])]),
+      );
+      manifest = {
+        providers: providers && { ...providers, load: () => loadEntry(providers) },
+        ...kinds,
+      } as AppManifest;
+    } catch (error) {
+      if (!(error instanceof ManifestScanError)) throw error;
+      primeManifest(manifestPlugin, error);
+      manifest = {
+        providers: undefined,
+        ...Object.fromEntries((Object.keys(MANIFEST_DIRS) as ManifestKind[]).map((kind) => [kind, []])),
+        error: `[${MANIFEST_PLUGIN_NAME}] ${error.message}`,
+      } as AppManifest;
+    }
     // A scan error is printed here and thrown only where the app is needed (appManifest())
-    const manifest = await useAppManifest((id) => runner.ssrLoadModule(id));
+    applyAppManifest(manifest);
 
     // The manifest's own module ids, with Vite's source-mapped stack traces for errors in the app's commands
-    await this.register(transpiler, manifest, (entry) => runner.ssrLoadModule(slash(resolve(entry.path)), { fixStacktrace: true }));
+    await this.register(transpiler, manifest, (entry) =>
+      runner.ssrLoadModule(slash(resolve(projectDir, entry.path)), { fixStacktrace: true }),
+    );
 
     for (const instance of this.commands) {
       program.name("sauf")

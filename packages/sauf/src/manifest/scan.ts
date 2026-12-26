@@ -107,6 +107,42 @@ interface ScanContext {
   readonly emittedNextTo: boolean;
   /** The `.js` / `.mjs` files skipped as possible output of an earlier in-place build, for the one warning that names them. */
   readonly stale: string[];
+  /** The entries of every folder the scan read (or `null` when it did not exist), for `isManifestScanUnchanged()`. */
+  readonly snapshot: Map<string, string | null>;
+}
+
+/** Every folder name and entry type of a directory listing: a change of any name or type changes the signature. */
+const dirSignature = (dirents: readonly Dirent[]) =>
+  dirents
+    .map((entry) => `${entry.name}\0${entry.isDirectory() ? "d" : entry.isFile() ? "f" : entry.isSymbolicLink() ? "l" : "o"}`)
+    .sort()
+    .join("\0");
+
+/** The signature of `dir` now, or `null` when it is not a directory (missing or a file), as in the scan. */
+const currentDirSignature = (dir: string): string | null => {
+  try {
+    if (!statSync(dir).isDirectory()) return null;
+    return dirSignature(readdirSync(dir, { withFileTypes: true }));
+  } catch {
+    return null;
+  }
+};
+
+/** The folder listings of each scan result or error, for `isManifestScanUnchanged()`. */
+const scans = new WeakMap<object, ReadonlyMap<string, string | null>>();
+
+/**
+ * Internal (not part of the package API): whether the folders read by a `scanManifest()` result or `ManifestScanError`
+ * still list the same entries, so a cached manifest module is not reused after a file was added, removed or renamed.
+ * A folder the scan skipped as a symlink outside the project or a loop is not checked.
+ */
+export function isManifestScanUnchanged(scan: ScannedManifest | ManifestScanError): boolean {
+  const snapshot = scans.get(scan);
+  if (!snapshot) return false;
+  for (const [dir, expected] of snapshot) {
+    if (currentDirSignature(dir) !== expected) return false;
+  }
+  return true;
 }
 
 /**
@@ -152,7 +188,10 @@ const kindOfEntry = (ctx: ScanContext, dir: string, entry: Dirent, rel: string):
 function scanDir(ctx: ScanContext, projectDir: string, dir: string, kind: ManifestKind, prefix = "", ancestors: ReadonlySet<string> = new Set()): ScannedEntry[] {
   const abs = join(projectDir, dir, prefix);
   const rel = posix.join(dir, prefix);
-  if (!isDir(abs)) return [];
+  if (!isDir(abs)) {
+    ctx.snapshot.set(abs, null);
+    return [];
+  }
   const real = realpathSync(abs);
   if (!inProject(ctx, real)) {
     ctx.skipped.push(`${rel} (links outside the project)`);
@@ -164,13 +203,17 @@ function scanDir(ctx: ScanContext, projectDir: string, dir: string, kind: Manife
   }
   const within = new Set([...ancestors, real]);
   const entries: ScannedEntry[] = [];
-  const dirents = readdirSync(abs, { withFileTypes: true }).sort(byName);
+  const dirents = readdirSync(abs, { withFileTypes: true });
+  ctx.snapshot.set(abs, dirSignature(dirents));
+  dirents.sort(byName);
   const siblings = new Set(dirents.map((entry) => entry.name));
   for (const entry of dirents) {
     const type = kindOfEntry(ctx, abs, entry, posix.join(rel, entry.name));
     if (kind === "modules") {
       if (type !== "dir") continue;
-      const files = readdirSync(join(abs, entry.name)).sort();
+      const filesDirents = readdirSync(join(abs, entry.name), { withFileTypes: true });
+      ctx.snapshot.set(join(abs, entry.name), dirSignature(filesDirents));
+      const files = filesDirents.map((file) => file.name).sort();
       const names = new Set(files);
       for (const file of files.filter((name) => isModuleIndex(name) && !skipEmitted(ctx, name, names, posix.join(dir, entry.name, name)))) {
         entries.push({ name: entry.name, path: posix.join(dir, entry.name, file) });
@@ -213,7 +256,7 @@ const warnStale = (ctx: ScanContext) => {
  * skips and duplicate rule as `scanManifest`, for `sauf types:generate`'s `models.d.ts`. Names only.
  */
 export function scanModels(projectDir: string): ScannedEntry[] {
-  const ctx: ScanContext = { root: realpathSync(projectDir), skipped: [], emittedNextTo: true, stale: [] };
+  const ctx: ScanContext = { root: realpathSync(projectDir), skipped: [], emittedNextTo: true, stale: [], snapshot: new Map() };
   const entries = scanKind(ctx, projectDir, "models");
   warnSkipped(ctx);
   warnStale(ctx);
@@ -253,16 +296,23 @@ export interface ScanManifestOptions {
  * or back to a folder being read, are not followed: one warning lists them.
  */
 export function scanManifest(projectDir: string, options: ScanManifestOptions = {}): ScannedManifest {
-  const ctx: ScanContext = { root: realpathSync(projectDir), skipped: [], emittedNextTo: options.emittedNextTo ?? true, stale: [] };
-  const kinds = {} as Record<ManifestKind, ScannedEntry[]>;
-  for (const kind of Object.keys(MANIFEST_DIRS) as ManifestKind[]) {
-    kinds[kind] = scanKind(ctx, projectDir, kind);
+  const ctx: ScanContext = { root: realpathSync(projectDir), skipped: [], emittedNextTo: options.emittedNextTo ?? true, stale: [], snapshot: new Map() };
+  try {
+    const kinds = {} as Record<ManifestKind, ScannedEntry[]>;
+    for (const kind of Object.keys(MANIFEST_DIRS) as ManifestKind[]) {
+      kinds[kind] = scanKind(ctx, projectDir, kind);
+    }
+    warnSkipped(ctx);
+    warnStale(ctx);
+    const providers = kinds.configs.find((e) => e.name === PROVIDERS_NAME);
+    kinds.configs = kinds.configs.filter((e) => e !== providers);
+    const manifest: ScannedManifest = { providers, kinds };
+    scans.set(manifest, ctx.snapshot);
+    return manifest;
+  } catch (error) {
+    if (error instanceof ManifestScanError) scans.set(error, ctx.snapshot);
+    throw error;
   }
-  warnSkipped(ctx);
-  warnStale(ctx);
-  const providers = kinds.configs.find((e) => e.name === PROVIDERS_NAME);
-  kinds.configs = kinds.configs.filter((e) => e !== providers);
-  return { providers, kinds };
 }
 
 /**

@@ -105,6 +105,7 @@ export default class LaratypeDevCommand extends Command {
     try {
       await this.runner.ready();
     } catch (error) {
+      // The boot error is the one to report; the old server must still be closed
       await previous?.close().catch(() => {});
       throw error;
     }
