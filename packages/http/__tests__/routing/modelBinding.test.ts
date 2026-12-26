@@ -503,7 +503,7 @@ describe('r.bind() validation at Route.api', () => {
   })
 
   it('refuses a mid-path optional param, and binds the paths Hono expands', async () => {
-    expect(() => endpoint.get('/:post?/details')).toThrow('a param is optional only at the end of a path that ends with "?"')
+    expect(() => endpoint.get('/:post?/details')).toThrow('a param is optional only when its segment ends with "?" and the path ends with "?"')
     // `/latest/:post?` ends with the optional segment: Hono drops the `?`, and the binding runs
     expect(await (await app.request('/api/users/7/posts/latest/hello')).json()).toEqual({ user: '7', post: 'hello' })
 
@@ -519,7 +519,7 @@ describe('r.bind() validation at Route.api', () => {
     expect(await (await routes.request('/nested/one/two')).json()).toEqual({ first: 'one', second: 'two' })
     expect(await (await routes.request('/nested/one')).json()).toEqual({ first: 'one', second: null })
 
-    expect(() => endpoint.get('/:post?/')).toThrow('a param is optional only at the end of a path that ends with "?"')
+    expect(() => endpoint.get('/:post?/')).toThrow('a param is optional only when its segment ends with "?" and the path ends with "?"')
   })
 
   it('refuses a required binding after an optional param, and binds the expanded layouts that carry it', async () => {

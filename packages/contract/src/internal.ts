@@ -199,7 +199,7 @@ const PARAM_IN_PARENTHESES = /^:([A-Za-z0-9_-]+)\(([\s\S]*)\)(\??)$/;
 /** The refusal of a param name, without naming the route. */
 const nameRefusal = (name: string): string =>
   `param ${JSON.stringify(name)}: a param name is one or more ASCII letters, digits, "_" or "-"`;
-const OPTIONAL_HINT = 'a param is optional only at the end of a path that ends with "?"';
+const OPTIONAL_HINT = 'a param is optional only when its segment ends with "?" and the path ends with "?"';
 
 /** Why the name of a param is refused, with what to write instead. */
 const paramNameIssue = (name: string): string => {
@@ -218,7 +218,7 @@ const parenthesesIssue = (segment: string, optionalPath: boolean): string | unde
   const [, name, regex, optional] = match as unknown as [string, string, string, string];
   if (optional !== "" && !optionalPath) return `${nameRefusal(name)}; ${OPTIONAL_HINT}`;
   const accepted = !PATH_CONTROLS.test(regex) && !(optionalPath && regex.includes("/")) && paramRegexIssue(regex) === undefined;
-  return `${nameRefusal(name)}; write "${accepted ? `:${name}{${regex}}` : ":name{regex}"}"`;
+  return `${nameRefusal(name)}; write "${accepted ? `:${name}{${regex}}${optional}` : ":name{regex}"}"`;
 };
 
 /** Why a param's regex text is refused, without naming the route or the param. */

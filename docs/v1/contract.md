@@ -118,7 +118,7 @@ export type PathParamKeys<P extends string> = keyof PathParams<P> & string;
   - a segment starting with `:` that is not a complete param (`:name` or `:name{regex}`, after the optional strip above) is refused (`the segment "<segment>" is not a complete param`);
   - a param name is one or more ASCII letters, digits, `_` or `-`, and anything else is refused (`param "<name>": a param name is one or more ASCII letters, digits, "_" or "-"`). The message then says:
     - for `:id(\d+)`, write `:id{\d+}` (`write ":name{regex}"` when the check refuses that regex);
-    - for a `?` before the end of a path, that a param is optional only at the end of a path that ends with `?`;
+    - for a `?` before the end of a path, that a param is optional only when its segment ends with `?` and the path ends with `?`;
     - for text after a name (`.json`, `:publish`, `@`), `put the text after the name in its own segment, or write a regex for the whole segment (":name{regex}")`;
   - a param regex is refused when it:
     - contains `$`, escaped or in a character class included: a param regex always matches the whole segment, so `$` is not needed; write `\x24` for a literal dollar;

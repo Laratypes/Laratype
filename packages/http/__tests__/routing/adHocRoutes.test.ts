@@ -235,10 +235,10 @@ describe('the same-route check (H37 #322)', () => {
     expect(() =>
       Route.api(appApi, (r) => [r.contract(users, UserController), r.get('/items/', () => 'a'), r.get('/items/', () => 'b')]),
     ).toThrow("[@laratype/http] Route.api: r.get('/items/') is the same route as another r.get('/items/')")
-    // A param is optional only at the end of a path that ends with "?"
+    // A param is optional only when its segment ends with "?" and the path ends with "?"
     expect(() =>
       Route.api(appApi, (r) => [r.contract(users, UserController), r.get('/items/:id?/', () => 'a'), r.get('/items/', () => 'b')]),
-    ).toThrow('a param is optional only at the end of a path that ends with "?"')
+    ).toThrow('a param is optional only when its segment ends with "?" and the path ends with "?"')
   })
 
   it('accepts ad-hoc routes that cannot answer a contract route', () => {
@@ -451,7 +451,7 @@ describe('the same-route check (H37 #322)', () => {
     const y = defineContract()({ show: endpoint.get('/:y/b').response(anything) })
     const yApi = defineApi({ y: { contract: y, path: '/a', scopes: [] } })
     expect(() => Route.api(yApi, (r) => [r.contract(y, OkController), r.get('/a/:x?/b', () => 'shadowed')])).toThrow(
-      '[@laratype/http] Route.api: r.get(\'/a/:x?/b\'): param "x?": a param name is one or more ASCII letters, digits, "_" or "-"; a param is optional only at the end of a path that ends with "?"',
+      '[@laratype/http] Route.api: r.get(\'/a/:x?/b\'): param "x?": a param name is one or more ASCII letters, digits, "_" or "-"; a param is optional only when its segment ends with "?" and the path ends with "?"',
     )
   })
 

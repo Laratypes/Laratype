@@ -183,7 +183,7 @@ describe('route path refusal', () => {
   })
 
   it('refuses a mid-path optional param on every route kind, before any binding is read', () => {
-    const detail = 'param "post?": a param name is one or more ASCII letters, digits, "_" or "-"; a param is optional only at the end of a path that ends with "?"'
+    const detail = 'param "post?": a param name is one or more ASCII letters, digits, "_" or "-"; a param is optional only when its segment ends with "?" and the path ends with "?"'
     expect(() => endpoint.get('/:post?/details')).toThrow(detail)
     // a forged endpoint skips the definition check and is refused when Route.api reads the tree
     const forged = new Endpoint({ method: 'get', path: '/:post?/details', status: 204, throws: [] })
@@ -281,7 +281,7 @@ describe('route path refusal', () => {
     for (const path of ['/x/:id?', '/x/:id{[0-9]+}?', '/x/:a?/:b?']) {
       expect(() => endpoint.get(path as `/${string}`), path).not.toThrow()
     }
-    const detail = 'param "id?": a param name is one or more ASCII letters, digits, "_" or "-"; a param is optional only at the end of a path that ends with "?"'
+    const detail = 'param "id?": a param name is one or more ASCII letters, digits, "_" or "-"; a param is optional only when its segment ends with "?" and the path ends with "?"'
     expect(() =>
       Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get('/x/:id?/y', () => 'ok')]),
     ).toThrow(`[@laratype/http] Route.api: r.get('/x/:id?/y'): ${detail}`)

@@ -48,7 +48,7 @@ describe('route path check', () => {
   })
 
   const NAME_RULE = 'a param name is one or more ASCII letters, digits, "_" or "-"'
-  const OPTIONAL_RULE = 'a param is optional only at the end of a path that ends with "?"'
+  const OPTIONAL_RULE = 'a param is optional only when its segment ends with "?" and the path ends with "?"'
   const SUFFIX_HINT = 'put the text after the name in its own segment, or write a regex for the whole segment (":name{regex}")'
   const nameIssue = (name: string, hint?: string) =>
     `param ${JSON.stringify(name)}: ${NAME_RULE}${hint === undefined ? '' : `; ${hint}`}`
@@ -80,7 +80,9 @@ describe('route path check', () => {
       [String.raw`/:id(\d+)`, 'id', String.raw`:id{\d+}`],
       [String.raw`/:id(\d{2})/x`, 'id', String.raw`:id{\d{2}}`],
       [String.raw`/:id(a|b)`, 'id', ':id{a|b}'],
-      [String.raw`/:id(\d+)?`, 'id', String.raw`:id{\d+}`],
+      // the "?" stays when the path ends with it
+      [String.raw`/:id(\d+)?`, 'id', String.raw`:id{\d+}?`],
+      [String.raw`/:id(\d+)/:a?`, 'id', String.raw`:id{\d+}`],
       // a regex the check refuses is not shown
       [String.raw`/:id(a$)`, 'id', ':name{regex}'],
       [String.raw`/:id(\d+)(x)`, 'id', ':name{regex}'],

@@ -746,12 +746,12 @@ const spansTokens = (token: string, last: boolean): boolean => {
 /**
  * The registrations Hono builds for a path: `checkOptionalParameter` owns the expansion a path ending with `?` gets
  * (`/posts/:id?` → `/posts`, `/posts/:id`), including its rebuild of the path, which drops an empty segment, while a
- * path Hono registers as written keeps it (`/a//b`). A `?` anywhere else stays in the param name, as Hono reads it.
+ * path Hono registers as written keeps it (`/a//b`).
  */
 const pathRegistrations = (path: string): string[][] => (checkOptionalParameter(path) ?? [path]).map(pathSegments);
 
 /**
- * One Hono registration as a shape: param names dropped and a mid-path `?` read as a param, while a constrained pattern
+ * One Hono registration as a shape: param names dropped, while a constrained pattern
  * stays (`:id{[0-9]+}` → `:{[0-9]+}`), so two params are the same shape only without a pattern. The trailing slash and
  * an empty segment stay.
  */

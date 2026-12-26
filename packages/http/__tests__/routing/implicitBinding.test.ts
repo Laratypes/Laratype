@@ -400,7 +400,7 @@ describe('.scopeBindings() (H14 #163)', () => {
 
 describe('implicit key mount checks (H14 #163)', () => {
   it('refuses a mid-path optional param when the endpoint is defined', () => {
-    expect(() => endpoint.get('/:user?/fixed')).toThrow('a param is optional only at the end of a path that ends with "?"')
+    expect(() => endpoint.get('/:user?/fixed')).toThrow('a param is optional only when its segment ends with "?" and the path ends with "?"')
   })
 
   it('refuses an implicit param a static segment after an optional one drops', () => {
