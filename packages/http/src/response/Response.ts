@@ -231,27 +231,21 @@ const resolveNativeResponse = (ctx: Context, response: globalThis.Response, rout
   if (!isHttpStatus(status)) refuseStatus(status);
   const route = routeOption?.name ?? routeOption?.path ?? "response";
   const bodyReadError = () =>
-    new TypeError(`[@laratype/http] ${route}: a native Response whose body has already been read cannot be sent: return an unread Response`);
+    new TypeError(`[@laratype/http] ${route}: a native Response whose body has already been read cannot be sent: return an unread Response; build a new Response for each request`);
   if (isResponseBodyUsed(response, cache)) throw bodyReadError();
   const url = nativeResponseUrl(response, cache);
   let copied: globalThis.Response | undefined;
-  let clone: globalThis.Response | undefined;
   let headers: Headers;
   if (cache) {
     // A lightweight Response: a new Response of the same platform class from its raw cached body, with its own header
-    // copy (response as init keeps statusText and never materializes the original)
-    copied = new globalThis.Response(cache[1] as BodyInit, response);
+    // copy (response as init keeps statusText and never materializes the original). A bodyless status drops a cached
+    // body and, for 204/205, Content-Length too.
+    const bodylessWithBody = isBodylessResponse(status) && cache[1] != null;
+    copied = new globalThis.Response(bodylessWithBody ? null : (cache[1] as BodyInit), response);
     headers = copied.headers;
+    if (isBodylessResponse(status) && status !== 304) headers.delete("content-length");
   } else {
-    // A native Response: clone tees the unread body so the original shared Response stays reusable; the new Response
-    // below gets a mutable header copy of its own
-    try {
-      clone = response.clone();
-    } catch {
-      // A drained or otherwise disturbed native body cannot be cloned: the same logged body-read 500
-      throw bodyReadError();
-    }
-    headers = copyResponseHeaders(clone.headers);
+    headers = copyResponseHeaders(response.headers);
     if (url && response.body !== null && isFetchDecodedEncoding(headers.get("content-encoding"))) {
       headers.delete("content-encoding");
       headers.delete("content-length");
@@ -289,10 +283,10 @@ const resolveNativeResponse = (ctx: Context, response: globalThis.Response, rout
   merge(headers);
   releaseContextCookies();
   if (copied) return copied;
-  // `clone` exists for every non-cache branch; its body stream is passed on unread
-  return new globalThis.Response(clone!.body, {
-    status: clone!.status,
-    statusText: clone!.statusText,
+  // Pass the body stream on itself (never teed): a client disconnect cancels the source, and a body is used once
+  return new globalThis.Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
     headers,
   });
 };

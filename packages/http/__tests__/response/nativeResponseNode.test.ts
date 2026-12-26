@@ -55,6 +55,10 @@ let app: Hono;
 let createdLightweight: Response | undefined;
 let sharedLightEmpty: Response;
 let sharedLightText: Response;
+let sharedNativeText: Response;
+let cancelAppStream: (() => void) | undefined;
+let releaseChunkGate: (() => void) | undefined;
+let fetchUpstreamUrl = "";
 
 beforeAll(async () => {
   const container = new Container({ deps: depsRegistry });
@@ -159,7 +163,45 @@ beforeAll(async () => {
     }),
     r.get("/adhoc/shared/empty", () => sharedLightEmpty),
     r.get("/adhoc/shared/text", () => sharedLightText),
+    r.get("/adhoc/shared/native-text", () => sharedNativeText),
     r.get("/adhoc/error", () => Response.error()),
+    r.get("/adhoc/disconnect", () => new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("first;"));
+      },
+      cancel() {
+        cancelAppStream?.();
+      },
+    }), { status: 200, headers: { "Content-Type": "text/plain" } })),
+    r.get("/adhoc/chunked-gate", () => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      releaseChunkGate = release;
+      const stream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          controller.enqueue(new TextEncoder().encode("first;"));
+          await gate;
+          controller.enqueue(new TextEncoder().encode("last;"));
+          controller.close();
+        },
+      });
+      return new Response(stream, { status: 200, headers: { "Content-Type": "text/plain" } });
+    }),
+    r.get("/adhoc/fetch-stream", async () => fetch(fetchUpstreamUrl)),
+    r.get("/adhoc/bodyless/204", () => new Response("body", {
+      status: 204,
+      headers: { "Content-Type": "text/plain", "Content-Length": "4" },
+    })),
+    r.get("/adhoc/bodyless/205", () => new Response("body", {
+      status: 205,
+      headers: { "Content-Type": "text/plain", "Content-Length": "4" },
+    })),
+    r.get("/adhoc/bodyless/304", () => new Response("body", {
+      status: 304,
+      headers: { "Content-Type": "text/plain", "Content-Length": "4" },
+    })),
     r.get("/adhoc/drained", async () => {
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
@@ -209,6 +251,10 @@ beforeAll(async () => {
   sharedLightText = new Response("shared text", {
     status: 200,
     headers: { "X-Shared": "1", "Set-Cookie": "own=2; Path=/" },
+  });
+  sharedNativeText = new NativeResponse("shared native text", {
+    status: 200,
+    headers: { "Content-Type": "text/plain", "X-Shared-Native": "1", "Set-Cookie": "shared=1; Path=/" },
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   port = (server.address() as AddressInfo).port;
@@ -322,6 +368,121 @@ describe("native Response through @hono/node-server", () => {
     expect(sharedLightText.headers.getSetCookie()).toEqual(["own=2; Path=/"]);
     expect(sharedLightEmpty.headers.get("access-control-allow-origin")).toBeNull();
     expect(sharedLightText.headers.get("x-late-id")).toBeNull();
+  });
+
+  const withTimeout = <T>(promise: Promise<T>, label: string): Promise<T> => Promise.race([
+    promise,
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`timed out: ${label}`)), 2_000)),
+  ]);
+
+  it("answers a logged 500 on the second use of a shared native string-body Response, without the first request's headers or cookies", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const first = await request(port, "/adhoc/shared/native-text", "GET", { "X-Request-Id": "first" });
+    expect(first.status).toBe(200);
+    expect(first.body).toBe("shared native text");
+    expect(first.headers["x-shared-native"]).toBe("1");
+    expect([...(first.headers["set-cookie"] ?? [])].sort()).toEqual(["ctx=first; Path=/", "shared=1; Path=/"].sort());
+
+    const second = await request(port, "/adhoc/shared/native-text", "GET", { "X-Request-Id": "second" });
+    expect(second.status).toBe(500);
+    expect(JSON.parse(second.body)).toEqual({ message: "Server Error" });
+    expect(second.headers["x-shared-native"]).toBeUndefined();
+    expect(second.headers["set-cookie"]).toBeUndefined();
+    expect(second.headers["access-control-allow-origin"]).toBe("https://second.test");
+    expect(errors).toHaveBeenCalledTimes(1);
+    expect((errors.mock.calls[0]![0] as Error).message).toContain("build a new Response for each request");
+  });
+
+  it("cancels an app-built stream when the client disconnects", async () => {
+    let resolveCancelled!: () => void;
+    const cancelled = new Promise<void>((resolve) => {
+      resolveCancelled = resolve;
+    });
+    cancelAppStream = () => resolveCancelled();
+    const req = httpRequest({ host: "127.0.0.1", port, path: "/adhoc/disconnect" }, (res) => {
+      res.once("data", () => {
+        res.destroy();
+        req.destroy();
+      });
+      res.on("error", () => {});
+    });
+    req.on("error", () => {});
+    req.end();
+    await withTimeout(cancelled, "app stream cancellation");
+    cancelAppStream = undefined;
+  });
+
+  it("closes the upstream of a returned fetch stream when the client disconnects", async () => {
+    let resolveUpstreamClosed!: () => void;
+    const upstreamClosed = new Promise<void>((resolve) => {
+      resolveUpstreamClosed = resolve;
+    });
+    const upstream = createServer((_request, response) => {
+      response.writeHead(200, { "Content-Type": "text/plain" });
+      response.write("first;");
+      response.on("close", () => resolveUpstreamClosed());
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+    const upstreamPort = (upstream.address() as AddressInfo).port;
+    fetchUpstreamUrl = `http://127.0.0.1:${upstreamPort}/`;
+    try {
+      const req = httpRequest({ host: "127.0.0.1", port, path: "/adhoc/fetch-stream" }, (res) => {
+        res.once("data", () => {
+          res.destroy();
+          req.destroy();
+        });
+        res.on("error", () => {});
+      });
+      req.on("error", () => {});
+      req.end();
+      await withTimeout(upstreamClosed, "fetch upstream close");
+    } finally {
+      fetchUpstreamUrl = "";
+      upstream.closeAllConnections();
+      await new Promise<void>((resolve, reject) => upstream.close((error) => (error ? reject(error) : resolve())));
+    }
+  });
+
+  it("delivers the first streamed chunk before the last one is produced", async () => {
+    const chunks: string[] = [];
+    let resolveFirst!: () => void;
+    const firstChunk = new Promise<void>((resolve) => {
+      resolveFirst = resolve;
+    });
+    const finished = new Promise<string>((resolve, reject) => {
+      const req = httpRequest({ host: "127.0.0.1", port, path: "/adhoc/chunked-gate" }, (res) => {
+        res.setEncoding("utf8");
+        res.on("data", (chunk: string) => {
+          chunks.push(chunk);
+          if (chunks.join("").includes("first;")) resolveFirst();
+        });
+        res.on("end", () => resolve(chunks.join("")));
+        res.on("error", reject);
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    try {
+      await withTimeout(firstChunk, "first chunk before the gate");
+      expect(chunks.join("")).toContain("first;");
+      expect(chunks.join("")).not.toContain("last;");
+      releaseChunkGate?.();
+      expect(await withTimeout(finished, "chunked body end")).toBe("first;last;");
+    } finally {
+      releaseChunkGate?.();
+      releaseChunkGate = undefined;
+    }
+  });
+
+  it.each([
+    ["/adhoc/bodyless/204", 204],
+    ["/adhoc/bodyless/205", 205],
+    ["/adhoc/bodyless/304", 304],
+  ] as const)("sends a lightweight %s Response with a body without the body or Content-Length", async (path, status) => {
+    const response = await request(port, path);
+    expect(response.status).toBe(status);
+    expect(response.body).toBe("");
+    if (status !== 304) expect(response.headers["content-length"]).toBeUndefined();
   });
 
   it("answers a logged generic 500 for Response.error() with and without context headers", async () => {

@@ -398,6 +398,58 @@ describe("a native Response after the handler step is refused whoever built it",
       "[@laratype/http] things.index: a contract route cannot answer with a native Response once the handler step has completed",
     );
   });
+
+  it("sends a middleware's native 504 when an interceptor rejects before a late handler finishes", async () => {
+    let handlerDone!: Promise<unknown>;
+    let finishHandler!: () => void;
+    let rejectRace!: () => void;
+    class LateController extends Controller {
+      index() {
+        handlerDone = new Promise((resolve) => {
+          finishHandler = () => resolve({ ok: true });
+        });
+        return handlerDone;
+      }
+    }
+    const interceptor = defineInterceptor<typeof one.index>(async (_ctx, next) => {
+      const handler = next();
+      const timer = new Promise<never>((_, reject) => {
+        rejectRace = () => reject(new Error("interceptor timeout"));
+      });
+      return await Promise.race([handler, timer]);
+    });
+    class CatchTimeout extends Middleware {
+      async handle(request: any, _res: any, next: any) {
+        try {
+          return await next(request);
+        } catch {
+          await handlerDone.catch(() => {});
+          // Let the late handler's own continuation run after its promise settles
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          return new Response("gateway timeout", {
+            status: 504,
+            headers: { "Content-Type": "text/plain" },
+          });
+        }
+      }
+    }
+    const app = bootApp();
+    const api = defineApi({ things: { contract: one, path: "/api/things", scopes: [] } } as never);
+    (Route.api as any)(api, (r: any) => [
+      r.middleware(CatchTimeout).contract(one, LateController, {
+        endpoints: { index: (e: any) => e.interceptor(interceptor) },
+      }),
+    ]).mount(app);
+    const pending = app.request("/api/things");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    rejectRace();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    finishHandler();
+    const response = await pending;
+    expect(response.status).toBe(504);
+    expect(await response.text()).toBe("gateway timeout");
+    expect(errors).not.toHaveBeenCalled();
+  });
 });
 
 describe("a middleware's 401 short-circuits the contract route steps", () => {

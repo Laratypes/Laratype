@@ -80,9 +80,9 @@ const snapshotExtension = (ext: object): object => {
 const RESERVED_EXTENSION_KEYS: ReadonlySet<string> = new Set(["query", "body", "endpoint"]);
 
 /** Whether the handler step (handler plus interceptors) completed with a value. */
-type PipelineOutcome = {
-  handlerCompleted?: boolean,
-};
+interface PipelineOutcome {
+  handlerCompleted?: boolean;
+}
 
 type PipeLineType = {
   type: 'middleware',
@@ -321,7 +321,7 @@ export default class Request extends AppServiceProvider {
         let index = 0;
         let error: any;
         // Interceptors wrap the handler: the handler step completes only when the whole interceptor chain returns
-        let interceptorDepth = 0;
+        const hasInterceptors = pipelines.some((step) => step.type === 'interceptors');
         // What the handler gets: the 0.5 request, or the ctx of a contract route
         let handlerArg: unknown = requestInstance;
         // The `r.bind()` models, resolved once by the bindings step and merged into the ctx params (H7 #118)
@@ -351,7 +351,7 @@ export default class Request extends AppServiceProvider {
             else if(currentPipelineType === 'controller') {
               if(routeOption.controller) {
                 const answer = await this.controllerKernel(routeOption.controller)(handlerArg);
-                if(outcome && interceptorDepth === 0) outcome.handlerCompleted = true;
+                if(outcome && !hasInterceptors) outcome.handlerCompleted = true;
                 return answer;
               }
               // An ad-hoc route (`r.get('/health', () => 'ok')`, H12 #139) has no contract: its handler gets the 0.5
@@ -359,7 +359,7 @@ export default class Request extends AppServiceProvider {
               if('handler' in routeOption) {
                 const { handler } = routeOption;
                 const answer = await handler(requestInstance, ContextApi.getModelBindings());
-                if(outcome && interceptorDepth === 0) outcome.handlerCompleted = true;
+                if(outcome && !hasInterceptors) outcome.handlerCompleted = true;
                 return answer;
               }
               return await next(arg);
@@ -480,14 +480,9 @@ export default class Request extends AppServiceProvider {
                   return await run();
                 });
               };
-              interceptorDepth += 1;
-              try {
-                const answer = await run();
-                if(outcome) outcome.handlerCompleted = true;
-                return answer;
-              } finally {
-                interceptorDepth -= 1;
-              }
+              const answer = await run();
+              if(outcome) outcome.handlerCompleted = true;
+              return answer;
             }
             else {
               // Constructor DI (H21 #269): the middleware comes from the request's container, as the controller does

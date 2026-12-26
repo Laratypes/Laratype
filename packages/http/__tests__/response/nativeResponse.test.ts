@@ -407,19 +407,13 @@ describe("a native Response is sent as it is", () => {
     expect(response.headers.get("x-context")).toBe("1");
   });
 
-  it("sends a new Response copy each time and never mutates a shared Response", async () => {
+  it("sends a new Response copy each time and never mutates a shared Response without a body", async () => {
     const sharedEmpty = new Response(null, {
       status: 401,
       statusText: "Shared Denied",
       headers: { "WWW-Authenticate": "Bearer", "Set-Cookie": "own=1; Path=/" },
     });
-    const sharedText = new Response("shared body", {
-      status: 200,
-      statusText: "Shared OK",
-      headers: { "Content-Type": "text/plain", "X-Shared": "1", "Set-Cookie": "own=2; Path=/" },
-    });
     const initialEmpty = [...sharedEmpty.headers];
-    const initialText = [...sharedText.headers];
     const app = bootApp((app) => {
       app.use(async (c, next) => {
         const id = c.req.header("X-Request-Id");
@@ -434,31 +428,18 @@ describe("a native Response is sent as it is", () => {
     });
     Route.api(defineApi({}), (r) => [
       r.get("/empty", () => sharedEmpty),
-      r.get("/text", () => sharedText),
     ]).mount(app);
 
-    for (const [path, id, status, body, statusText] of [
-      ["/empty", "a", 401, "", "Shared Denied"],
-      ["/empty", "b", 401, "", "Shared Denied"],
-      ["/text", "a", 200, "shared body", "Shared OK"],
-      ["/text", "b", 200, "shared body", "Shared OK"],
-      ["/text", "", 200, "shared body", "Shared OK"],
-    ] as const) {
-      const response = await app.request(path, {
-        headers: { ...(id ? { "X-Request-Id": id, "X-Late": id } : {}) },
+    for (const id of ["a", "b", ""] as const) {
+      const response = await app.request("/empty", {
+        headers: id ? { "X-Request-Id": id, "X-Late": id } : {},
       });
-      expect(response, `${path} ${id}`).not.toBe(path === "/empty" ? sharedEmpty : sharedText);
-      expect(response.status, `${path} ${id}`).toBe(status);
-      expect(response.statusText, `${path} ${id}`).toBe(statusText);
-      expect(await response.text(), `${path} ${id}`).toBe(body);
-      const cookies = response.headers.getSetCookie();
-      if (path === "/empty") {
-        expect(cookies, id).toEqual(id ? ["own=1; Path=/", `ctx=${id}; Path=/`] : ["own=1; Path=/"]);
-        expect(response.headers.get("www-authenticate"), id).toBe("Bearer");
-      } else {
-        expect(cookies, id).toEqual(id ? ["own=2; Path=/", `ctx=${id}; Path=/`] : ["own=2; Path=/"]);
-        expect(response.headers.get("x-shared"), id).toBe("1");
-      }
+      expect(response, id).not.toBe(sharedEmpty);
+      expect(response.status, id).toBe(401);
+      expect(response.statusText, id).toBe("Shared Denied");
+      expect(await response.text(), id).toBe("");
+      expect(response.headers.getSetCookie(), id).toEqual(id ? ["own=1; Path=/", `ctx=${id}; Path=/`] : ["own=1; Path=/"]);
+      expect(response.headers.get("www-authenticate"), id).toBe("Bearer");
       if (id) {
         expect(response.headers.get("access-control-allow-origin"), id).toBe(`https://${id}.test`);
         expect(response.headers.get("x-late-id"), id).toBe(id);
@@ -467,13 +448,70 @@ describe("a native Response is sent as it is", () => {
       }
     }
     expect([...sharedEmpty.headers]).toEqual(initialEmpty);
-    expect([...sharedText.headers]).toEqual(initialText);
     expect(sharedEmpty.headers.getSetCookie()).toEqual(["own=1; Path=/"]);
-    expect(sharedText.headers.getSetCookie()).toEqual(["own=2; Path=/"]);
     expect(sharedEmpty.headers.get("access-control-allow-origin")).toBeNull();
-    expect(sharedText.headers.get("access-control-allow-origin")).toBeNull();
     expect(sharedEmpty.headers.get("x-late-id")).toBeNull();
-    expect(sharedText.headers.get("x-late-id")).toBeNull();
+  });
+
+  it("answers a logged 500 on the second use of a native Response with a body, without the first request's headers or cookies", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const shared = new Response("shared body", {
+      status: 200,
+      headers: { "Content-Type": "text/plain", "X-Shared": "1", "Set-Cookie": "shared=1; Path=/" },
+    });
+    const initial = [...shared.headers];
+    const app = bootApp((app) => {
+      app.use(async (c, next) => {
+        const id = c.req.header("X-Request-Id");
+        if (id) {
+          c.header("Set-Cookie", `ctx=${id}; Path=/`);
+          c.header("Access-Control-Allow-Origin", `https://${id}.test`);
+        }
+        await next();
+      });
+    });
+    Route.api(defineApi({}), (r) => [
+      r.get("/shared", () => shared),
+    ]).mount(app);
+
+    const first = await app.request("/shared", { headers: { "X-Request-Id": "first" } });
+    expect(first.status).toBe(200);
+    expect(await first.text()).toBe("shared body");
+    expect(first.headers.get("x-shared")).toBe("1");
+    expect(first.headers.getSetCookie()).toEqual(["shared=1; Path=/", "ctx=first; Path=/"]);
+    expect([...shared.headers]).toEqual(initial);
+
+    const second = await app.request("/shared", { headers: { "X-Request-Id": "second" } });
+    expect(second.status).toBe(500);
+    expect(await second.json()).toEqual({ message: "Server Error" });
+    expect(second.headers.get("x-shared")).toBeNull();
+    expect(second.headers.getSetCookie()).toEqual([]);
+    expect(second.headers.get("access-control-allow-origin")).toBe("https://second.test");
+    expect(errors).toHaveBeenCalledTimes(1);
+    expect((errors.mock.calls[0]![0] as Error).message).toContain("build a new Response for each request");
+    expect([...shared.headers]).toEqual(initial);
+  });
+
+  it.each([204, 205, 304])("sends a lightweight %s Response with a body without the body or Content-Length", async (status) => {
+    class LightweightBodyless extends Response {
+      constructor() {
+        super(null, {
+          status,
+          headers: { "Content-Type": "text/plain", "Content-Length": "4" },
+        });
+        Object.defineProperty(this, Symbol("cache"), {
+          value: [status, "body", { "Content-Type": "text/plain", "Content-Length": "4" }],
+        });
+      }
+    }
+    const app = bootApp();
+    Route.api(defineApi({}), (r) => [
+      r.get("/target", () => new LightweightBodyless() as unknown as Response),
+    ]).mount(app);
+    const response = await app.request("/target");
+    expect(response.status).toBe(status);
+    expect(await response.text()).toBe("");
+    if (status !== 304) expect(response.headers.get("content-length")).toBeNull();
   });
 
   it("reads ctx.res lazily and hands a 0.5 middleware the real context Response", async () => {
