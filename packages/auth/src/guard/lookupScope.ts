@@ -1,0 +1,92 @@
+/**
+ * The query builder operations the guard uses: a TypeORM `SelectQueryBuilder`, or a test fixture with the same
+ * methods. `expressionMap.wheres` is the one TypeORM field read to keep a model's own conditions as one unit.
+ */
+export interface LookupQueryBuilder {
+  where(where: any, parameters?: Record<string, unknown>): any;
+  andWhere(where: any, parameters?: Record<string, unknown>): any;
+  expressionMap?: {
+    wheres?: unknown[];
+    parameters?: Record<string, unknown>;
+  };
+  getParameters?(): Record<string, unknown>;
+}
+
+export type LookupCondition =
+  | { kind: "fields"; fields: Record<string, unknown> }
+  | { kind: "sql"; sql: string; parameters?: Record<string, unknown> };
+
+/** The parameters the model's own query builder already holds, including its own named parameters. */
+const parametersOf = (builder: LookupQueryBuilder): Record<string, unknown> => {
+  if (typeof builder.getParameters === "function") {
+    try {
+      return builder.getParameters();
+    } catch {
+      // A fixture whose getParameters() throws still has its expression map, or no model parameters
+    }
+  }
+  return builder.expressionMap?.parameters ?? {};
+};
+
+/** Keeps the model's own WHERE clauses as one parenthesized condition before the lookup condition follows with AND. */
+const wrapModelScope = (builder: LookupQueryBuilder): boolean => {
+  const map = builder.expressionMap;
+  if (!map || !Array.isArray(map.wheres) || map.wheres.length === 0) return false;
+  const scope = map.wheres;
+  map.wheres = [{ type: "and", condition: { operator: "brackets", condition: scope } }];
+  return true;
+};
+
+/**
+ * Renames lookup SQL parameters whose name the model's own conditions already use, so the model's bound values keep
+ * their values. Names that do not collide stay as they are.
+ */
+const renameCollidingParameters = (
+  builder: LookupQueryBuilder,
+  sql: string,
+  parameters: Record<string, unknown> | undefined,
+): { sql: string; parameters: Record<string, unknown> | undefined } => {
+  if (!parameters) return { sql, parameters };
+  const taken = new Set(Object.keys(parametersOf(builder)));
+  const names = new Map<string, string>();
+  const renamed: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(parameters)) {
+    let name = key;
+    if (taken.has(name)) {
+      let suffix = 1;
+      while (taken.has(`${key}_${suffix}`)) suffix += 1;
+      name = `${key}_${suffix}`;
+    }
+    taken.add(name);
+    names.set(key, name);
+    renamed[name] = value;
+  }
+  const text = sql.replace(/(^|[^:]):([A-Za-z_][A-Za-z0-9_]*)/g, (match, prefix: string, key: string) => {
+    const name = names.get(key);
+    return name === undefined ? match : `${prefix}:${name}`;
+  });
+  return { sql: text, parameters: renamed };
+};
+
+/**
+ * Applies one lookup condition to the query builder the model set up: the model's own conditions stay one unit and the
+ * lookup fields follow with AND, with the model's parameters kept when a lookup parameter has the same name. A model
+ * without conditions keeps the plain `where()` SQL. Joins, `withDeleted()` and selects on the builder are untouched.
+ */
+export const applyLookupScope = <Q extends LookupQueryBuilder>(builder: Q, condition: LookupCondition): Q => {
+  if (condition.kind === "fields") {
+    if (wrapModelScope(builder)) {
+      builder.andWhere(condition.fields);
+    } else {
+      builder.where(condition.fields);
+    }
+    return builder;
+  }
+  const scoped = renameCollidingParameters(builder, condition.sql, condition.parameters);
+  if (wrapModelScope(builder)) {
+    builder.andWhere(scoped.sql, scoped.parameters);
+  } else {
+    builder.where(scoped.sql, scoped.parameters);
+  }
+  return builder;
+};

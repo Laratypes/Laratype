@@ -24,6 +24,8 @@ const repository = {
     ],
     relations: [],
     embeddeds: [],
+    getEntityIdMap: (row: { id?: unknown } | null | undefined) =>
+      row && row.id !== undefined ? { id: row.id } : undefined,
     findColumnWithPropertyName: (name: string) => (name === 'password' ? passwordColumn : undefined),
   },
 }

@@ -16,6 +16,14 @@ const keyTransformer = {
   from: (value: unknown) => String(value),
 }
 
+const codedTransformerError = Object.assign(new Error('key transformer failed'), { code: 'COLUMN_VALUE_TYPE' })
+const codedKeyTransformer = {
+  to: (_value: unknown) => {
+    throw codedTransformerError
+  },
+  from: (value: unknown) => String(value),
+}
+
 class PlainUser extends BaseEntity {
   declare id: number
   declare name: string
@@ -53,6 +61,11 @@ class TransformerUser extends Model {
 
 class BooleanUser extends Model {
   declare id: boolean
+  declare name: string
+}
+
+class CodedUser extends Model {
+  declare id: string
   declare name: string
 }
 
@@ -117,6 +130,15 @@ const schemas = [
     tableName: 'boolean_user',
     target: BooleanUser,
     columns: { id: { type: Boolean, primary: true }, name: { type: String } },
+  }),
+  new EntitySchema({
+    name: 'CodedUser',
+    tableName: 'coded_user',
+    target: CodedUser,
+    columns: {
+      id: { type: String, primary: true, transformer: codedKeyTransformer },
+      name: { type: String },
+    },
   }),
 ]
 
@@ -214,7 +236,7 @@ beforeAll(async () => {
   })
   await (dataSource as unknown as { buildMetadatas(): Promise<void> }).buildMetadatas()
   ;(dataSource as unknown as { createQueryRunner: () => unknown }).createQueryRunner = () => runner
-  for (const Provider of [PlainUser, CompositeUser, OverrideUser, IntUser, StringUser, TransformerUser, BooleanUser]) {
+  for (const Provider of [PlainUser, CompositeUser, OverrideUser, IntUser, StringUser, TransformerUser, BooleanUser, CodedUser]) {
     ;(Provider as unknown as { dataSource: DataSource }).dataSource = dataSource
   }
 })
@@ -227,7 +249,7 @@ beforeEach(() => {
   CustomLookupUser.findOneBy.mockClear()
   const container = new Container({ deps: depsRegistry })
   const registry = new ModelBindingRegistry()
-  registry.models = { PlainUser, CompositeUser, OverrideUser, IntUser, StringUser, TransformerUser, BooleanUser, CustomLookupUser }
+  registry.models = { PlainUser, CompositeUser, OverrideUser, IntUser, StringUser, TransformerUser, BooleanUser, CodedUser, CustomLookupUser }
   container.instance(ModelBindingRegistry, registry)
   Facade.setFacadeApplication(container)
 })
@@ -409,6 +431,19 @@ describe('TokenGuard.verify() lookups over real TypeORM metadata (A10)', () => {
       expect(CustomLookupUser.findOneBy).toHaveBeenCalledWith({ id: 7 })
       expect(CustomLookupUser.findOneBy).toHaveBeenCalledTimes(1)
       if (found.record) expect(found.record.save).toHaveBeenCalledOnce()
+    }
+  })
+
+  it('passes a column transformer error through unchanged whatever its code is', async () => {
+    for (const viaRecord of [false, true]) {
+      queries.length = 0
+      const tokenRecordForTest = viaRecord ? tokenRecord(CodedUser.name, 7) : undefined
+      const token = signToken(7, CodedUser.name)
+      await expect(
+        guardFor(CodedUser, tokenRecordForTest?.tokenModel).verify(token),
+      ).rejects.toBe(codedTransformerError)
+      expect((codedTransformerError as { code?: unknown }).code).toBe('COLUMN_VALUE_TYPE')
+      if (tokenRecordForTest) expect(tokenRecordForTest.record.save).not.toHaveBeenCalled()
     }
   })
 
