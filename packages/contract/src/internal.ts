@@ -146,14 +146,17 @@ const routeRegexBraceIssue = (pattern: string): string | undefined => {
 /** A named group, named backreference or numbered backreference in a param regex. */
 const PARAM_REGEX_GROUP = /\(\?<(?![=!])[^>]*>|\\k(?:<[^>]*>)?|\\[1-9]/;
 
+/** Text a param name or regex must not contain: "#" or "@" followed by a digit, or by a backslash and a digit. */
+const PARAM_MARKER = /[#@]\\?[0-9]/;
+
 /** Why a param's regex text is refused, without naming the route or the param. */
 const paramRegexIssue = (pattern: string): string | undefined => {
   if (pattern.includes("$")) {
     return `the regex ${JSON.stringify(pattern)} contains "$"; a param regex always matches the whole segment, so "$" is not needed; write "\\x24" for a literal dollar`;
   }
-  const marker = /[#@][0-9]/.exec(pattern);
+  const marker = PARAM_MARKER.exec(pattern);
   if (marker !== null) {
-    return `the regex ${JSON.stringify(pattern)} contains ${JSON.stringify(marker[0])}; a param regex must not contain "#" or "@" followed by a digit`;
+    return `the regex ${JSON.stringify(pattern)} contains ${JSON.stringify(marker[0])}; a param regex must not contain "#" or "@" followed by a digit, or by a backslash and a digit`;
   }
   if (pattern === "") return "the regex is empty; write a regex between the braces";
   try {
@@ -217,9 +220,9 @@ export const routePathIssue = (path: string): string | undefined => {
   });
   for (const { segment, param } of parsed) {
     if (param !== undefined) {
-      const nameMarker = /[#@][0-9]/.exec(param.name);
+      const nameMarker = PARAM_MARKER.exec(param.name);
       if (nameMarker !== null) {
-        return `param ${JSON.stringify(param.name)}: the name contains ${JSON.stringify(nameMarker[0])}; a param name must not contain "#" or "@" followed by a digit`;
+        return `param ${JSON.stringify(param.name)}: the name contains ${JSON.stringify(nameMarker[0])}; a param name must not contain "#" or "@" followed by a digit, or by a backslash and a digit`;
       }
       if (param.regex === undefined) continue;
       if (optionalPath && param.regex.includes("/")) {

@@ -42,7 +42,7 @@ describe('route path check', () => {
       const pattern = path.slice(path.indexOf('{') + 1, -1)
       endpointRefuses(
         path,
-        `param "p": the regex ${JSON.stringify(pattern)} contains ${JSON.stringify(token)}; a param regex must not contain "#" or "@" followed by a digit`,
+        `param "p": the regex ${JSON.stringify(pattern)} contains ${JSON.stringify(token)}; a param regex must not contain "#" or "@" followed by a digit, or by a backslash and a digit`,
       )
     }
   })
@@ -57,10 +57,30 @@ describe('route path check', () => {
     ] as const) {
       endpointRefuses(
         path,
-        `param ${JSON.stringify(name)}: the name contains ${JSON.stringify(token)}; a param name must not contain "#" or "@" followed by a digit`,
+        `param ${JSON.stringify(name)}: the name contains ${JSON.stringify(token)}; a param name must not contain "#" or "@" followed by a digit, or by a backslash and a digit`,
       )
     }
     for (const path of ['/api/:id', '/api/:id#x/:b', '/api/:a@b/:c']) {
+      expect(() => get(path), path).not.toThrow()
+    }
+  })
+
+  it('refuses # or @ followed by a backslash and a digit, at definition and in defineApi', () => {
+    const contract = defineContract()({ index: endpoint.get('/') })
+    const nameRule = 'a param name must not contain "#" or "@" followed by a digit, or by a backslash and a digit'
+    const regexRule = 'a param regex must not contain "#" or "@" followed by a digit, or by a backslash and a digit'
+    for (const [path, detail] of [
+      [String.raw`/:a{1}/:@\0(`, String.raw`param "@\\0(": the name contains "@\\0"; ${nameRule}`],
+      [String.raw`/:a{[0-9]+}/:b@\0`, String.raw`param "b@\\0": the name contains "@\\0"; ${nameRule}`],
+      [String.raw`/:a{[0-9]+}/:b{y@\0}`, String.raw`param "b": the regex "y@\\0" contains "@\\0"; ${regexRule}`],
+      [String.raw`/x/:p{a#\1}`, String.raw`param "p": the regex "a#\\1" contains "#\\1"; ${regexRule}`],
+    ] as const) {
+      endpointRefuses(path, detail)
+      expect(() => defineApi({ users: { contract, path, scopes: [] } } as never), path).toThrow(
+        `[@laratype/contract] defineApi: "users": route ${JSON.stringify(path)}: ${detail}`,
+      )
+    }
+    for (const path of [String.raw`/x/:p{[a-z]+@\d+}`, String.raw`/x/:p{@\w+}`, '/x/:id@']) {
       expect(() => get(path), path).not.toThrow()
     }
   })

@@ -164,6 +164,50 @@ describe('route path refusal', () => {
     )
   })
 
+  it('refuses # or @ followed by a backslash and a digit at Route.api and 0.5 registration', () => {
+    const rule = 'followed by a digit, or by a backslash and a digit'
+    for (const [path, detail] of [
+      [
+        String.raw`/:a{1}/:@\0(`,
+        String.raw`param "@\\0(": the name contains "@\\0"; a param name must not contain "#" or "@" ${rule}`,
+      ],
+      [
+        String.raw`/:a{[0-9]+}/:b@\0`,
+        String.raw`param "b@\\0": the name contains "@\\0"; a param name must not contain "#" or "@" ${rule}`,
+      ],
+      [
+        String.raw`/:a{[0-9]+}/:b{y@\0}`,
+        String.raw`param "b": the regex "y@\\0" contains "@\\0"; a param regex must not contain "#" or "@" ${rule}`,
+      ],
+    ] as const) {
+      expect(() =>
+        Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get(path, () => 'bad')]),
+      ).toThrow(`[@laratype/http] Route.api: r.get('${path}'): ${detail}`)
+      expect(() =>
+        defineRouteGroup('', { path, method: 'get', controller: [LegacyController, 'show'] } as never, {
+          apps: new Hono(),
+        } as never),
+      ).toThrow(`[@laratype/http] route GET ${JSON.stringify(path)}: ${detail}`)
+    }
+  })
+
+  it('serves "@" not followed by a digit or a backslash and a digit, on RegExpRouter', async () => {
+    for (const [path, url, params] of [
+      [String.raw`/api/m/:p{[a-z]+@\d+}`, '/api/m/abc@12', { p: 'abc@12' }],
+      [String.raw`/api/w/:p{@\w+}`, '/api/w/@abc', { p: '@abc' }],
+      ['/api/n/:id@', '/api/n/x', { 'id@': 'x' }],
+    ] as const) {
+      const app = new Hono()
+      Route.api(pingTree, (r) => [
+        r.contract(ping, PingController as never),
+        r.post('/api/static', () => 'ok'),
+        r.get(path, (_req, params) => ({ params })),
+      ]).mount(app)
+      expect(await (await app.request(url)).json(), path).toEqual({ params })
+      expect(app.router.name, path).toContain('RegExpRouter')
+    }
+  })
+
   it('checks the leading slash of a 0.5 route path as registered', () => {
     const app = new Hono()
     expect(() =>
@@ -181,7 +225,7 @@ describe('route path refusal', () => {
         apps: app,
       } as never),
     ).toThrow(
-      '[@laratype/http] route GET "/:a#0": param "a#0": the name contains "#0"; a param name must not contain "#" or "@" followed by a digit',
+      '[@laratype/http] route GET "/:a#0": param "a#0": the name contains "#0"; a param name must not contain "#" or "@" followed by a digit, or by a backslash and a digit',
     )
   })
 
@@ -554,6 +598,7 @@ const generatedPatterns: ReadonlyArray<(rng: () => number) => { readonly pattern
   () => ({ pattern: '(?<n>a)', sample: 'a' }),
   () => ({ pattern: String.raw`a\1`, sample: 'a' }),
   () => ({ pattern: String.raw`a{2}/x`, sample: 'aa/x' }),
+  ...['@\\0', '@\\1', '#\\0'].map((token) => () => ({ pattern: `y${token}`, sample: 'y' })),
 ]
 
 const generateApp = (rng: () => number, maxRoutes: number) => {
@@ -655,11 +700,12 @@ describe('seeded route matching property (both routers)', () => {
 })
 
 const rawAlphabet = ":{}()[]|?*+.\\/#@^$&'`<>,=!-0123456789abcdefghijklmnopqrstuvwxyz"
+const rawTokens: readonly string[] = [...rawAlphabet, '@\\0', '@\\1', '#\\0']
 
 const randomRawText = (rng: () => number, min: number, max: number) => {
   const length = min + Math.floor(rng() * (max - min + 1))
   let text = ''
-  for (let index = 0; index < length; index++) text += rawAlphabet[Math.floor(rng() * rawAlphabet.length)]
+  for (let index = 0; index < length; index++) text += rawTokens[Math.floor(rng() * rawTokens.length)]
   return text
 }
 
@@ -703,7 +749,7 @@ const generateRawRoutePath = (rng: () => number) => {
     const insertions = 1 + Math.floor(rng() * 2)
     for (let count = 0; count < insertions; count++) {
       const at = Math.floor(rng() * (path.length + 1))
-      path = path.slice(0, at) + rawAlphabet[Math.floor(rng() * rawAlphabet.length)] + path.slice(at)
+      path = path.slice(0, at) + rawTokens[Math.floor(rng() * rawTokens.length)] + path.slice(at)
     }
     return path
   }
