@@ -393,7 +393,7 @@ describe('r.contract() options', () => {
   it('a non-enumerable own option key is checked like any other', () => {
     const options = Object.defineProperty({}, 'endpoint', { value: { destroy: (r: EndpointRouteBuilder) => r.middleware(Audit) } })
     expect(() => Route.api(postsApi, (r) => [r.contract(posts, PostController, options as never)])).toThrow(
-      'contract "posts": r.contract() options must be { policy?, endpoints? }, not options.endpoint',
+      'contract "posts": r.contract() options must be { policy?, bodyLimit?, endpoints? }, not options.endpoint',
     )
   })
 
@@ -506,7 +506,7 @@ describe('r.contract() options', () => {
   it('an unknown option key is an error', () => {
     const options = { endpoint: { destroy: (r: EndpointRouteBuilder) => r.middleware(Audit) } }
     expect(() => Route.api(postsApi, (r) => [r.contract(posts, PostController, options as never)])).toThrow(
-      '[@laratype/http] Route.api: contract "posts": r.contract() options must be { policy?, endpoints? }, not options.endpoint',
+      '[@laratype/http] Route.api: contract "posts": r.contract() options must be { policy?, bodyLimit?, endpoints? }, not options.endpoint',
     )
   })
 

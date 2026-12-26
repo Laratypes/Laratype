@@ -21,6 +21,8 @@ import type {
   MountedContract,
   MountedRoute,
   MountedScope,
+  ResolvedBodyLimit,
+  RouteBodyLimit,
   RouteEntry,
   ScopeRouteOptions,
   UnenforcedCap,
@@ -34,6 +36,7 @@ import { contractAuth } from "./contractAuth";
 import { contractPolicies } from "./contractPolicies";
 import type { ContractPolicyChecks } from "./contractPolicies";
 import { registerRoutes } from "../routeUrl";
+import { resolveAppBodyLimitAtBoot, routeCapOf } from "../../request/bodyLimit";
 
 /** A 0.5 `Middleware` class (or a constructable function) or a `defineMiddleware()` value; anything else fails the request. */
 const checkMiddleware = (middleware: unknown): void => {
@@ -74,11 +77,14 @@ class RouteBuilder {
     readonly implicitBinding: boolean = true,
     /** `.scopeBindings()` (H14 #163): the contracts mounted here resolve a child model through its parent. */
     readonly scopedBindings: boolean = false,
+    /** The endpoint callback's `r.bodyLimit()` value, copied at the call, and how many times it was called (H48 #382). */
+    readonly bodyLimitOption: unknown = undefined,
+    readonly bodyLimitCalls: number = 0,
   ) {}
 
   middleware(...middleware: MiddlewareItem[]) {
     middleware.forEach(checkMiddleware);
-    return new RouteBuilder([...this.stack, ...middleware], this.entries, this.bindings, this.interceptors, this.implicitBinding, this.scopedBindings);
+    return new RouteBuilder([...this.stack, ...middleware], this.entries, this.bindings, this.interceptors, this.implicitBinding, this.scopedBindings, this.bodyLimitOption, this.bodyLimitCalls);
   }
 
   /** Drops every middleware of `middleware` from the stack: the same value only, as in the 0.5 `withoutMiddleware`. */
@@ -90,13 +96,15 @@ class RouteBuilder {
       this.interceptors,
       this.implicitBinding,
       this.scopedBindings,
+      this.bodyLimitOption,
+      this.bodyLimitCalls,
     );
   }
 
   /** Interceptors around the handlers of what this builder mounts (H11 #138): first registered is outermost. */
   interceptor(...interceptors: AnyInterceptor[]) {
     interceptors.forEach(checkInterceptor);
-    return new RouteBuilder(this.stack, this.entries, this.bindings, [...this.interceptors, ...interceptors], this.implicitBinding, this.scopedBindings);
+    return new RouteBuilder(this.stack, this.entries, this.bindings, [...this.interceptors, ...interceptors], this.implicitBinding, this.scopedBindings, this.bodyLimitOption, this.bodyLimitCalls);
   }
 
   /** Binds path params for what this builder mounts (H7 #118): a later call wins a key it binds again. */
@@ -104,17 +112,22 @@ class RouteBuilder {
     // The checked snapshot is what the builder keeps: a getter or a Proxy that answers another binder on a second read
     // cannot store something the check never saw, and a key the check read is never dropped (H7 #118 follow-up)
     const checked = copyBindingMap(bindings);
-    return new RouteBuilder(this.stack, this.entries, Object.freeze({ ...this.bindings, ...checked }), this.interceptors, this.implicitBinding, this.scopedBindings);
+    return new RouteBuilder(this.stack, this.entries, Object.freeze({ ...this.bindings, ...checked }), this.interceptors, this.implicitBinding, this.scopedBindings, this.bodyLimitOption, this.bodyLimitCalls);
   }
 
   /** The contracts mounted from the returned builder bind no registered model (H14 #163): a param stays a string. */
   withoutImplicitBinding() {
-    return new RouteBuilder(this.stack, this.entries, this.bindings, this.interceptors, false, this.scopedBindings);
+    return new RouteBuilder(this.stack, this.entries, this.bindings, this.interceptors, false, this.scopedBindings, this.bodyLimitOption, this.bodyLimitCalls);
   }
 
   /** The contracts mounted from the returned builder resolve each child model through its parent (H14 #163). */
   scopeBindings() {
-    return new RouteBuilder(this.stack, this.entries, this.bindings, this.interceptors, this.implicitBinding, true);
+    return new RouteBuilder(this.stack, this.entries, this.bindings, this.interceptors, this.implicitBinding, true, this.bodyLimitOption, this.bodyLimitCalls);
+  }
+
+  /** One endpoint's body limit override (H48 #382): chainable with the other endpoint callback methods. */
+  bodyLimit(limit: RouteBodyLimit) {
+    return new RouteBuilder(this.stack, this.entries, this.bindings, this.interceptors, this.implicitBinding, this.scopedBindings, copyBodyLimitMap(limit), this.bodyLimitCalls + 1);
   }
 
   contract(contract: object, controller: ControllerClass, options?: ContractRouteOptions<object>): MountedContract<object> {
@@ -220,6 +233,80 @@ const plainIssue = (label: string, value: object): string | undefined => {
   return undefined;
 };
 
+/** The kinds of `http.bodyLimit` and of a route's body limit (H48 #382). */
+const BODY_LIMIT_KINDS = ["json", "form", "multipart"] as const;
+const BODY_LIMIT_KEYS: ReadonlySet<string> = new Set(BODY_LIMIT_KINDS);
+
+/**
+ * The declared, validated per-kind caps of each planned route, before mount resolves them against the app caps: a
+ * route's `Route.api()` usually runs at module import, before `ConfigLoadServiceProvider` loads the config (H48 #382).
+ */
+const DECLARED_BODY_LIMITS = new WeakMap<RouteEntry, RouteBodyLimit>();
+
+/**
+ * A frozen, null-prototype copy of a body-limit map's own keys, each read once. A value that is not a plain object is
+ * returned as is, so `validateBodyLimitMap()` refuses it at boot with the map's own message.
+ */
+const copyBodyLimitMap = (value: unknown): unknown => {
+  if (!isObject(value) || Array.isArray(value)) return value;
+  const proto: unknown = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return value;
+  for (const key in value) if (!Object.hasOwn(value, key)) return value;
+  return Object.freeze(frozenCopy(value));
+};
+
+/**
+ * Validates a route body-limit map (docs/v1/http.md › Default body limit › Per-route body limit): a plain object of
+ * json, form and multipart caps, each a finite, positive, safe integer; an empty map is allowed and changes nothing.
+ * `at` names the declaration in the diagnostic (the contract for `r.contract()`'s `bodyLimit`, the route and endpoint
+ * for an `endpoints` callback's `r.bodyLimit()`).
+ */
+const validateBodyLimitMap = (value: unknown, at: string): RouteBodyLimit => {
+  if (!isObject(value) || Array.isArray(value)) {
+    fail(`${at} must be a plain object of { json?, form?, multipart? } byte caps`);
+  }
+  const map = value as Record<string, unknown>;
+  const proto: unknown = Object.getPrototypeOf(map);
+  if (proto !== Object.prototype && proto !== null) {
+    fail(`${at} must have Object.prototype or null as its prototype, not a class instance or an Object.create(base) object`);
+  }
+  for (const key in map) {
+    if (!Object.hasOwn(map, key)) fail(`${at}.${key} is inherited: ${at} must have own keys only`);
+  }
+  for (const key of Object.keys(map)) {
+    if (!BODY_LIMIT_KEYS.has(key)) fail(`${at} has an unknown key ${JSON.stringify(key)} (keys: json, form, multipart)`);
+    const cap = map[key];
+    if (typeof cap !== "number" || !Number.isSafeInteger(cap) || cap <= 0) {
+      fail(`${at}.${key} must be a finite positive safe integer, got ${describeValue(cap)}`);
+    }
+  }
+  return map as RouteBodyLimit;
+};
+
+/** Resolves the route's declared caps over the app's: a kind the route does not set keeps the app's value. */
+const resolveRouteBodyLimit = (declared: RouteBodyLimit, app: ResolvedBodyLimit): ResolvedBodyLimit | undefined => {
+  const resolved: ResolvedBodyLimit = {
+    json: routeCapOf(declared.json, app.json),
+    form: routeCapOf(declared.form, app.form),
+    multipart: routeCapOf(declared.multipart, app.multipart),
+  };
+  return BODY_LIMIT_KINDS.some((kind) => resolved[kind] !== app[kind]) ? Object.freeze(resolved) : undefined;
+};
+
+/** Merges a contract's and an endpoint's body-limit maps per kind: an endpoint value wins, a missing one keeps the contract's. */
+const mergeRouteBodyLimit = (
+  contract: RouteBodyLimit | undefined,
+  endpoint: RouteBodyLimit | undefined,
+): RouteBodyLimit | undefined => {
+  if (contract === undefined && endpoint === undefined) return undefined;
+  const merged: Record<string, number> = {};
+  for (const kind of BODY_LIMIT_KINDS) {
+    const cap = endpoint?.[kind] ?? contract?.[kind];
+    if (cap !== undefined) merged[kind] = cap;
+  }
+  return Object.keys(merged).length === 0 ? undefined : (Object.freeze(merged) as RouteBodyLimit);
+};
+
 /**
  * Frozen copies of `r.contract()` options and their `endpoints` map, each key read once, with the `plainIssue` of the
  * originals. Anything else is returned as is, for `checkOptions` to report.
@@ -228,6 +315,7 @@ const copyOptions = (options: unknown): { copy: ContractRouteOptions<object> | u
   if (!isObject(options)) return { copy: options as ContractRouteOptions<object> | undefined, issue: undefined };
   let issue = plainIssue("options", options);
   const copy = frozenCopy(options, (key, item) => {
+    if (key === "bodyLimit") return copyBodyLimitMap(item);
     if (key !== "endpoints" || !isObject(item)) return item;
     issue ??= plainIssue("endpoints", item);
     return Object.freeze(frozenCopy(item));
@@ -401,11 +489,12 @@ const plan = (api: unknown, entries: readonly TreeEntry[], items: readonly ApiRo
       );
     }
     const endpointHooks = endpointPipeline(mounted.options, key, route.name);
+    const declaredBodyLimit = mergeRouteBodyLimit(mounted.options?.bodyLimit, endpointHooks.bodyLimit);
     const scopeItems = entry.scopes.map(({ dir }) => scopes.get(dir)).filter((s): s is MountedScope => s !== undefined);
     const implicitBindings = mounted.implicitBinding === false ? [] : implicitParamNames(route.path, modelKeys);
     const scopedBindings = mounted.scopedBindings === true;
     checkScopeBindings(name, scopeItems, mounted, route.path);
-    return Object.freeze({
+    const planned = Object.freeze({
       ...route,
       controller: Object.freeze([mounted.controller, key] as const),
       // One builder can mount a scope and a contract: each middleware runs once, at its first position
@@ -420,7 +509,9 @@ const plan = (api: unknown, entries: readonly TreeEntry[], items: readonly ApiRo
       scopedBindings,
       unenforced: unenforcedCaps(route),
       domain: undefined,
-    });
+    }) as RouteEntry;
+    if (declaredBodyLimit !== undefined) DECLARED_BODY_LIMITS.set(planned, declaredBodyLimit);
+    return planned;
   });
   checkBindingKeys(routes, byName, contracts, scopes);
   checkSameRoutes(routes, adHoc);
@@ -861,11 +952,12 @@ const adHocEntry = (item: MountedRoute): AdHocRouteEntry =>
  */
 const checkOptions = (names: readonly string[], contract: object, options: ContractRouteOptions<object> | undefined) => {
   const at = `contract "${names.join('", "')}"`;
-  if (options !== undefined && (typeof options !== "object" || options === null)) fail(`${at}: r.contract() options must be { policy?, endpoints? }`);
+  if (options !== undefined && (typeof options !== "object" || options === null)) fail(`${at}: r.contract() options must be { policy?, bodyLimit?, endpoints? }`);
   // A misspelled key (`endpoint`) would drop its middleware silently, as an inherited one would
-  const unknown = options === undefined ? undefined : Object.keys(options).find((key) => key !== "policy" && key !== "endpoints");
-  if (unknown !== undefined) fail(`${at}: r.contract() options must be { policy?, endpoints? }, not options.${unknown}`);
+  const unknown = options === undefined ? undefined : Object.keys(options).find((key) => key !== "policy" && key !== "bodyLimit" && key !== "endpoints");
+  if (unknown !== undefined) fail(`${at}: r.contract() options must be { policy?, bodyLimit?, endpoints? }, not options.${unknown}`);
   if (options?.policy !== undefined && typeof options.policy !== "function") fail(`${at}: { policy } must be a policy class`);
+  if (options?.bodyLimit !== undefined) validateBodyLimitMap(options.bodyLimit, `${at}: { bodyLimit }`);
   // As the route proof does, and as a scope with `authorize` needs its r.scope() policy: an endpoint with its own
   // .authorize() needs the contract's policy. This fires when the flag is true at runtime; the route proof is stricter on
   // purpose and wants a policy for any boolean `.authorize(flag)`. Its methods are the type check's; the kernel runs it
@@ -900,20 +992,25 @@ const isCallback = (value: unknown) => {
   return rest.startsWith("(");
 };
 
-/** The middleware and interceptors of one endpoint's `endpoints` callback, run on a fresh builder. */
+/** The middleware, interceptors and body limit of one endpoint's `endpoints` callback, run on a fresh builder. */
 const endpointPipeline = (
   options: ContractRouteOptions<object> | undefined,
   key: string,
   name: string,
-): { middleware: readonly MiddlewareItem[]; interceptors: readonly AnyInterceptor[] } => {
-  const empty = { middleware: [] as const, interceptors: [] as const };
+): { middleware: readonly MiddlewareItem[]; interceptors: readonly AnyInterceptor[]; bodyLimit: RouteBodyLimit | undefined } => {
+  const empty = { middleware: [] as const, interceptors: [] as const, bodyLimit: undefined };
   const endpoints = options?.endpoints as Record<string, (r: RouteBuilder) => unknown> | undefined;
   // Own keys only: an endpoint named toString must not pick up Object.prototype.toString
   if (endpoints === undefined || !Object.hasOwn(endpoints, key)) return empty;
   const callback = endpoints[key]!;
   const built = callback(new RouteBuilder());
   if (!(built instanceof RouteBuilder)) fail(`${name}: endpoints.${key} must return the builder it gets, (r) => r.middleware(...)`);
-  return { middleware: (built as RouteBuilder).stack, interceptors: (built as RouteBuilder).interceptors };
+  const builder = built as RouteBuilder;
+  if (builder.bodyLimitCalls > 1) fail(`${name}: endpoints.${key} called r.bodyLimit() twice: merge them into one call`);
+  const bodyLimit = builder.bodyLimitCalls === 0
+    ? undefined
+    : validateBodyLimitMap(builder.bodyLimitOption, `${name}: endpoints.${key} r.bodyLimit()`);
+  return { middleware: builder.stack, interceptors: builder.interceptors, bodyLimit };
 };
 
 /**
@@ -1197,6 +1294,7 @@ const routeParams = (
     bindings: route.bindings,
     implicitBindings: route.implicitBindings,
     scopedBindings: route.scopedBindings,
+    ...(route.bodyLimit === undefined ? {} : { bodyLimit: route.bodyLimit }),
     ...(checks === undefined ? {} : { authorization: routeAuthorization(route, checks) }),
   };
 };
@@ -1209,22 +1307,31 @@ const routeParams = (
 export class ApiRoutes<A = unknown, M extends readonly ApiRouteItem[] = readonly ApiRouteItem[]> {
   /** @internal Phantom: the API tree and the mounted items, read by `RouteName` / `RouteParamsOf`. */
   declare readonly __type: { readonly api: A; readonly items: M };
-  /** One entry per contract route, depth-first in tree order. */
-  public readonly routes: readonly RouteEntry[];
+  private currentRoutes: readonly RouteEntry[];
+  /** One entry per contract route, depth-first in tree order; body limits resolve against the config at `mount()`. */
+  public get routes(): readonly RouteEntry[] {
+    return this.currentRoutes;
+  }
   /** The ad-hoc routes (`r.get()`, ...), in callback order. They have no contract, so they are not in `routes`. */
   public readonly adHoc: readonly AdHocRouteEntry[];
 
   /** Built by `Route.api()` only: `@laratype/http` exports the type, not the constructor. */
   constructor(routes: readonly RouteEntry[], adHoc: readonly AdHocRouteEntry[]) {
-    this.routes = Object.freeze([...routes]);
+    this.currentRoutes = Object.freeze([...routes]);
     this.adHoc = Object.freeze([...adHoc]);
   }
 
   /** Serves these routes on `domain` only (the request port is ignored). Other hosts fall through to the next route. */
   domain(domain: string): ApiRoutes<A, M> {
     const host = checkDomain(domain);
+    const routes = this.routes.map((route) => {
+      const copy = Object.freeze({ ...route, domain: host }) as RouteEntry;
+      const declared = DECLARED_BODY_LIMITS.get(route);
+      if (declared !== undefined) DECLARED_BODY_LIMITS.set(copy, declared);
+      return copy;
+    });
     return new ApiRoutes<A, M>(
-      this.routes.map((route) => Object.freeze({ ...route, domain: host })),
+      routes,
       this.adHoc.map((route) => Object.freeze({ ...route, domain: host })),
     );
   }
@@ -1234,6 +1341,7 @@ export class ApiRoutes<A = unknown, M extends readonly ApiRouteItem[] = readonly
    * matches in registration order, so routes are registered by specificity (`registrationOrder`), not in tree order.
    */
   mount(app: Hono): (RouteEntry | AdHocRouteEntry)[] {
+    this.resolveBodyLimits();
     warnUnenforced(this.routes);
     // The auth factory @laratype/auth registers on import (A2 #120). Read once: the slot is untrusted (a value that
     // is not a function is "not imported"), and every route with a resolved auth fails mount() without it.
@@ -1267,6 +1375,28 @@ export class ApiRoutes<A = unknown, M extends readonly ApiRouteItem[] = readonly
     });
     for (const [route, handle] of handlers) app.on(route.method.toUpperCase(), route.path, handle);
     return [...this.routes, ...this.adHoc];
+  }
+
+  /**
+   * Resolves each route's declared body caps against the app caps once, when the routes are mounted, after the config
+   * is loaded (H48 #382): `RouteEntry.bodyLimit`, the request path and `sauf route:list` all read this resolved value.
+   * A route with no declared cap needs no config. A missing config store throws instead of freezing defaults into it.
+   */
+  private resolveBodyLimits(): void {
+    let appLimits: ResolvedBodyLimit | undefined;
+    let changed = false;
+    const routes = this.routes.map((route) => {
+      const declared = DECLARED_BODY_LIMITS.get(route);
+      if (declared === undefined) return route;
+      appLimits ??= resolveAppBodyLimitAtBoot();
+      const resolved = resolveRouteBodyLimit(declared, appLimits);
+      const { bodyLimit: _previous, ...rest } = route;
+      const next = Object.freeze({ ...rest, ...(resolved === undefined ? {} : { bodyLimit: resolved }) }) as RouteEntry;
+      DECLARED_BODY_LIMITS.set(next, declared);
+      changed = true;
+      return next;
+    });
+    if (changed) this.currentRoutes = Object.freeze(routes);
   }
 }
 

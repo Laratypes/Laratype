@@ -1,6 +1,7 @@
 import { HTTPException } from "hono/http-exception";
 import type { HonoRequest } from "hono/request";
 import { config } from "@laratype/core";
+import type { ResolvedBodyLimit } from "../routing/api/types";
 import { bodyCacheOf } from "./bodyCache";
 import type { BodyCache } from "./bodyCache";
 
@@ -102,15 +103,12 @@ const mediaTypeOf = (contentType: string | undefined): MediaType | undefined => 
   return undefined;
 };
 
-/** The caps in force: the configured value, else the built-in default, per media type; `undefined` is no cap. */
-type Limits = Partial<Record<MediaType, number>>;
-
 /**
  * A configured cap: a finite byte count of 0 or more, `false` for no cap. Any other value (a string, a negative
  * number, `NaN`) is ignored and the built-in default stays, so a typo never removes the cap.
  */
-const capOf = (value: unknown, fallback: number): number | undefined =>
-  value === false ? undefined : (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback);
+const capOf = (value: unknown, fallback: number): number | false =>
+  value === false ? false : (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback);
 
 /**
  * `config()` types its path against the app's `Register` config interface. The framework reads an optional key no app
@@ -130,17 +128,82 @@ const configuredLimits = (): unknown => {
   }
 };
 
-/** The caps in force: the configured value, else the built-in default, per media type. */
-const resolveLimits = (): Limits => {
-  const configured = configuredLimits();
-  // `bodyLimit: false` disables all three caps; a value that is not an object leaves every default in place
-  if (configured === false) return {};
+/**
+ * The app's caps in force: the configured value, else the built-in default, per media type; `false` is no cap.
+ * `bodyLimit: false` disables all three caps; a value that is not an object leaves every default in place.
+ */
+const limitsOf = (configured: unknown): ResolvedBodyLimit => {
+  if (configured === false) return { json: false, form: false, multipart: false };
   const values = configured !== null && typeof configured === "object" ? (configured as Record<string, unknown>) : {};
   return {
     json: capOf(values.json, BODY_LIMIT_DEFAULTS.json),
     form: capOf(values.form, BODY_LIMIT_DEFAULTS.form),
     multipart: capOf(values.multipart, BODY_LIMIT_DEFAULTS.multipart),
   };
+};
+
+/** The app caps at request time: without a config store yet (a bare kernel in a test) the built-in defaults apply. */
+export const resolveAppBodyLimit = (): ResolvedBodyLimit => limitsOf(configuredLimits());
+
+/**
+ * The app caps at route mount, after the config is loaded: a config store that is still missing throws the config
+ * error instead of freezing built-in defaults into the route (H48 #382).
+ */
+export const resolveAppBodyLimitAtBoot = (): ResolvedBodyLimit => limitsOf(readConfig("http.bodyLimit"));
+
+/**
+ * A route cap is a finite number or `false`: any other value, `undefined` included, falls back to the app cap so an
+ * invalid or missing route entry can never remove the cap.
+ */
+export const routeCapOf = (value: unknown, appCap: number | false): number | false =>
+  value === false || (typeof value === "number" && Number.isFinite(value)) ? value : appCap;
+
+/** Whether a route raises any kind above the app cap: such a route defers its read to the `request` step. */
+export const routeRaisesBodyLimit = (route: ResolvedBodyLimit, app: ResolvedBodyLimit = resolveAppBodyLimit()): boolean =>
+  (["json", "form", "multipart"] as const).some((kind) => {
+    const appCap = app[kind];
+    const routeCap = routeCapOf(route[kind], appCap);
+    // An app cap of `false` has no limit to raise above: any route value is a lowering there (docs/v1/http.md)
+    return appCap !== false && routeCap !== false && routeCap > appCap;
+  });
+
+export interface BodyLimitReadOptions {
+  /** The route's resolved caps, when it overrides the app value. */
+  readonly route?: ResolvedBodyLimit;
+  /** `route`: use the route cap as it is; `min` (any read outside the request step's own read): the smaller cap. */
+  readonly mode?: "route" | "min";
+}
+
+/** The smaller of two caps, where `false` is no cap at all. */
+const minCap = (left: number | false, right: number | false): number | false => {
+  if (left === false) return right;
+  if (right === false) return left;
+  return Math.min(left, right);
+};
+
+/** The cap that applies to a media type: the app cap, or the route's in `route` mode or the smaller one in `min` mode. */
+const capOfKind = (kind: MediaType, options: BodyLimitReadOptions | undefined): number | false => {
+  const appCap = resolveAppBodyLimit()[kind];
+  if (options?.route === undefined) return appCap;
+  // An invalid or undefined route kind falls back to the app cap in both modes; it is never "no cap"
+  const routeCap = routeCapOf(options.route[kind], appCap);
+  return options.mode === "route" ? routeCap : minCap(routeCap, appCap);
+};
+
+/**
+ * Whether Hono's body cache is already filled: an earlier middleware read the body through one of Hono's readers or
+ * parsed it as a form. A raised route checks this at the start of the `request` step, so a body cached before then is
+ * measured against the smaller of the route's and the app's cap.
+ */
+export const hasCachedBody = (request: HonoRequest): boolean => {
+  const cache = bodyCacheOf(request);
+  return (
+    cache.arrayBuffer !== undefined ||
+    cache.blob !== undefined ||
+    cache.text !== undefined ||
+    cache.formData !== undefined ||
+    cache.parsedBody !== undefined
+  );
 };
 
 const PAYLOAD_TOO_LARGE = Symbol.for("laratype.http.payloadTooLarge");
@@ -158,19 +221,21 @@ const payloadTooLarge = (): HTTPException => {
 export const isPayloadTooLarge = (error: unknown): boolean =>
   typeof error === "object" && error !== null && (error as Record<symbol, unknown>)[PAYLOAD_TOO_LARGE] === true;
 
+/** Whether a cache entry is a promise that has not settled yet, settled to a value, or failed: failures are left to the read. */
+const settle = async <T>(value: Promise<T> | T): Promise<T | undefined> => {
+  try {
+    return await value;
+  } catch {
+    return undefined;
+  }
+};
+
 /**
  * The size of a body an earlier middleware already read through Hono's cache. A rejection is left to the read itself:
- * a `BodyLimitError` must reach `bodyLimit`'s handler, and a malformed body its 400. A cached `FormData` or parsed
- * fields are not measured: their bytes are already gone and spent. `undefined` when the cache holds no bytes.
+ * a `BodyLimitError` must reach `bodyLimit`'s handler, and a malformed body its 400. `undefined` when the cache holds
+ * no bytes or text.
  */
 const cachedBytes = async (cache: BodyCache): Promise<number | undefined> => {
-  const settle = async <T>(value: Promise<T>): Promise<T | undefined> => {
-    try {
-      return await value;
-    } catch {
-      return undefined;
-    }
-  };
   if (cache.arrayBuffer !== undefined) return (await settle(cache.arrayBuffer))?.byteLength;
   if (cache.blob !== undefined) return (await settle(cache.blob))?.size;
   if (cache.text !== undefined) {
@@ -181,20 +246,64 @@ const cachedBytes = async (cache: BodyCache): Promise<number | undefined> => {
 };
 
 /**
+ * A lower-bound estimate of the bytes a cached `FormData` keeps (docs/v1/http.md › Default body limit › Invariants ›
+ * Cached bodies): walks its own `entries()`, adding each field name's `length`, its value's size (a string field's
+ * `length`, or a `File`/`Blob`'s `size`) and 1 for the separator before every entry after the first. The lengths are
+ * UTF-16 code units, a lower bound of the UTF-8 bytes. The walk stops as soon as the estimate passes `cap`: the first
+ * entry can add 0 and every later entry adds at least 1, so a numeric cap bounds it to `cap + 2` entries. A value that
+ * is not a real `FormData` (including a `Proxy` of one) is not measured and answers `undefined`; the estimate is not
+ * a measure of peak memory.
+ */
+export const formDataEstimate = (value: unknown, cap: number): number | undefined => {
+  if (typeof FormData === "undefined" || !(value instanceof FormData)) return undefined;
+  let iterator: IterableIterator<[string, FormDataEntryValue]>;
+  try {
+    // A native method runs its brand check at once: a Proxy around a FormData (which passes instanceof) throws here
+    FormData.prototype.has.call(value, "");
+    iterator = FormData.prototype.entries.call(value) as IterableIterator<[string, FormDataEntryValue]>;
+  } catch {
+    return undefined;
+  }
+  let size = 0;
+  let entries = 0;
+  for (;;) {
+    const next = iterator.next();
+    if (next.done === true) return size;
+    const [name, field] = next.value;
+    if (entries > 0) size += 1;
+    entries += 1;
+    size += name.length + (typeof field === "string" ? field.length : field.size);
+    if (size > cap) return size;
+  }
+};
+
+/**
  * Caps the body before the pipeline reads it. A declared Content-Length over the cap is refused without reading the
  * stream. Otherwise the stream is counted: a missing or smaller Content-Length is not trusted, and the read errors on
- * the chunk that crosses the cap, so the source is not pulled further (the streams' own read-ahead aside).
+ * the chunk that crosses the cap, so the source is not pulled further (the streams' own read-ahead aside). A body an
+ * earlier middleware cached is measured from the cache instead: bytes or text exactly, a cached `FormData` through
+ * the bounded estimate above.
  */
-export const enforceBodyLimit = async (request: HonoRequest): Promise<void> => {
+export const enforceBodyLimit = async (request: HonoRequest, options?: BodyLimitReadOptions): Promise<void> => {
   const type = mediaTypeOf(request.header("Content-Type"));
-  const cap = type === undefined ? undefined : resolveLimits()[type];
-  if (cap === undefined) return;
+  if (type === undefined) return;
+  const cap = capOfKind(type, options);
+  if (cap === false) return;
   const cache = bodyCacheOf(request);
   if (cache.arrayBuffer !== undefined || cache.blob !== undefined || cache.text !== undefined) {
     const bytes = await cachedBytes(cache);
     if (bytes !== undefined && bytes > cap) throw payloadTooLarge();
     // The cache serves the read; there is no stream left to wrap
     if (bytes !== undefined) return;
+  }
+  if (cache.formData !== undefined) {
+    const formData = await settle(cache.formData);
+    const estimate = formDataEstimate(formData, cap);
+    if (estimate !== undefined) {
+      if (estimate > cap) throw payloadTooLarge();
+      // The cache serves the parsed FormData; its bytes are already spent
+      return;
+    }
   }
   const raw = request.raw;
   if (raw.body === null || raw.bodyUsed) return;

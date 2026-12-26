@@ -7,6 +7,7 @@ import { isNil, omit, pick } from "es-toolkit"
 import { has } from "es-toolkit/compat"
 import { normalizeSocketIp } from "./ip";
 import { ensureTrustProxy, resolveClientAddress } from "./trustProxy";
+import { requestDeferredBodyRead } from "../request/deferredBody";
 
 /**
  * `Authorization: Bearer <token>` (RFC 6750 §2.1): the scheme ignores case (RFC 9110 §11.1), the token is a b64token,
@@ -183,6 +184,9 @@ export default class Request implements RequestInterface {
   
   // TODO: Make it type safe
   input(keys?: string[] | string) {
+    // A raised route reads its body in the request step; asking for the input here starts that read under the app cap
+    // instead of letting the request step apply the raised one (docs/v1/http.md › Per-route body limit)
+    requestDeferredBodyRead(this.requestCtx);
     const input = this.requestCtx.input;
     if(!isNil(keys)) {
       if(keys instanceof Array) {

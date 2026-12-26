@@ -13,6 +13,8 @@ import { errors, isStandardSchema, validate } from "@laratype/contract";
 import type { AnyEndpoint, StandardSchemaV1 } from "@laratype/contract";
 import { createReadBudget, publicIssue, readBody, readQuery, validateInput } from "./input";
 import type { RawInput } from "./input";
+import { hasCachedBody, resolveAppBodyLimit, routeRaisesBodyLimit } from "./bodyLimit";
+import { clearDeferredBodyRead, registerDeferredBodyRead } from "./deferredBody";
 import { isTypedMiddleware, middlewareName } from "../middleware/defineMiddleware";
 import type { AnyTypedMiddleware } from "../middleware/defineMiddleware";
 import { interceptorName } from "../interceptor/defineInterceptor";
@@ -98,6 +100,8 @@ type PipeLineType = {
   handler: RequestSupport,
   /** A contract route's endpoint and raw input, validated before the handler runs. */
   contract?: { endpoint: AnyEndpoint, input: RawInput },
+  /** A raised route's deferred body read, run at the very start of this step (H48 #382). */
+  prepare?: () => Promise<void>,
 } | {
   type: 'controller',
   handler: any,
@@ -330,6 +334,8 @@ export default class Request extends AppServiceProvider {
               return await next(arg);
             }
             if(currentPipelineType === 'request') {
+              // A raised route reads its body at the START of the request step, after auth, middleware and policies
+              if(currentPipeline.prepare) await currentPipeline.prepare();
               handlerArg = currentPipeline.contract
                 ? await this.contractContext(currentPipeline.contract, extensions, bound)
                 : this.applyExtensions(await this.processValidation(requestInstance, routeOption), extensions);
@@ -529,12 +535,24 @@ export default class Request extends AppServiceProvider {
       throw new TypeError(`${routeOption.name ?? routeOption.path}: a contract route validates its endpoint's query and body schemas, so it takes no request class (${routeOption.request.name})`);
     }
     return async (ctx: Context) => {
-      const body = await readBody(ctx.req);
-      const requestInstance = await this.processData(ctx.req, body);
+      const routeLimit = routeOption.bodyLimit;
+      // A route that raises any body kind above the app cap defers its read to the request step, after the auth guard,
+      // route middleware and policies (docs/v1/http.md › Default body limit › Per-route body limit)
+      const deferred = routeLimit !== undefined && routeRaisesBodyLimit(routeLimit);
+      let body: unknown;
+      if (!deferred) {
+        // A lowering route keeps the early read, measured against its own cap (equal to the smaller one); a route
+        // without an override reads under the app caps
+        body = await readBody(ctx.req, routeLimit === undefined ? undefined : { route: routeLimit, mode: "route" });
+      }
+      const requestInstance = await this.processData(ctx.req, deferred ? {} : body);
       // A contract route's raw input: Hono builds a new params object per call; the query is the one `processData`
       // parsed, so a contract route parses the URL once (H31 #308)
       const contract = endpoint && { endpoint, input: { params: ctx.req.param(), query: endpoint.def.query && parsedQueryOf.get(ctx.req), body } };
       const transformedRequest = this.transformRequest(requestInstance, routeOption);
+      const deferredRead = deferred && routeLimit !== undefined
+        ? registerDeferredBodyRead(ctx.req, routeLimit, () => readBody(ctx.req, { route: routeLimit, mode: "min" }))
+        : undefined;
       // For request.ip() (A5 #288, H30 #299). Non-enumerable, so logging or serializing the request doesn't copy the
       // Hono context, and the adapter's getConnInfo still reads the request's own context
       Object.defineProperty(transformedRequest, HONO_CONTEXT, { value: ctx, writable: false, enumerable: false, configurable: true });
@@ -583,7 +601,23 @@ export default class Request extends AppServiceProvider {
         if(routeOption.can?.length) {
           pipelines.push(...routeOption.can.map(c => ({ type: 'policies' as const, handler: c })));
         }
-        pipelines.push({ type: 'request' as const, handler: transformedRequest, contract });
+        const prepare = deferredRead && (async () => {
+          // At the START of the request step, check whether Hono's body cache is already filled. A body cached by then,
+          // or a read started earlier from elsewhere (a route middleware's `request.all()`), is measured against the
+          // smaller of the route's and the app's cap; only this step's own read uses the route cap as it is.
+          const cached = hasCachedBody(ctx.req);
+          const pending = deferredRead.pending();
+          const result = pending !== undefined
+            ? await pending
+            : cached
+              ? await deferredRead.startMin()
+              : await readBody(ctx.req, { route: deferredRead.route, mode: "route" });
+          clearDeferredBodyRead(ctx.req);
+          const query = parsedQueryOf.get(ctx.req) ?? readQuery(ctx.req);
+          ctx.req.input = { ...firstQueryValues(query), ...(result as Record<string, any>) };
+          if (contract) contract.input.body = result;
+        });
+        pipelines.push({ type: 'request' as const, handler: transformedRequest, contract, ...(prepare ? { prepare } : {}) });
         // After validation and bindings, before the handler (H11 #138): a cache hit still validates the request
         if(routeOption.endpoint && routeOption.interceptors?.length) {
           pipelines.push({ type: 'interceptors' as const, handler: routeOption.interceptors });

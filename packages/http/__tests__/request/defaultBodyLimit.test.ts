@@ -299,7 +299,7 @@ describe("a body an earlier middleware already read (H44 #341)", () => {
     await expect413(await app.request("/users", json({ d: "a".repeat(2_048) })));
   });
 
-  it("measures a form body a middleware parsed with parseBody(), not one it read with formData()", async () => {
+  it("measures a form body a middleware parsed with parseBody() or c.req.formData()", async () => {
     quiet();
     const body = form(`name=${"a".repeat(2_048)}`);
     // 4.13.17's parseBody() reads through c.req.arrayBuffer(), so the cache holds the bytes next to its FormData
@@ -310,14 +310,14 @@ describe("a body an earlier middleware already read (H44 #341)", () => {
     });
     mount(parsed, "0.5");
     await expect413(await parsed.request("/users", body));
-    // c.req.formData() caches only its promise, not the bytes it spent: the default cannot measure this body
+    // c.req.formData() caches only its promise: the FormData walk estimates what it keeps and answers the 413 (H48 #382)
     const formData = bootApp({ bodyLimit: { form: 1_024 } });
     formData.use(async (c, next) => {
       await c.req.formData();
       await next();
     });
     mount(formData, "0.5");
-    expect((await formData.request("/users", body)).status).toBe(201);
+    await expect413(await formData.request("/users", body));
   });
 });
 
