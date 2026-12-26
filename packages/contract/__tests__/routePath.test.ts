@@ -272,6 +272,17 @@ describe('route path check', () => {
     expect(() => get('/a:b|c/:id')).toThrow(/a wildcard$/)
   })
 
+  it('builds hints for prototype names, unicode and very long text', () => {
+    endpointRefuses('/:__proto__(a)', nameIssue('__proto__', 'write ":__proto__{a}"'))
+    endpointRefuses('/:id(\u00e9\uD800)', nameIssue('id', 'write ":id{\u00e9\uD800}"'))
+    const long = [`/:${'a.'.repeat(100_000)}`, `/:id(${'('.repeat(200_000)}`, `/:id${':'.repeat(200_000)}`, `/:${'?'.repeat(200_000)}x`]
+    for (const path of long) {
+      const started = performance.now()
+      expect(() => get(path)).toThrow(/a param name is one or more ASCII letters/)
+      expect(performance.now() - started, path.slice(0, 20)).toBeLessThan(1000)
+    }
+  })
+
   it('checks a 200,000 character regex in under a second', () => {
     const long = [
       `[${'(?<'.repeat(70_000)}]+`,

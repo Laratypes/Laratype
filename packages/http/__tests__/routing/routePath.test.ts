@@ -164,6 +164,24 @@ describe('route path refusal', () => {
     )
   })
 
+  it('refuses a bad param name at Route.api and 0.5 registration, and shows no hint with a control character', () => {
+    const rule = 'a param name is one or more ASCII letters, digits, "_" or "-"'
+    for (const [path, detail] of [
+      [String.raw`/api/p/:id(\d+)`, `param "id": ${rule}; write ":id{\\d+}"`],
+      ['/api/p/:id(a\nb)', `param "id": ${rule}; write ":name{regex}"`],
+      ['/api/p/:a\u0000b', `param "a\\u0000b": ${rule}`],
+    ] as const) {
+      expect(() =>
+        Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get(path, () => 'bad')]),
+      ).toThrow(`[@laratype/http] Route.api: r.get('${path}'): ${detail}`)
+      expect(() =>
+        defineRouteGroup('', { path, method: 'get', controller: [LegacyController, 'show'] } as never, {
+          apps: new Hono(),
+        } as never),
+      ).toThrow(`[@laratype/http] route GET ${JSON.stringify(path)}: ${detail}`)
+    }
+  })
+
   it('refuses # or @ followed by a backslash and a digit at Route.api and 0.5 registration', () => {
     const rule = 'followed by a digit, or by a backslash and a digit'
     for (const [path, detail] of [
