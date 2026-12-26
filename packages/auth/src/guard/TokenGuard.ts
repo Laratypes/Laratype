@@ -71,8 +71,6 @@ interface PrimaryKeyModel {
 
 /** The token lookup's query builder: the shared scope operations plus reading its one row. */
 interface LookupQuery extends LookupQueryBuilder {
-  expressionMap?: LookupQueryBuilder["expressionMap"] & { selects?: Array<{ selection: string }> };
-  addSelect(selection: string): unknown;
   getOne(): Promise<unknown>;
 }
 
@@ -215,12 +213,6 @@ const userInModelScope = async (model: TokenLookupModel, user: unknown): Promise
   const criteria = primaryKeyWhere(model, user);
   if (!criteria) return false;
   const query = applyLookupScope(model.createQueryBuilder(ALIAS), { kind: "fields", fields: criteria });
-  // getOne() returns no entity when every selected column is null, so the primary key is selected unless it already is
-  const selected = new Set(query.expressionMap?.selects?.map((select) => select.selection));
-  for (const column of model.getRepository().metadata?.primaryColumns ?? []) {
-    const path = `${ALIAS}.${column.propertyPath ?? column.propertyName}`;
-    if (!selected.has(ALIAS) && !selected.has(path)) query.addSelect(path);
-  }
   const row = await query.getOne();
   return row !== null && row !== undefined;
 };

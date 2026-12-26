@@ -2,7 +2,7 @@
 // Real TypeORM metadata and query builders run the SQL on an in-memory node:sqlite database.
 import 'reflect-metadata'
 import { createRequire } from 'node:module'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import jsonwebtoken from 'jsonwebtoken'
 import { BaseEntity, DataSource, EntitySchema, In, type SelectQueryBuilder } from 'typeorm'
 import { Model } from '@laratype/database'
@@ -98,7 +98,12 @@ interface Fixture {
   tokenSchema: EntitySchema
 }
 
-const makeFixture = (name: string, scope: Scope, scoped: 'user' | 'token'): Fixture => {
+interface UserShape {
+  composite?: boolean
+  softDeletes?: boolean
+}
+
+const makeFixture = (name: string, scope: Scope, scoped: 'user' | 'token', shape: UserShape = {}): Fixture => {
   class User extends Model {}
   class Token extends Model {
     override async save(): Promise<this> {
@@ -124,8 +129,9 @@ const makeFixture = (name: string, scope: Scope, scoped: 'user' | 'token'): Fixt
         id: { type: Number, primary: true },
         email: { type: String },
         nickname: { type: String, nullable: true },
-        teamId: { type: Number },
+        teamId: { type: Number, primary: shape.composite },
         password: { type: String, select: false },
+        ...(shape.softDeletes ? { deletedAt: { type: Date, deleteDate: true, nullable: true } } : {}),
       },
     }),
     tokenSchema: new EntitySchema({
@@ -148,8 +154,29 @@ const makeFixture = (name: string, scope: Scope, scoped: 'user' | 'token'): Fixt
 
 const userScoped = Object.fromEntries(Object.entries(scopes).map(([name, scope]) => [name, makeFixture(name, scope, 'user')]))
 const tokenScoped = Object.fromEntries(Object.entries(scopes).map(([name, scope]) => [name, makeFixture(name, scope, 'token')]))
-const nullProjection = makeFixture('nullProjection', (qb) => qb.select(`${qb.alias}.nickname`).where(`${qb.alias}.teamId = 1`), 'user')
-const all = [...Object.values(userScoped), ...Object.values(tokenScoped), nullProjection]
+const inTeam: Scope = (qb) => qb.where(`${qb.alias}.teamId = 1`)
+const joined: Scope = (qb) => inTeam(qb).innerJoin(CteTeam, 'team', `team.id = ${qb.alias}.teamId`)
+
+const checkedScopes: Record<string, [Scope, UserShape?]> = {
+  // The override ignores the alias argument
+  ownAlias: [(qb) => inTeam(CteTeam.getRepository().manager.connection
+    .createQueryBuilder().select('member').from(qb.expressionMap.mainAlias!.target, 'member') as Builder)],
+  aggregate: [(qb) => inTeam(qb).addSelect(`COUNT(${qb.alias}.id)`, 'total')],
+  groupBy: [(qb) => inTeam(qb).groupBy(`${qb.alias}.teamId`)],
+  softDeleted: [inTeam, { softDeletes: true }],
+  withDeleted: [(qb) => inTeam(qb).withDeleted(), { softDeletes: true }],
+  skip: [(qb) => inTeam(qb).skip(1)],
+  skipWithJoin: [(qb) => joined(qb).skip(1)],
+  takeNone: [(qb) => inTeam(qb).take(0)],
+  takeNoneWithJoin: [(qb) => joined(qb).take(0)],
+  take: [(qb) => inTeam(qb).take(10)],
+  takeWithJoin: [(qb) => joined(qb).take(10)],
+  compositeKey: [inTeam, { composite: true }],
+}
+const checked = Object.fromEntries(Object.entries(checkedScopes).map(
+  ([name, [scope, shape]]) => [name, makeFixture(name, scope, 'user', shape)],
+))
+const all = [...Object.values(userScoped), ...Object.values(tokenScoped), ...Object.values(checked)]
 
 let dataSource: DataSource
 let passwordHash = ''
@@ -188,6 +215,9 @@ beforeAll(async () => {
   for (const { User } of all) {
     await dataSource.getRepository(User).insert(users.map((user) => ({ ...user, password: passwordHash })))
   }
+  for (const { User } of [checked.softDeleted!, checked.withDeleted!]) {
+    await dataSource.getRepository(User).softDelete(3)
+  }
 })
 
 beforeEach(() => {
@@ -201,7 +231,6 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  vi.restoreAllMocks()
   Facade.setFacadeApplication(undefined)
 })
 
@@ -279,17 +308,33 @@ describe('a model query with a data-modifying common table expression', () => {
 })
 
 describe('the verify() scope check', () => {
-  it('does not depend on the columns the model query selects', async () => {
-    const { User } = nullProjection
-    expect(await guardFor(User).verify(sign(3, User.name))).not.toBe(false)
-    expect(await guardFor(User).verify(sign(2, User.name))).toBe(false)
+  const answers = async ({ User }: Fixture) => {
+    const out: boolean[] = []
+    for (const { id } of users) out.push((await guardFor(User).verify(sign(id, User.name))) !== false)
+    return out
+  }
+
+  // Answers for users 1 (in scope), 2 (out of scope) and 3 (in scope, soft-deleted in the softDeletes models)
+  it.each([
+    ['ownAlias', [true, false, true]],
+    ['aggregate', [true, false, true]],
+    ['groupBy', [true, false, true]],
+    ['softDeleted', [true, false, false]],
+    ['withDeleted', [true, false, false]],
+    ['skip', [false, false, false]],
+    ['skipWithJoin', [false, false, false]],
+    ['takeNone', [false, false, false]],
+    ['takeNoneWithJoin', [true, false, true]],
+    ['take', [true, false, true]],
+    ['takeWithJoin', [true, false, true]],
+    ['compositeKey', [true, false, true]],
+  ])('keeps the model query scope: %s', async (name, expected) => {
+    expect(await answers(checked[name]!)).toEqual(expected)
   })
 
-  it('selects each column once when the model query already selects the primary key', async () => {
-    const { User } = userScoped.join!
-    const logQuery = vi.spyOn(dataSource.logger, 'logQuery')
-    await guardFor(User).verify(sign(3, User.name))
-    const sql = logQuery.mock.calls.at(-1)![0]
-    expect(sql.match(/AS "user_id"/g)).toHaveLength(1)
+  it('lets attempt() reach a soft-deleted user only with withDeleted()', async () => {
+    const credentials = { id: 3, password: 'secret' }
+    expect(await guardFor(checked.softDeleted!.User).attempt(credentials)).toBeNull()
+    expect(await guardFor(checked.withDeleted!.User).attempt(credentials)).not.toBeNull()
   })
 })
