@@ -112,7 +112,7 @@ describe('env validation at boot (K1 #152)', () => {
   it('loads the env file in register(), before another provider register(), once per boot', async () => {
     const dir = projectWithEnv('K4_ENV_REGISTER=loaded\n')
     delete process.env.K4_ENV_REGISTER
-    const load = vi.spyOn(dotenv, 'config')
+    const load = vi.spyOn(dotenv, 'configDotenv')
     // A provider's register() runs after EnvLoadServiceProvider's (the list order bootProviders() awaits), not only
     // its boot(): the env file must be loaded by then (A7 #338)
     let seen: string | undefined
@@ -129,7 +129,7 @@ describe('env validation at boot (K1 #152)', () => {
   it('loadEnvOnce() loads once per app container, and again on a new container', async () => {
     const dir = projectWithEnv('K4_ENV_ONCE=loaded\n')
     delete process.env.K4_ENV_ONCE
-    const load = vi.spyOn(dotenv, 'config')
+    const load = vi.spyOn(dotenv, 'configDotenv')
     const app = new Container()
     loadEnvOnce(app)
     loadEnvOnce(app)
@@ -146,7 +146,7 @@ describe('env validation at boot (K1 #152)', () => {
     projectWithEnv('K4_ENV_ONCE=loaded\n')
     delete store.__laratype_env_file
     const error = Object.assign(new Error('EACCES: permission denied, open .env'), { code: 'EACCES' })
-    const config = vi.spyOn(dotenv, 'config').mockReturnValue({ error })
+    const config = vi.spyOn(dotenv, 'configDotenv').mockReturnValue({ error })
     const app = new Container()
     expect(() => loadEnvOnce(app)).toThrow(error)
     expect(store.__laratype_env_file).toBeUndefined()
@@ -159,7 +159,7 @@ describe('env validation at boot (K1 #152)', () => {
     projectWithEnv('K4_ENV_ONCE=loaded\n')
     delete store.__laratype_env_file
     const error = Object.assign(new Error('ENOENT: no such file or directory, open .env'), { code: 'ENOENT' })
-    const config = vi.spyOn(dotenv, 'config').mockReturnValue({ error })
+    const config = vi.spyOn(dotenv, 'configDotenv').mockReturnValue({ error })
     const app = new Container()
     loadEnvOnce(app)
     expect(store.__laratype_env_file).toBeUndefined()

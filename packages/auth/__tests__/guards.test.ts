@@ -246,7 +246,7 @@ describe('PassportServiceProvider', () => {
     const dir = mkdtempSync(join(tmpdir(), 'laratype-auth-env-'))
     writeFileSync(join(dir, '.env'), 'A7_AUTH_ENV_ORDER=loaded\n')
     vi.spyOn(process, 'cwd').mockReturnValue(dir)
-    const load = vi.spyOn(dotenv, 'config')
+    const load = vi.spyOn(dotenv, 'configDotenv')
     try {
       let seen: string | undefined
       setAppManifest({
@@ -282,7 +282,7 @@ describe('PassportServiceProvider', () => {
     const dir = mkdtempSync(join(tmpdir(), 'laratype-auth-env-'))
     writeFileSync(join(dir, '.env'), 'A7_AUTH_ENV=loaded\n')
     vi.spyOn(process, 'cwd').mockReturnValue(dir)
-    const load = vi.spyOn(dotenv, 'config')
+    const load = vi.spyOn(dotenv, 'configDotenv')
     try {
       // A provider later in the list still sees the value: EnvLoadServiceProvider.register() runs first, and
       // bootProviders() awaits each register() before the next one (D4)
