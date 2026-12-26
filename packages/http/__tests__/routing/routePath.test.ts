@@ -770,7 +770,13 @@ const validRawPaths = [
   '/api/:id//a',
   '/api/:id/',
   '/api/*/draft',
+  // two params: a router that numbers them must keep them apart
+  '/api/:a/:b',
+  '/api/:a{[0-9]+}/:b{[a-z]+}',
+  '/api/:a{[a-z]+}/x/:b{[0-9]+}',
 ]
+
+const regexTokens = ['a', '0', '[0-9]+', '[a-z]+', '+', '|', '@', '#', '\\0', '@0', '@\\0', '#\\0']
 
 const generateRawRoutePath = (rng: () => number) => {
   if (rng() < 0.5) {
@@ -782,7 +788,17 @@ const generateRawRoutePath = (rng: () => number) => {
     }
     return path
   }
-  const kind = Math.floor(rng() * 4)
+  const kind = Math.floor(rng() * 5)
+  if (kind === 4) {
+    // two params with short regexes: one param's regex must not change what the other one reads
+    const regex = () => {
+      let text = ''
+      const length = 1 + Math.floor(rng() * 3)
+      for (let index = 0; index < length; index++) text += regexTokens[Math.floor(rng() * regexTokens.length)]
+      return text
+    }
+    return `/api/:a{${regex()}}/:b{${regex()}}`
+  }
   if (kind === 0) {
     const count = 1 + Math.floor(rng() * 3)
     const segments: string[] = []
@@ -846,32 +862,6 @@ const oracleExpandedPaths = (path: string): string[] => {
   return results.filter((value, index, all) => all.indexOf(value) === index)
 }
 
-const oracleParamSource = (pattern: string): string => {
-  let source = ''
-  let inClass = false
-  for (let index = 0; index < pattern.length; index++) {
-    const char = pattern[index]!
-    if (char === '\\') {
-      source += char
-      if (index + 1 < pattern.length) source += pattern[++index]!
-      continue
-    }
-    if (char === '[' && !inClass) {
-      inClass = true
-      source += char
-      continue
-    }
-    if (char === ']' && inClass) {
-      inClass = false
-      source += char
-      continue
-    }
-    if (char === '^' && !inClass) continue
-    source += char
-  }
-  return source
-}
-
 const oracleMatchersFor = (path: string): RegExp[] => {
   const matchers: RegExp[] = []
   for (const expanded of oracleExpandedPaths(path)) {
@@ -884,7 +874,7 @@ const oracleMatchersFor = (path: string): RegExp[] => {
         const brace = segment.indexOf('{')
         if (brace !== -1 && segment.endsWith('}')) {
           const pattern = segment.slice(brace + 1, -1)
-          source += `/(?:${oracleParamSource(pattern)})`
+          source += `/(?:${pattern})`
         } else {
           source += '/[^/]+'
         }
@@ -904,46 +894,51 @@ const oracleMatchersFor = (path: string): RegExp[] => {
 
 const probeSamples = ['a', '0', 'admin', 'y', 'x1']
 const safeProbePath = /^[A-Za-z0-9/._~%@!,;=&'-]+$/
-const concreteProbesFor = (path: string, rng: () => number): string[] => {
-  const probes: string[] = []
+const fixedProbes = ['/api/admin', '/api/a', '/api/0', '/api/a/0', '/api/0/a', '/api/a/x/0']
+const concreteProbesFor = (path: string, rng: () => number): Set<string> => {
+  const probes = new Set(fixedProbes)
   for (const expanded of oracleExpandedPaths(path)) {
-    const sample = probeSamples[Math.floor(rng() * probeSamples.length)]!
-    const parts: string[] = []
-    for (const segment of oracleSegments(expanded)) {
-      if (segment === '*') {
-        if (rng() < 0.5) parts.push(sample)
-      } else if (segment.startsWith(':')) {
-        parts.push(sample)
-      } else {
-        parts.push(segment)
+    // one probe with the same sample in every param, two with a sample of its own for each
+    const shared = probeSamples[Math.floor(rng() * probeSamples.length)]!
+    for (let variant = 0; variant < 3; variant++) {
+      const parts: string[] = []
+      for (const segment of oracleSegments(expanded)) {
+        const sample = variant === 0 ? shared : probeSamples[Math.floor(rng() * probeSamples.length)]!
+        if (segment === '*') {
+          if (rng() < 0.5) parts.push(sample)
+        } else {
+          parts.push(segment.startsWith(':') ? sample : segment)
+        }
       }
+      const probe = '/' + parts.join('/')
+      if (probe !== '/' && safeProbePath.test(probe)) probes.add(probe)
     }
-    const probe = '/' + parts.join('/')
-    if (probe !== '/' && safeProbePath.test(probe)) probes.push(probe)
   }
   return probes
 }
 
 describe('seeded raw route path property (both routers)', () => {
+  // its own tree, away from "/api": a candidate under "/api" is not refused for overlapping these routes
+  const otherTree = defineApi({ ping: { contract: ping, path: '/zz/ping', scopes: [] } })
   for (const [routerName, makeApp] of [
     ['SmartRouter', () => new Hono()],
     ['TrieRouter', () => new Hono({ router: new TrieRouter() })],
   ] as const) {
-    it(`accepted paths keep each route reachable (${routerName}, ${propertyCases} cases)`, async () => {
+    it(`accepted paths serve only their own URLs (${routerName}, ${propertyCases} cases)`, async () => {
       const rng = random(propertySeed ^ 0x5a17)
       let booted = 0
       let skipped = 0
+      let regExp = 0
       for (let testCase = 0; testCase < propertyCases; testCase++) {
         const path = generateRawRoutePath(rng)
         const app = makeApp()
         let routes
         try {
-          routes = Route.api(pingTree, (r) => [
+          routes = Route.api(otherTree, (r) => [
             r.contract(ping, PingController as never),
-            r.get('/api/sibling', () => ({ route: 'sibling' })),
-            r.get('/api/force/:x{.*}', () => ({ route: 'force' })),
-            r.get(path, () => ({ route: 'candidate' })),
-            r.delete(path, () => ({ route: 'candidate' })),
+            r.get('/zz/sibling/:n{[0-9]+}/:m', (_req, params) => ({ route: 'sibling', params })),
+            r.get(path, (_req, params) => ({ route: 'candidate', params })),
+            r.delete(path, (_req, params) => ({ route: 'candidate', params })),
           ])
         } catch (error) {
           if (error instanceof Error && error.message.startsWith('[@laratype/http]')) {
@@ -953,25 +948,22 @@ describe('seeded raw route path property (both routers)', () => {
           throw error
         }
         routes.mount(app)
-        const sibling = await app.request('/api/sibling')
+        const sibling = await app.request('/zz/sibling/1/two')
         expect(sibling.status, `${routerName} ${path}`).toBe(200)
-        expect(await sibling.json(), `${routerName} ${path}`).toEqual({ route: 'sibling' })
+        expect(await sibling.json(), `${routerName} ${path}`).toEqual({ route: 'sibling', params: { n: '1', m: 'two' } })
+        if (app.router.name.includes('RegExpRouter')) regExp++
         const matchers = oracleMatchersFor(path)
-        const derived = concreteProbesFor(path, rng)
-        const randomProbe =
-          derived.length > 0 ? derived[Math.floor(rng() * derived.length)]! : rng() < 0.5 ? '/api/a' : '/api/0'
-        for (const probe of new Set(['/api/admin', randomProbe])) {
+        for (const probe of concreteProbesFor(path, rng)) {
           for (const method of ['GET', 'DELETE'] as const) {
             const res = await app.request(probe, { method })
-            const body = await res.text()
-            if (body.startsWith('{')) {
-              const json = JSON.parse(body) as { route?: string }
-              if (json.route === 'candidate') {
-                expect(
-                  matchers.some((matcher) => matcher.test(probe)),
-                  `${routerName} ${method} ${probe} reached candidate ${path}`,
-                ).toBe(true)
-              }
+            const label = `${routerName} ${method} ${probe} ${path}`
+            expect(res.status, label).not.toBe(500)
+            if (res.status !== 200) continue
+            const json = (await res.json()) as { route: string; params: Record<string, string> }
+            if (json.route !== 'candidate') continue
+            expect(matchers.some((matcher) => matcher.test(probe)), `${label}: reached the candidate`).toBe(true)
+            for (const value of Object.values(json.params)) {
+              expect(probe, `${label}: param value ${value}`).toContain(value)
             }
           }
         }
@@ -979,6 +971,8 @@ describe('seeded raw route path property (both routers)', () => {
       }
       expect(booted, `${routerName} booted apps`).toBeGreaterThan(0)
       expect(booted + skipped, `${routerName} cases`).toBe(propertyCases)
+      // the default router must really run on RegExpRouter, which builds one regex from every route
+      if (routerName === 'SmartRouter') expect(regExp, 'booted on RegExpRouter').toBeGreaterThan(booted / 2)
     })
   }
 })

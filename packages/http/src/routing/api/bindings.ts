@@ -112,8 +112,9 @@ export const copyBindingMap = (bindings: unknown): Bindings => Object.freeze(Obj
 
 /**
  * The param names of a route path, in path order and with repetitions: `/api/users/:user/posts/:post?` gives `user`,
- * `post`. Hono's own parsing separates the segments and reads each param: a pattern may hold a `/`, nested braces
- * (`:id{[0-9]{2,4}}`), a brace in a character class (`:prefix{[{]}`) or an escaped one. The `?` of an optional param is
+ * `post`. Hono's own parsing separates the segments and reads each param: a pattern may hold a `/` or a quantifier's
+ * braces (`:id{[0-9]{2,4}}`). A brace in a character class or an escaped one is refused before a route mounts
+ * (`routePathIssue`). The `?` of an optional param is
  * not part of the name; Hono registers a trailing optional route without it (`checkOptionalParameter`), which `getPattern`
  * would keep. A mid-path `?` stays in Hono's name: `nonTrailingOptionalParamNames` reports it. The order matters:
  * Hono's handler map keeps the first params of an expansion (`expandedPathWithoutParam`).
