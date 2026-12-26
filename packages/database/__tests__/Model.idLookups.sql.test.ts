@@ -917,6 +917,22 @@ describe("Model.findOneById and findByIds id kinds (A12)", () => {
     expect(badListError.message).toContain('"name"');
   });
 
+  it("passes long and unicode string ids through unchanged", async () => {
+    const long = "a".repeat(100_000);
+    const unicode = "pässwörd\u0000\u0001\uD800";
+    for (const id of [long, unicode]) {
+      reset();
+      await expect(IdString.findOneById(id)).resolves.toBeNull();
+      expect(lastQuery().params).toEqual([id]);
+      reset();
+      await expect(IdString.findByIds([id])).resolves.toEqual([]);
+      expect(lastQuery().params).toEqual([id]);
+      reset();
+      await expect(IdString.findByIds([{ code: id }])).resolves.toEqual([]);
+      expect(lastQuery().params).toEqual([id]);
+    }
+  });
+
   it("binds a transformer key once per bound value and preserves SQL/parameters for valid ids", async () => {
     await expect(IdTransformer.findOneById("a")).resolves.toBeNull();
     expect(keyCalls).toEqual(["a"]);
