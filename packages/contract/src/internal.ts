@@ -187,54 +187,6 @@ const scanParamRegex = (pattern: string): RegexToken | undefined => {
   return undefined;
 };
 
-/** The character class of `pattern` that holds the character at `at`, as the indexes of its brackets. */
-const classAround = (pattern: string, at: number): { readonly open: number; readonly close: number } | undefined => {
-  let open = -1;
-  for (let index = 0; index < pattern.length; index++) {
-    const char = pattern[index]!;
-    if (char === "\\") index++;
-    else if (open === -1) {
-      if (char === "[") open = index;
-      if (index >= at) return undefined;
-    } else if (char === "]") {
-      if (at > open && at < index) return { open, close: index };
-      open = -1;
-    }
-  }
-  return undefined;
-};
-
-/** A class body whose members keep their meaning in any order, apart from a range around "-". */
-const MOVABLE_CLASS = /^\^?(?:[A-Za-z0-9_.@#~:,;=!-]|\\[dswDSW])*$/;
-
-/** What to write for a `PARAM_MARKER` match, when a short rewrite that the check accepts exists. */
-const paramMarkerHint = (pattern: string, at: number): string | undefined => {
-  const around = classAround(pattern, at);
-  if (around === undefined) {
-    const marker = pattern[at]!;
-    const start = backslashesBefore(pattern, at) % 2 === 1 ? at - 1 : at;
-    const rewritten = `${pattern.slice(0, start)}[${marker}]${pattern.slice(at + 1)}`;
-    // a second match gives no hint, and the check of the rewrite never asks for another hint
-    if (PARAM_MARKER.test(rewritten) || paramRegexIssue(rewritten) !== undefined) return undefined;
-    return `write "[${marker}]" for "${pattern.slice(start, at + 1)}"`;
-  }
-  const body = pattern.slice(around.open + 1, around.close);
-  if (!MOVABLE_CLASS.test(body) || body.endsWith("-")) return undefined;
-  const moved = new Set<string>();
-  let kept = "";
-  for (let index = 0; index < body.length; index++) {
-    const char = body[index]!;
-    if ((char === "#" || char === "@") && /[0-9]/.test(body[index + 1] ?? "")) {
-      if (body[index - 1] === "-") return undefined;
-      moved.add(char);
-    } else kept += char;
-  }
-  const whole = `[${kept}${[...moved].join("")}]`;
-  const rewritten = pattern.slice(0, around.open) + whole + pattern.slice(around.close + 1);
-  if (PARAM_MARKER.test(rewritten) || paramRegexIssue(rewritten) !== undefined) return undefined;
-  return `write "${pattern.length <= 80 ? rewritten : whole}"`;
-};
-
 /** Text a param regex must not contain: "#" or "@" followed by a digit, or by a backslash and a digit. */
 const PARAM_MARKER = /[#@]\\?[0-9]/;
 
@@ -243,30 +195,20 @@ const PARAM_NAME = /^[A-Za-z0-9_-]+$/;
 const PARAM_NAME_START = /^[A-Za-z0-9_-]*/;
 /** A param written with its regex in parentheses: the name, the regex text and an optional "?". */
 const PARAM_IN_PARENTHESES = /^:([A-Za-z0-9_-]+)\(([\s\S]*)\)(\??)$/;
-/** Text after a param name that a hint can move to its own segment or into the regex. */
-const PARAM_SUFFIX = /^[.:@][A-Za-z0-9_.:@-]*$/;
 
-/** Whether the check accepts `segment` in a path, one that ends with "?" when `optionalPath` is true. */
-const acceptsSegment = (segment: string, optionalPath: boolean): boolean =>
-  !PATH_CONTROLS.test(segment) && routePathIssue(optionalPath ? `/${segment}/:x?` : `/${segment}`) === undefined;
+/** The refusal of a param name, without naming the route. */
+const nameRefusal = (name: string): string =>
+  `param ${JSON.stringify(name)}: a param name is one or more ASCII letters, digits, "_" or "-"`;
+const OPTIONAL_HINT = 'a param is optional only at the end of a path that ends with "?"';
 
-/** Why the name of a param is refused, with what to write instead, without naming the route. */
-const paramNameIssue = (name: string, regex: string | undefined, optionalPath: boolean): string => {
-  const issue = `param ${JSON.stringify(name)}: a param name is one or more ASCII letters, digits, "_" or "-"`;
+/** Why the name of a param is refused, with what to write instead. */
+const paramNameIssue = (name: string): string => {
   const start = PARAM_NAME_START.exec(name)![0];
   const suffix = name.slice(start.length);
-  if (suffix.startsWith("?")) return `${issue}; a param is optional only at the end of a path that ends with "?"`;
-  if (suffix.startsWith("(")) return `${issue}; write ":name{regex}"`;
-  if (start === "" || regex !== undefined || !PARAM_SUFFIX.test(suffix)) return issue;
-  const hints: string[] = [];
-  const text = suffix.replace(/^:+/, "");
-  const segments = `:${start}/${text}`;
-  if (text !== "" && !text.startsWith(":") && acceptsSegment(segments, optionalPath)) {
-    hints.push(`put ${JSON.stringify(text)} in its own segment ("${segments}")`);
-  }
-  const inRegex = `:${start}{[^/]+${suffix.replaceAll(".", "\\.")}}`;
-  if (acceptsSegment(inRegex, optionalPath)) hints.push(`make it part of the regex ("${inRegex}")`);
-  return hints.length === 0 ? issue : `${issue}; ${hints.join(", or ")}`;
+  if (suffix.startsWith("?")) return `${nameRefusal(name)}; ${OPTIONAL_HINT}`;
+  if (suffix.startsWith("(")) return `${nameRefusal(name)}; write ":name{regex}"`;
+  if (start === "") return nameRefusal(name);
+  return `${nameRefusal(name)}; put the text after the name in its own segment, or write a regex for the whole segment (":name{regex}")`;
 };
 
 /** Why a param written as `:name(regex)` is refused; undefined for any other segment. */
@@ -274,9 +216,9 @@ const parenthesesIssue = (segment: string, optionalPath: boolean): string | unde
   const match = PARAM_IN_PARENTHESES.exec(segment);
   if (match === null) return undefined;
   const [, name, regex, optional] = match as unknown as [string, string, string, string];
-  const braced = `:${name}{${regex}}${optional}`;
-  const hint = acceptsSegment(braced, optionalPath) ? braced : ":name{regex}";
-  return `param ${JSON.stringify(name)}: a param name is one or more ASCII letters, digits, "_" or "-"; write "${hint}"`;
+  if (optional !== "" && !optionalPath) return `${nameRefusal(name)}; ${OPTIONAL_HINT}`;
+  const accepted = !PATH_CONTROLS.test(regex) && !(optionalPath && regex.includes("/")) && paramRegexIssue(regex) === undefined;
+  return `${nameRefusal(name)}; write "${accepted ? `:${name}{${regex}}` : ":name{regex}"}"`;
 };
 
 /** Why a param's regex text is refused, without naming the route or the param. */
@@ -286,8 +228,8 @@ const paramRegexIssue = (pattern: string): string | undefined => {
   }
   const marker = PARAM_MARKER.exec(pattern);
   if (marker !== null) {
-    const hint = paramMarkerHint(pattern, marker.index);
-    return `the regex ${JSON.stringify(pattern)} contains ${JSON.stringify(marker[0])}; a param regex must not contain "#" or "@" followed by a digit, or by a backslash and a digit${hint === undefined ? "" : `; ${hint}`}`;
+    const char = marker[0][0]!;
+    return `the regex ${JSON.stringify(pattern)} contains ${JSON.stringify(marker[0])}; a param regex must not contain "#" or "@" followed by a digit, or by a backslash and a digit; write "[${char}]" for a literal "${char}", or write it last in a character class, "[a-z0-9${char}]"`;
   }
   if (pattern === "") return "the regex is empty; write a regex between the braces";
   try {
@@ -358,7 +300,7 @@ export const routePathIssue = (path: string): string | undefined => {
     const parentheses = parenthesesIssue(segment, optionalPath);
     if (parentheses !== undefined) return parentheses;
     if (param !== undefined) {
-      if (!PARAM_NAME.test(param.name)) return paramNameIssue(param.name, param.regex, optionalPath);
+      if (!PARAM_NAME.test(param.name)) return paramNameIssue(param.name);
       if (param.regex === undefined) continue;
       if (optionalPath && param.regex.includes("/")) {
         return `param ${JSON.stringify(param.name)}: the regex ${JSON.stringify(param.regex)} contains "/", which a param regex must not contain when the path ends with "?"; drop the "?" at the end of the path, or write a regex without "/"`;

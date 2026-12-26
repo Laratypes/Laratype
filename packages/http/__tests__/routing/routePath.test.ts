@@ -2,7 +2,7 @@ import 'reflect-metadata'
 import { describe, expect, it } from 'vitest'
 import { Hono } from 'hono'
 import { TrieRouter } from 'hono/router/trie-router'
-import { defineApi, defineContract, endpoint } from '@laratype/contract'
+import { Endpoint, defineApi, defineContract, endpoint } from '@laratype/contract'
 import { Controller, Route, defineRouteGroup } from '../../src/index'
 
 const anything = { '~standard': { version: 1, vendor: 'test', validate: (value: unknown) => ({ value }) } } as const
@@ -180,6 +180,24 @@ describe('route path refusal', () => {
         } as never),
       ).toThrow(`[@laratype/http] route GET ${JSON.stringify(path)}: ${detail}`)
     }
+  })
+
+  it('refuses a mid-path optional param on every route kind, before any binding is read', () => {
+    const detail = 'param "post?": a param name is one or more ASCII letters, digits, "_" or "-"; a param is optional only at the end of a path that ends with "?"'
+    expect(() => endpoint.get('/:post?/details')).toThrow(detail)
+    // a forged endpoint skips the definition check and is refused when Route.api reads the tree
+    const forged = new Endpoint({ method: 'get', path: '/:post?/details', status: 204, throws: [] })
+    const contract = defineContract()({ show: forged as never })
+    const tree = defineApi({ mid: { contract, path: '/mid', scopes: [] } })
+    expect(() => Route.api(tree, (r) => [r.contract(contract, ShowController as never)])).toThrow(detail)
+    expect(() =>
+      Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get('/:post?/details', () => 'bad')]),
+    ).toThrow(`[@laratype/http] Route.api: r.get('/:post?/details'): ${detail}`)
+    expect(() =>
+      defineRouteGroup('', { path: '/:post?/details', method: 'get', controller: [LegacyController, 'show'] } as never, {
+        apps: new Hono(),
+      } as never),
+    ).toThrow(`[@laratype/http] route GET "/:post?/details": ${detail}`)
   })
 
   it('refuses # or @ followed by a backslash and a digit at Route.api and 0.5 registration', () => {

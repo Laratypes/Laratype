@@ -29,7 +29,7 @@ import type {
 } from "./types";
 import type { Bindings, Binder } from "./proof";
 import { UNENFORCED_NOTICE } from "./types";
-import { copyBindingMap, expandedPathWithoutParam, implicitParamNames, manifestModelKeys, nonTrailingOptionalParamNames, pathParamNames, scopedBinderIssue } from "./bindings";
+import { copyBindingMap, expandedPathWithoutParam, implicitParamNames, manifestModelKeys, pathParamNames, scopedBinderIssue } from "./bindings";
 import { fail } from "./fail";
 import { MemoryThrottleStore, MIN_WINDOWS_PER_PREFIX, throttled } from "./throttle";
 import { contractAuth } from "./contractAuth";
@@ -591,16 +591,6 @@ const checkBindingKeys = (
   for (const route of routes) {
     const name = route.name.slice(0, route.name.lastIndexOf("."));
     const names = pathParamNames(route.path);
-    // A `:post?` per Hono's registration: checkOptionalParameter expands only a path that ends with `?`, so any other
-    // path registers the `?` in the param name and a binding on it would read an absent optional param and never run
-    const misnamed = nonTrailingOptionalParamNames(route.path);
-    const midPath = Object.keys(route.bindings).find((key) => misnamed.has(key));
-    if (midPath !== undefined) {
-      fail(
-        `r.bind(): \`${midPath}\` binds \`:${midPath}?\` in ${route.path}, where Hono registers it as \`${midPath}?\`: ` +
-          `it expands only a path that ends with an optional param, so the binding would never run. Fix: make the optional param the last segment, or drop the \`?\`.`,
-      );
-    }
     // A path Hono expands is registered as every prefix ending at an optional segment: a required binding the expansion
     // leaves out is missing from a shorter registration, where it would resolve `undefined`. Hono's RegExpRouter can also
     // drop a param whose placeholder is in the registration (a static segment after an optional one): the helper follows
@@ -620,12 +610,6 @@ const checkBindingKeys = (
             "so the binding would be dropped. Fix: rename the model file.",
         );
       }
-      const implicitMidPath = misnamed.has(key)
-        ? `model binding: \`${key}\` binds \`:${key}?\` in ${route.path}, where Hono registers it as \`${key}?\`: ` +
-          "it expands only a path that ends with an optional param, so the implicit binding would never run. Fix: make the optional param the last segment, " +
-          "drop the `?`, or mount the contract with .withoutImplicitBinding()."
-        : undefined;
-      if (implicitMidPath !== undefined) fail(implicitMidPath);
       checkOptionalLayout("model binding:", key, route.path, {
         dropped:
           "Fix: drop the `?` of the optional params, move the static segment before them, or mount the contract with .withoutImplicitBinding().",

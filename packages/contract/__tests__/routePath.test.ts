@@ -32,23 +32,24 @@ describe('route path check', () => {
   })
 
   it('refuses # or @ followed by a digit anywhere in a param regex', () => {
-    const cases: Array<[path: string, token: string, hint?: string]> = [
-      [String.raw`/x/:p{a#0}`, '#0', 'write "[#]" for "#"'],
-      [String.raw`/x/:p{a@1}`, '@1', 'write "[@]" for "@"'],
-      [String.raw`/x/:p{a#0@1}`, '#0'],
-      [String.raw`/x/:p{\#0}`, '#0', String.raw`write "[#]" for "\#"`],
+    const cases: Array<[path: string, token: string, char: string]> = [
+      [String.raw`/x/:p{a#0}`, '#0', '#'],
+      [String.raw`/x/:p{a@1}`, '@1', '@'],
+      [String.raw`/x/:p{a#0@1}`, '#0', '#'],
+      [String.raw`/x/:p{\#0}`, '#0', '#'],
     ]
-    for (const [path, token, hint] of cases) {
+    for (const [path, token, char] of cases) {
       const pattern = path.slice(path.indexOf('{') + 1, -1)
       endpointRefuses(
         path,
-        `param "p": the regex ${JSON.stringify(pattern)} contains ${JSON.stringify(token)}; a param regex must not contain "#" or "@" followed by a digit, or by a backslash and a digit${hint === undefined ? '' : `; ${hint}`}`,
+        `param "p": the regex ${JSON.stringify(pattern)} contains ${JSON.stringify(token)}; a param regex must not contain "#" or "@" followed by a digit, or by a backslash and a digit; write "[${char}]" for a literal "${char}", or write it last in a character class, "[a-z0-9${char}]"`,
       )
     }
   })
 
   const NAME_RULE = 'a param name is one or more ASCII letters, digits, "_" or "-"'
   const OPTIONAL_RULE = 'a param is optional only at the end of a path that ends with "?"'
+  const SUFFIX_HINT = 'put the text after the name in its own segment, or write a regex for the whole segment (":name{regex}")'
   const nameIssue = (name: string, hint?: string) =>
     `param ${JSON.stringify(name)}: ${NAME_RULE}${hint === undefined ? '' : `; ${hint}`}`
 
@@ -79,7 +80,7 @@ describe('route path check', () => {
       [String.raw`/:id(\d+)`, 'id', String.raw`:id{\d+}`],
       [String.raw`/:id(\d{2})/x`, 'id', String.raw`:id{\d{2}}`],
       [String.raw`/:id(a|b)`, 'id', ':id{a|b}'],
-      [String.raw`/:id(\d+)?`, 'id', String.raw`:id{\d+}?`],
+      [String.raw`/:id(\d+)?`, 'id', String.raw`:id{\d+}`],
       // a regex the check refuses is not shown
       [String.raw`/:id(a$)`, 'id', ':name{regex}'],
       [String.raw`/:id(\d+)(x)`, 'id', ':name{regex}'],
@@ -91,6 +92,8 @@ describe('route path check', () => {
     }
     // a "/" inside the parentheses splits the segment
     expect(() => get('/:id([^/]+)')).toThrow(nameIssue('id([^', 'write ":name{regex}"'))
+    // a "?" before the end of the path comes first
+    endpointRefuses(String.raw`/p/:id(\d+)?/z`, nameIssue('id', OPTIONAL_RULE))
   })
 
   it('refuses a "?" in the middle of a path', () => {
@@ -104,34 +107,21 @@ describe('route path check', () => {
     }
   })
 
-  it('refuses text after a param name and says where to put it', () => {
-    for (const [path, name, hint] of [
-      ['/:file.json', 'file.json', String.raw`put ".json" in its own segment (":file/.json"), or make it part of the regex (":file{[^/]+\.json}")`],
-      ['/:id:publish', 'id:publish', 'put "publish" in its own segment (":id/publish"), or make it part of the regex (":id{[^/]+:publish}")'],
-      ['/:id@', 'id@', 'put "@" in its own segment (":id/@"), or make it part of the regex (":id{[^/]+@}")'],
-      // a path that ends with "?" takes no regex with "/"
-      ['/:file.json/:a?', 'file.json', 'put ".json" in its own segment (":file/.json")'],
-      ['/:id@2', 'id@2', undefined],
-      ['/:id#0', 'id#0', undefined],
-      ['/:id.json{[0-9]+}', 'id.json', undefined],
-      ['/:.json', '.json', undefined],
+  it('refuses text after a param name with one hint', () => {
+    for (const [path, name] of [
+      ['/:file.json', 'file.json'],
+      ['/:id:publish', 'id:publish'],
+      ['/:id.:format', 'id.:format'],
+      ['/:from-:to', 'from-:to'],
+      ['/f/:file.json?', 'file.json'],
+      ['/f/:id.', 'id.'],
+      ['/:id@2', 'id@2'],
+      ['/:id.json{[0-9]+}', 'id.json'],
     ] as const) {
-      endpointRefuses(path, nameIssue(name, hint))
+      endpointRefuses(path, nameIssue(name, SUFFIX_HINT))
     }
-  })
-
-  it('shows only hints the check accepts', () => {
-    for (const path of [String.raw`/:id(\d+)`, String.raw`/:id(\d+)/:a?`, '/:file.json', '/:id:publish', '/:id@', '/:file.json/:a?', '/:id.a-b_c:d@e']) {
-      let message = ''
-      try {
-        get(path)
-      } catch (error) {
-        message = (error as Error).message
-      }
-      const hints = [...message.split('; ').at(-1)!.matchAll(/"(:[^"]*)"/g)].map((match) => match[1]!)
-      expect(hints.length, path).toBeGreaterThan(0)
-      for (const hint of hints) expect(() => get(`/${hint}`), `${path} -> ${hint}`).not.toThrow()
-    }
+    // with no name before the text, the rule alone
+    endpointRefuses('/:.json', nameIssue('.json'))
   })
 
   it('refuses a param regex that is empty or is not a valid regular expression alone', () => {
@@ -195,8 +185,8 @@ describe('route path check', () => {
     const contract = defineContract()({ index: endpoint.get('/') })
     const rule = 'a param regex must not contain "#" or "@" followed by a digit, or by a backslash and a digit'
     for (const [path, detail] of [
-      [String.raw`/:a{[0-9]+}/:b{y@\0}`, String.raw`param "b": the regex "y@\\0" contains "@\\0"; ${rule}; write "[@]" for "@"`],
-      [String.raw`/x/:p{a#\1}`, String.raw`param "p": the regex "a#\\1" contains "#\\1"; ${rule}`],
+      [String.raw`/:a{[0-9]+}/:b{y@\0}`, String.raw`param "b": the regex "y@\\0" contains "@\\0"; ${rule}; write "[@]" for a literal "@", or write it last in a character class, "[a-z0-9@]"`],
+      [String.raw`/x/:p{a#\1}`, String.raw`param "p": the regex "a#\\1" contains "#\\1"; ${rule}; write "[#]" for a literal "#", or write it last in a character class, "[a-z0-9#]"`],
     ] as const) {
       endpointRefuses(path, detail)
       expect(() => defineApi({ users: { contract, path, scopes: [] } } as never), path).toThrow(
@@ -226,21 +216,15 @@ describe('route path check', () => {
     }
   })
 
-  it('suggests writing "#" or "@" last in a class', () => {
+  it('says how to write a literal "#" or "@"', () => {
     const rule = 'a param regex must not contain "#" or "@" followed by a digit, or by a backslash and a digit'
-    for (const [pattern, token, hint] of [
-      ['[a-z@0-9]+', '@0', 'write "[a-z0-9@]+"'],
-      ['[^#1]', '#1', 'write "[^1#]"'],
-      ['x[@1#2]y', '@1', 'write "x[12@#]y"'],
-      // moving a character next to a "-" would change a range: no hint
-      ['[+-@0]', '@0', undefined],
-      ['[@0-9]', '@0', 'write "[0-9@]"'],
-      ['[x@0-]', '@0', undefined],
-      [String.raw`[\x4@0]`, '@0', undefined],
+    for (const [pattern, token, char] of [
+      ['[a-z@0-9]+', '@0', '@'],
+      ['y#1', '#1', '#'],
     ] as const) {
       endpointRefuses(
         `/x/:p{${pattern}}`,
-        `param "p": the regex ${JSON.stringify(pattern)} contains ${JSON.stringify(token)}; ${rule}${hint === undefined ? '' : `; ${hint}`}`,
+        `param "p": the regex ${JSON.stringify(pattern)} contains ${JSON.stringify(token)}; ${rule}; write "[${char}]" for a literal "${char}", or write it last in a character class, "[a-z0-9${char}]"`,
       )
     }
   })
@@ -250,10 +234,12 @@ describe('route path check', () => {
     for (const [path, hint, used] of [
       [String.raw`/x/:p{a$}`, String.raw`write "\x24" for a literal dollar`, String.raw`/x/:p{\x24}`],
       ['/x/:p{^a}', String.raw`write "\^" for a literal "^"`, String.raw`/x/:p{\^}`],
-      ['/x/:p{[a-z@0-9]+}', 'write "[a-z0-9@]+"', '/x/:p{[a-z0-9@]+}'],
-      ['/x/:p{y@0}', 'write "[@]" for "@"', '/x/:p{y[@]0}'],
-      [String.raw`/x/:p{y@\0}`, 'write "[@]" for "@"', String.raw`/x/:p{y[@]\0}`],
-      [String.raw`/x/:p{y\#0}`, String.raw`write "[#]" for "\#"`, '/x/:p{y[#]0}'],
+      ['/x/:p{y@0}', 'write "[@]" for a literal "@"', '/x/:p{[@]}'],
+      ['/x/:p{y@0}', 'write it last in a character class, "[a-z0-9@]"', '/x/:p{[a-z0-9@]}'],
+      [String.raw`/x/:p{y\#0}`, 'write "[#]" for a literal "#"', '/x/:p{[#]}'],
+      [String.raw`/x/:p{y\#0}`, 'write it last in a character class, "[a-z0-9#]"', '/x/:p{[a-z0-9#]}'],
+      [String.raw`/:id(\d+)`, String.raw`write ":id{\d+}"`, String.raw`/:id{\d+}`],
+      ['/:file.json', 'write a regex for the whole segment (":name{regex}")', '/:name{regex}'],
       [String.raw`/x/:p{\{2\}}`, String.raw`write "\x7b" for a literal brace`, String.raw`/x/:p{\x7b}`],
       ['/x/:p{[}{]}', String.raw`write "\x7d" for a literal brace`, String.raw`/x/:p{\x7d}`],
       [String.raw`/x/:p{\p{L}}`, 'list the characters in a class, such as "[a-z]"', '/x/:p{[a-z]}'],
