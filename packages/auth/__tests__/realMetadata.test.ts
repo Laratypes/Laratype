@@ -52,7 +52,9 @@ const realMetadata = async (): Promise<EntityMetadata> => {
 const wired = (metadata: EntityMetadata, row: Account) => {
   const update = vi.fn(async (_criteria: Record<string, unknown>, _values: { password: string }) => ({ affected: 1 }))
   const query = {
+    alias: 'user',
     where: vi.fn(() => query),
+    andWhere: vi.fn(() => query),
     addSelect: vi.fn(() => query),
     getOne: vi.fn(async () => row),
   }

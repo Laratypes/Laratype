@@ -1,5 +1,5 @@
 import type { Request } from "@laratype/http";
-import type { Model } from "@laratype/database";
+import { ModelQueryBuilder, type EntityMetadata, type Model, type Repository } from "@laratype/database";
 import { Facade } from "@laratype/core";
 import { Hash, ModelManagement, InternalException } from "@laratype/support";
 import type { Hasher } from "@laratype/support";
@@ -85,6 +85,36 @@ const primaryKeyOf = (model: PrimaryKeyModel): string => {
 /** Whether a thrown error is a column value type refusal from the database rule (docs/v1/database.md › Diagnostics). */
 const isColumnValueTypeError = (error: unknown): boolean =>
   typeof error === "object" && error !== null && (error as { code?: unknown }).code === "COLUMN_VALUE_TYPE";
+
+/** Whether `name` is an embedded object itself, top-level or nested, refused as a lookup field. */
+const isEmbedName = (metadata: EntityMetadata, name: string): boolean =>
+  (metadata.allEmbeddeds ?? metadata.embeddeds ?? []).some((embedded) => embedded.propertyPath === name);
+
+/** The many-to-one or owning one-to-one relation whose property path is `name`, if any. */
+const lookupRelation = (metadata: EntityMetadata, name: string): EntityMetadata["relations"][number] | undefined =>
+  (metadata.relations ?? []).find(
+    (relation) =>
+      relation.propertyPath === name
+      && (relation.isManyToOne === true || relation.isOneToOneOwner === true),
+  );
+
+/**
+ * The column a lookup field name is checked against: a column whose `propertyPath` is `name` (a top-level column,
+ * a declared foreign-key column, an embedded column path or a relation's join column), else the single join column of
+ * a many-to-one or owning one-to-one relation whose `propertyPath` is `name`.
+ */
+const lookupColumn = (metadata: EntityMetadata, name: string): EntityMetadata["columns"][number] | undefined => {
+  const column = (metadata.columns ?? []).find((candidate) => candidate.propertyPath === name);
+  if (column !== undefined) return column;
+  const relation = lookupRelation(metadata, name);
+  return relation?.joinColumns?.length === 1 ? relation.joinColumns[0] : undefined;
+};
+
+/** Whether `name` is a many-to-one or owning one-to-one relation with two or more join columns. */
+const isCompositeRelation = (metadata: EntityMetadata, name: string): boolean => {
+  const relation = lookupRelation(metadata, name);
+  return relation !== undefined && (relation.joinColumns?.length ?? 0) >= 2;
+};
 
 /**
  * Looks a model up by a token id through `findOneBy({ [primaryKey]: id })`: the id is tried as given first, and only
@@ -264,11 +294,21 @@ export default class TokenGuard<User = any> {
    * `passwordField` (the model's `passwordField`, `password` by default): the user is looked up by the other fields
    * only, and the password is then checked with `Hash.checkAsync()`, since a salted hash can't be matched in the
    * query and scrypt stays off the event loop. A hash from an older format (0.5's sha256) is replaced on a
-   * successful login. A lookup that reaches the password check costs at least one scrypt derivation: an unknown user,
-   * or a user whose stored hash is a 0.5 sha256 or unparseable, also runs a dummy check (see `payDummyCheck()`). That
-   * padding is best effort: a password that is not a string, fields with no lookup value left, or a lookup value that is
-   * not a string, a boolean or a finite number answer `null` before any query and pay none, and a rejected dummy build
-   * answers `null` without a completed check.
+   * successful login. Every lookup field whose name is a column property path, or the property path of a
+   * many-to-one or owning one-to-one relation with one join column, must fit its column by the database column value
+   * rule (docs/v1/database.md › Model) — a `transformer.to` that returns something other than a scalar resolves
+   * `null` too. `ModelQueryBuilder.where()` checks the known fields before the lookup, while the lookup itself stays
+   * TypeORM's `where(where)`, so a column transformer's `to` runs twice for one attempt (the check and the query), as
+   * in `findOneBy()`. A value that does not fit its column, a composite relation name (two or more join columns), or
+   * the name of an embed (top-level or nested) answers `null` before any query and pays none; a `transformer.to`
+   * that throws rejects, as before. An unknown field, a relation that is not many-to-one or owning one-to-one, or a
+   * leaf that exists only inside an embed goes to TypeORM's query builder unchanged after the known fields are
+   * checked; a name the model does not have rejects there, as a database error does. A lookup that reaches the password check costs at least one scrypt
+   * derivation: an unknown user, or a user whose stored hash is a 0.5 sha256 or unparseable, also runs a dummy check
+   * (see `payDummyCheck()`). That padding is best effort: a password that is not a string, fields with no lookup
+   * value left, a lookup value that is not a string, a boolean or a finite number, a lookup value that does not fit
+   * its column, a composite relation name, or the name of an embed (top-level or nested) answer `null` before any
+   * query and pay none, and a rejected dummy build answers `null` without a completed check.
    */
   async attempt(fields: Record<string, any>): Promise<User | null> {
     const model: typeof Model = this.config.provider;
@@ -281,7 +321,48 @@ export default class TokenGuard<User = any> {
       return null;
     }
 
-    const column = model.getRepository().metadata.findColumnWithPropertyName(passwordField);
+    const metadata = model.getRepository().metadata;
+    const names = Object.keys(where);
+    const knownFields: Record<string, unknown> = {};
+    const viewColumns: EntityMetadata["columns"] = [];
+    for (const name of names) {
+      // The name of an embed itself (top-level or nested) is refused, never used as a lookup condition
+      if (isEmbedName(metadata, name)) return null;
+      // A composite relation key is several columns, so one scalar lookup value can never name it
+      if (isCompositeRelation(metadata, name)) return null;
+      const column = lookupColumn(metadata, name);
+      if (column === undefined) continue;
+      knownFields[name] = where[name];
+      // The public where() rule accepts only an own top-level column: strip the relation and embedded path metadata
+      // so a declared foreign-key column, a relation's single join column or an embedded path is checked too.
+      viewColumns.push(Object.create(column, {
+        propertyName: { value: name },
+        propertyPath: { value: name },
+        relationMetadata: { value: undefined },
+      }));
+    }
+
+    if (Object.keys(knownFields).length > 0) {
+      // The rule only checks the known fields: the recorder discards the conditions, and the lookup below stays
+      // TypeORM's own where(where), so a column transformer's to() runs twice (the check and the query), as findOneBy().
+      const recorder = {
+        alias: ALIAS,
+        andWhere() {
+          return recorder;
+        },
+      };
+      try {
+        new ModelQueryBuilder({
+          metadata: Object.create(metadata, { columns: { value: viewColumns } }),
+          createQueryBuilder: () => recorder,
+        } as unknown as Repository<any>).where(knownFields);
+      } catch (error) {
+        if (isColumnValueTypeError(error)) return null;
+        throw error;
+      }
+    }
+
+    const column = metadata.findColumnWithPropertyName(passwordField);
     if (!column) throw new Error(`[@laratype/auth] ${model.name} has no "${passwordField}" column (the guard's passwordField)`);
     // addSelect: the password column is usually { select: false }
     const user: any = await model.createQueryBuilder(ALIAS).where(where).addSelect(`${ALIAS}.${column.propertyPath}`).getOne();

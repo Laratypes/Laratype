@@ -14,7 +14,19 @@ import { Controller, Middleware, RequestKernel, ResponseKernel, type Request } f
 import { AUTH_CONFIG, Auth, AuthGuard, AuthManager, AuthVerification, PASSPORT, Passport, PassportGuard, PassportServiceProvider, PassportStrategy, TokenGuard } from '../src'
 
 const passwordColumn = { propertyPath: 'password', isSelect: false }
-const repository = { metadata: { primaryColumns: [{ propertyName: 'id' }], findColumnWithPropertyName: (name: string) => (name === 'password' ? passwordColumn : undefined) } }
+const repository = {
+  metadata: {
+    primaryColumns: [{ propertyName: 'id' }],
+    columns: [
+      { propertyName: 'id', propertyPath: 'id', relationMetadata: undefined, embeddedMetadata: undefined, type: Number },
+      { propertyName: 'email', propertyPath: 'email', relationMetadata: undefined, embeddedMetadata: undefined, type: String },
+      { propertyName: 'password', propertyPath: 'password', relationMetadata: undefined, embeddedMetadata: undefined, type: String, isSelect: false },
+    ],
+    relations: [],
+    embeddeds: [],
+    findColumnWithPropertyName: (name: string) => (name === 'password' ? passwordColumn : undefined),
+  },
+}
 
 /** The model statics the test models share: rows, the password-column repository and the query of `attempt()`. */
 class ModelFixture {
@@ -26,11 +38,17 @@ class ModelFixture {
     return this.rows.find(row => Object.entries(fields).every(([key, value]) => (row as any)[key] === value)) ?? null
   }
   /** The password column is { select: false }: the login adds it to the select, then reads it off the row. */
-  static createQueryBuilder(this: typeof ModelFixture, _alias: string) {
+  static createQueryBuilder(this: typeof ModelFixture, alias: string) {
     let where: Record<string, unknown> = {}
     const Model = this
     const query = {
+      alias,
       where: (value: Record<string, unknown>) => { where = value; return query },
+      andWhere: (sql: string, parameters: Record<string, unknown> = {}) => {
+        const match = /\.`?([^`.]+)`? = :(\w+)/.exec(sql)
+        if (match) where[match[1]!] = parameters[match[2]!]
+        return query
+      },
       addSelect: (_: string) => query,
       getOne: async () => {
         // A typeorm entity, so issueToken() finds the model by the constructor name
