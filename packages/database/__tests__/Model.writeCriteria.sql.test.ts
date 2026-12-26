@@ -1,4 +1,4 @@
-// A11: write criteria (update/delete), id lookups (findOneById/findByIds/preload), binary columns and simple-array
+// Write criteria (update/delete), id lookups (findOneById/findByIds/preload), binary columns and simple-array
 // over real TypeORM metadata, SQL and parameters with a fake query runner (docs/v1/database.md > Model).
 import "reflect-metadata";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -1217,6 +1217,18 @@ describe("Model.write criteria over real SQL (A11)", () => {
     reset();
     await expect(WriteOverride.findOneById({ slug: "ada" } as never)).resolves.toBeNull();
     expect(executed).toEqual([]);
+  });
+
+  it("returns a row named by both an id map and a primitive id once on an overridden primaryKey", async () => {
+    const row = (id: number, slug: string) => ({
+      WriteOverride_id: id,
+      WriteOverride_slug: slug,
+      WriteOverride_name: slug,
+    });
+    nextSelectRows = [row(1, "ada"), row(2, "bob")];
+    const found = await WriteOverride.findByIds(["ada", { id: 1 }, "bob", { id: 2 }] as never);
+    expect(found.map((entity) => [entity.id, entity.slug])).toEqual([[1, "ada"], [2, "bob"]]);
+    expect(executed.map(({ params }) => params)).toEqual([[1, 2], ["ada", "bob"]]);
   });
 
   it("checks embedded primary keys and class-instance id maps against the inherited lookup SQL", async () => {

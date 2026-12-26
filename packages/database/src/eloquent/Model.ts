@@ -2302,7 +2302,7 @@ const resolveIdKey = (
 ): Record<string, unknown> | undefined => {
   try {
     if (isIdMapValue(id)) {
-      // Id maps always use the database primary columns, as at 7f7255ef and as write object criteria do.
+      // Id maps always use the database primary columns, as write object criteria do.
       const map: Record<string, unknown> = {};
       for (const column of metadata.primaryColumns) {
         const value = column.getEntityValue(id);
@@ -2821,7 +2821,11 @@ async function guardedFindByIds<T extends BaseEntity>(this: ModelClass<T>, ids: 
   }
   const mapped = await findByIds.findByIds(mapKeys);
   const primitives = await finder.find({ where: { [override.propertyName]: In(values) } });
-  return [...mapped, ...primitives];
+  // A row that both an id map and a primitive id name is returned once
+  return [
+    ...mapped,
+    ...primitives.filter((entity) => !mapped.some((other) => metadata.compareEntities(other, entity))),
+  ];
 }
 
 /** `findOneById(id)` with a key that does not fit resolved `null` before any query (A11). */
