@@ -3,6 +3,7 @@
 import "reflect-metadata";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
+  And,
   DataSource,
   EntitySchema,
   Equal,
@@ -10,6 +11,7 @@ import {
   IsNull,
   LessThan,
   Not,
+  Or,
   Raw,
 } from "typeorm";
 import Model from "../src/eloquent/Model";
@@ -130,6 +132,55 @@ class WriteOwner extends Model {
   declare name: string;
   declare targetId: string;
   declare target: WriteTarget;
+}
+
+class WriteEmbeddedKeyValue {
+  declare a: number;
+}
+
+class WriteEmbeddedKey extends Model {
+  static override readonly fillable = ["name"];
+  declare key: WriteEmbeddedKeyValue;
+  declare name: string;
+}
+
+class WriteEmbeddedDetails {
+  declare label: string;
+}
+
+class WriteEmbedded extends Model {
+  static override readonly fillable = ["name"];
+  declare id: number;
+  declare name: string;
+  declare details: WriteEmbeddedDetails;
+}
+
+class WriteCompositeOverride extends Model {
+  static override readonly fillable = ["name"];
+  declare id: number;
+  declare locale: string;
+  declare name: string;
+  static override get primaryKey(): string {
+    return "id";
+  }
+}
+
+class WriteCompositeOwner extends Model {
+  static override readonly fillable = ["name"];
+  declare id: number;
+  declare name: string;
+  declare ownerId: number | null;
+  declare ownerLocale: string | null;
+  declare owner: WriteLocale | null;
+}
+
+class WriteIdDto {
+  id = 5;
+  ignored = "ignored";
+}
+
+class WriteEmbeddedIdDto {
+  key = { a: 5 };
 }
 
 const userSchema = new EntitySchema({
@@ -264,6 +315,77 @@ const ownerSchema = new EntitySchema({
   },
 });
 
+const embeddedKeyValueSchema = new EntitySchema({
+  name: "WriteEmbeddedKeyValue",
+  columns: {
+    a: { type: Number, primary: true },
+  },
+});
+
+const embeddedKeySchema = new EntitySchema({
+  name: "WriteEmbeddedKey",
+  tableName: "write_embedded_key",
+  target: WriteEmbeddedKey,
+  columns: {
+    name: { type: String },
+  },
+  embeddeds: {
+    key: { schema: embeddedKeyValueSchema, prefix: "key" },
+  },
+});
+
+const embeddedDetailsSchema = new EntitySchema({
+  name: "WriteEmbeddedDetails",
+  columns: {
+    label: { type: String },
+  },
+});
+
+const embeddedSchema = new EntitySchema({
+  name: "WriteEmbedded",
+  tableName: "write_embedded",
+  target: WriteEmbedded,
+  columns: {
+    id: { type: Number, primary: true },
+    name: { type: String },
+  },
+  embeddeds: {
+    details: { schema: embeddedDetailsSchema, prefix: "details" },
+  },
+});
+
+const compositeOverrideSchema = new EntitySchema({
+  name: "WriteCompositeOverride",
+  tableName: "write_composite_override",
+  target: WriteCompositeOverride,
+  columns: {
+    id: { type: Number, primary: true },
+    locale: { type: String, primary: true },
+    name: { type: String },
+  },
+});
+
+const compositeOwnerSchema = new EntitySchema({
+  name: "WriteCompositeOwner",
+  tableName: "write_composite_owner",
+  target: WriteCompositeOwner,
+  columns: {
+    id: { type: Number, primary: true },
+    name: { type: String },
+  },
+  relations: {
+    owner: {
+      type: "many-to-one",
+      target: "WriteLocale",
+      joinColumn: [
+        { name: "ownerId", referencedColumnName: "id" },
+        { name: "ownerLocale", referencedColumnName: "locale" },
+      ],
+      nullable: true,
+    },
+  },
+});
+
 let dataSource: DataSource;
 let executed: Array<{ sql: string; params: unknown[] }> = [];
 let nextSelectRows: unknown[] = [];
@@ -303,6 +425,10 @@ beforeAll(async () => {
       transformerKeySchema,
       targetSchema,
       ownerSchema,
+      embeddedKeySchema,
+      embeddedSchema,
+      compositeOverrideSchema,
+      compositeOwnerSchema,
     ],
     synchronize: false,
   });
@@ -330,6 +456,10 @@ beforeAll(async () => {
     WriteTransformerKey,
     WriteTarget,
     WriteOwner,
+    WriteEmbeddedKey,
+    WriteEmbedded,
+    WriteCompositeOverride,
+    WriteCompositeOwner,
   ]) {
     (entity as unknown as { getRepository: () => unknown }).getRepository = () =>
       dataSource.getRepository(entity.name);
@@ -373,6 +503,55 @@ const refused = async (promise: Promise<unknown>): Promise<Error & { code?: stri
 const data = () => ({ name: "next" });
 const row = (id: number, extra: Record<string, unknown> = {}) =>
   Object.assign(new WriteUser(), { id, code: `code-${id}`, ...extra });
+
+const extractWhereCondition = (sql: string): string => {
+  const match = /\bWHERE\b([\s\S]*?)(?:\s+LIMIT\s+\d+)?$/i.exec(sql);
+  expect(match, sql).not.toBeNull();
+  return match![1]!.trim();
+};
+
+const normalizedCondition = (condition: string): string =>
+  condition
+    .replace(/`[^`]+`\./g, "")
+    .replace(/[()]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+const findOneByQuery = async (model: typeof Model, criteria: unknown) => {
+  reset();
+  await expect(model.findOneBy(criteria as never)).resolves.toBeNull();
+  expect(executed).toHaveLength(1);
+  return lastQuery();
+};
+
+const compareConditionWithFinder = async (
+  model: typeof Model,
+  criteria: () => unknown,
+  writeQuery: { sql: string; params: unknown[] },
+  method: Method,
+) => {
+  const finder = await findOneByQuery(model, criteria());
+  expect(normalizedCondition(extractWhereCondition(writeQuery.sql))).toBe(
+    normalizedCondition(extractWhereCondition(finder.sql)),
+  );
+  expect(writeQuery.params.slice(method === "update" ? 1 : 0)).toEqual(finder.params);
+};
+
+const compareLookupWithPlain = async (
+  runModel: () => Promise<unknown>,
+  runPlain: () => Promise<unknown>,
+): Promise<void> => {
+  reset();
+  await runModel();
+  expect(executed).toHaveLength(1);
+  const modelQuery = lastQuery();
+  reset();
+  await runPlain();
+  expect(executed).toHaveLength(1);
+  const plainQuery = lastQuery();
+  expect(modelQuery.sql).toBe(plainQuery.sql);
+  expect(modelQuery.params).toEqual(plainQuery.params);
+};
 
 describe("Model.write criteria over real SQL (A11)", () => {
   const methods: Method[] = ["update", "delete"];
@@ -478,6 +657,349 @@ describe("Model.write criteria over real SQL (A11)", () => {
     }
   });
 
+  it("covers the fix-round write cells for relations, Raw precedence, composite overrides, empty arrays and bad id lists", async () => {
+    type FixCell = {
+      readonly label: string;
+      readonly model: typeof Model;
+      readonly criteria: () => unknown;
+      readonly outcome: "accept" | "refuse";
+      readonly code?: string;
+      readonly message?: string;
+      readonly finderRefusal?: boolean;
+      readonly compareFinder?: boolean;
+      readonly verify?: (sql: string, params: unknown[], method: Method) => void;
+    };
+    const rawOr = () => Raw((alias) => `${alias} = 'a' OR ${alias} = 'b'`);
+    const rawParam = () =>
+      Raw((alias) => `${alias} = :a OR ${alias} = :b`, { a: "x", b: "y" });
+    const criteriaParams = (method: Method, params: unknown[]): unknown[] =>
+      method === "update" ? params.slice(1) : params;
+    const cells: FixCell[] = [
+      {
+        label: "relation object extra column",
+        model: WriteUser,
+        criteria: () => ({ manager: { id: 1, name: "extra" } }),
+        outcome: "refuse",
+        message: '"name" is not a referenced join column',
+      },
+      {
+        label: "relation object unknown extra column",
+        model: WriteUser,
+        criteria: () => ({ manager: { id: 1, active: false } }),
+        outcome: "refuse",
+        message: '"active" is not a referenced join column',
+      },
+      {
+        label: "relation object extra operator",
+        model: WriteUser,
+        criteria: () => ({ manager: { id: 1, name: In(["a", "b"]) } }),
+        outcome: "refuse",
+        message: '"name" is not a referenced join column',
+      },
+      {
+        label: "relation object non-pk join extra column",
+        model: WriteUser,
+        criteria: () => ({ owned: { code: "ada", name: "extra" } }),
+        outcome: "refuse",
+        message: '"name" is not a referenced join column',
+      },
+      {
+        label: "composite relation object extra column",
+        model: WriteCompositeOwner,
+        criteria: () => ({ owner: { id: 1, locale: "en", name: "extra" } }),
+        outcome: "refuse",
+        message: '"name" is not a referenced join column',
+      },
+      {
+        label: "relation entity extra columns stay accepted by key",
+        model: WriteUser,
+        criteria: () => ({ manager: row(7, { name: "extra", age: 9 }) }),
+        outcome: "accept",
+        verify: (sql, params, method) => {
+          expect(sql).toContain("`managerId` = ?");
+          expect(criteriaParams(method, params)).toEqual([7]);
+        },
+      },
+      {
+        label: "relation object referenced operator",
+        model: WriteUser,
+        criteria: () => ({ manager: { id: In([1, 2]) } }),
+        outcome: "accept",
+        verify: (sql, params, method) => {
+          expect(sql).toContain("`managerId` IN (?, ?)");
+          expect(criteriaParams(method, params)).toEqual([1, 2]);
+        },
+      },
+      {
+        label: "composite relation object with both keys",
+        model: WriteCompositeOwner,
+        criteria: () => ({ owner: { id: 1, locale: "en" } }),
+        outcome: "accept",
+        verify: (sql, params, method) => {
+          expect(sql).toContain("(`ownerId` = ? AND `ownerLocale` = ?)");
+          expect(criteriaParams(method, params)).toEqual([1, "en"]);
+        },
+      },
+      {
+        label: "Raw OR alone",
+        model: WriteUser,
+        criteria: () => ({ name: rawOr() }),
+        outcome: "accept",
+        compareFinder: true,
+        verify: (sql, params, method) => {
+          expect(sql).toContain("WHERE (`name` = 'a' OR `name` = 'b')");
+          expect(criteriaParams(method, params)).toEqual([]);
+        },
+      },
+      {
+        label: "Raw OR beside another key",
+        model: WriteUser,
+        criteria: () => ({ name: rawOr(), age: 1 }),
+        outcome: "accept",
+        compareFinder: true,
+        verify: (sql, params, method) => {
+          expect(sql).toContain("WHERE ((`name` = 'a' OR `name` = 'b') AND `age` = ?)");
+          expect(criteriaParams(method, params)).toEqual([1]);
+        },
+      },
+      {
+        label: "Raw OR inside And",
+        model: WriteUser,
+        criteria: () => ({ name: And(rawOr(), Raw((alias) => `${alias} != 'c'`)) }),
+        outcome: "accept",
+        compareFinder: true,
+        verify: (sql, params, method) => {
+          expect(sql).toContain(
+            "WHERE ((`name` = 'a' OR `name` = 'b') AND (`name` != 'c'))",
+          );
+          expect(criteriaParams(method, params)).toEqual([]);
+        },
+      },
+      {
+        label: "Raw OR inside Or",
+        model: WriteUser,
+        criteria: () => ({ name: Or(rawOr(), Raw((alias) => `${alias} = 'c'`)) }),
+        outcome: "accept",
+        compareFinder: true,
+        verify: (sql, params, method) => {
+          expect(sql).toContain(
+            "WHERE ((`name` = 'a' OR `name` = 'b') OR (`name` = 'c'))",
+          );
+          expect(criteriaParams(method, params)).toEqual([]);
+        },
+      },
+      {
+        label: "Raw OR inside Not",
+        model: WriteUser,
+        criteria: () => ({ name: Not(rawOr()) }),
+        outcome: "accept",
+        compareFinder: true,
+        verify: (sql, params, method) => {
+          expect(sql).toContain("WHERE NOT((`name` = 'a' OR `name` = 'b'))");
+          expect(criteriaParams(method, params)).toEqual([]);
+        },
+      },
+      {
+        label: "Raw OR with named parameters",
+        model: WriteUser,
+        criteria: () => ({ name: rawParam() }),
+        outcome: "accept",
+        compareFinder: true,
+        verify: (sql, params, method) => {
+          expect(sql).toContain("WHERE (`name` = ? OR `name` = ?)");
+          expect(criteriaParams(method, params)).toEqual(["x", "y"]);
+        },
+      },
+      {
+        label: "Raw sql fragment",
+        model: WriteUser,
+        criteria: () => ({ name: Raw("1 = 1") }),
+        outcome: "accept",
+        compareFinder: true,
+        verify: (sql, params, method) => {
+          expect(sql).toContain("WHERE (`name` = 1 = 1)");
+          expect(criteriaParams(method, params)).toEqual([]);
+        },
+      },
+      {
+        label: "composite override primitive id",
+        model: WriteCompositeOverride,
+        criteria: () => 1,
+        outcome: "refuse",
+        message: "has a composite primary key",
+      },
+      {
+        label: "composite override primitive id list",
+        model: WriteCompositeOverride,
+        criteria: () => [1, 2],
+        outcome: "refuse",
+        message: "has a composite primary key",
+      },
+      {
+        label: "composite override id map",
+        model: WriteCompositeOverride,
+        criteria: () => ({ id: 1, locale: "en" }),
+        outcome: "accept",
+        compareFinder: true,
+        verify: (sql, params, method) => {
+          expect(sql).toContain("(`id` = ? AND `locale` = ?)");
+          expect(criteriaParams(method, params)).toEqual([1, "en"]);
+        },
+      },
+      {
+        label: "empty array on primary key column",
+        model: WriteUser,
+        criteria: () => ({ id: [] }),
+        outcome: "refuse",
+        message: "at least one condition",
+        finderRefusal: true,
+      },
+      {
+        label: "empty array on string column",
+        model: WriteUser,
+        criteria: () => ({ name: [] }),
+        outcome: "refuse",
+        message: "at least one condition",
+        finderRefusal: true,
+      },
+      {
+        label: "empty array beside another key",
+        model: WriteUser,
+        criteria: () => ({ name: [], age: 1 }),
+        outcome: "refuse",
+        message: "at least one condition",
+      },
+      {
+        label: "empty array in relation object",
+        model: WriteUser,
+        criteria: () => ({ manager: { id: [] } }),
+        outcome: "refuse",
+        message: "takes a nested entity only by its primary key",
+        finderRefusal: true,
+      },
+      {
+        label: "empty array in embedded object",
+        model: WriteEmbedded,
+        criteria: () => ({ details: { label: [] } }),
+        outcome: "refuse",
+        message: "at least one condition",
+        finderRefusal: true,
+      },
+      {
+        label: "embedded column value",
+        model: WriteEmbedded,
+        criteria: () => ({ details: { label: "x" } }),
+        outcome: "accept",
+        compareFinder: true,
+        verify: (sql, params, method) => {
+          expect(sql).toContain("`detailsLabel` = ?");
+          expect(criteriaParams(method, params)).toEqual(["x"]);
+        },
+      },
+      {
+        label: "id list with null",
+        model: WriteUser,
+        criteria: () => [1, null],
+        outcome: "refuse",
+        code: "COLUMN_VALUE_TYPE",
+      },
+      {
+        label: "id list with undefined",
+        model: WriteUser,
+        criteria: () => [1, undefined],
+        outcome: "refuse",
+        code: "COLUMN_VALUE_TYPE",
+      },
+      {
+        label: "id list with only null",
+        model: WriteUser,
+        criteria: () => [null],
+        outcome: "refuse",
+        code: "COLUMN_VALUE_TYPE",
+      },
+    ];
+
+    for (const method of methods) {
+      for (const cell of cells) {
+        reset();
+        const criteria = cell.criteria();
+        if (cell.outcome === "refuse") {
+          const error = await refused(callWrite(cell.model, method, criteria, data()));
+          expect(executed, `${method} ${cell.label}`).toEqual([]);
+          if (cell.code !== undefined) expect(error.code, `${method} ${cell.label}`).toBe(cell.code);
+          if (cell.message !== undefined) expect(error.message, `${method} ${cell.label}`).toContain(cell.message);
+          if (cell.finderRefusal) {
+            reset();
+            const finderError = await refused(cell.model.findOneBy(cell.criteria() as never));
+            expect(executed, `${method} ${cell.label} finder`).toEqual([]);
+            expect(error.message, `${method} ${cell.label} finder message`).toBe(finderError.message);
+          }
+          continue;
+        }
+        await callWrite(cell.model, method, criteria, data());
+        const query = lastQuery();
+        expect(executed, `${method} ${cell.label}`).toHaveLength(1);
+        cell.verify?.(query.sql, query.params, method);
+        if (cell.compareFinder) {
+          await compareConditionWithFinder(cell.model, cell.criteria, query, method);
+        }
+      }
+    }
+  });
+
+  it("checks embedded primary keys and class-instance id maps against the inherited lookup SQL", async () => {
+    const embeddedRepository = () => dataSource.getRepository(WriteEmbeddedKey);
+    const userRepository = () => dataSource.getRepository(WriteUser);
+
+    await compareLookupWithPlain(
+      () => WriteEmbeddedKey.findOneById(5),
+      () => embeddedRepository().findOneById(5),
+    );
+    await compareLookupWithPlain(
+      () => WriteEmbeddedKey.findByIds([5] as never),
+      () => embeddedRepository().findByIds([5] as never),
+    );
+    await compareLookupWithPlain(
+      () => WriteEmbeddedKey.findOneById({ key: { a: 5 } } as never),
+      () => embeddedRepository().findOneById({ key: { a: 5 } } as never),
+    );
+    await compareLookupWithPlain(
+      () => WriteEmbeddedKey.findByIds([{ key: { a: 5 } }] as never),
+      () => embeddedRepository().findByIds([{ key: { a: 5 } }] as never),
+    );
+    await compareLookupWithPlain(
+      () => WriteEmbeddedKey.update(5, { name: "next" } as never),
+      () => embeddedRepository().update(5, { name: "next" } as never),
+    );
+    await compareLookupWithPlain(
+      () => WriteEmbeddedKey.delete(5),
+      () => embeddedRepository().delete(5),
+    );
+    await compareLookupWithPlain(
+      () => WriteEmbeddedKey.preload({ key: { a: 5 }, name: "next" } as never),
+      () => embeddedRepository().preload({ key: { a: 5 }, name: "next" } as never),
+    );
+
+    const dto = () => new WriteIdDto();
+    await compareLookupWithPlain(
+      () => WriteUser.findOneById(dto() as never),
+      () => userRepository().findOneById(dto() as never),
+    );
+    await compareLookupWithPlain(
+      () => WriteUser.findByIds([dto()] as never),
+      () => userRepository().findByIds([dto()] as never),
+    );
+    const embeddedDto = () => new WriteEmbeddedIdDto();
+    await compareLookupWithPlain(
+      () => WriteEmbeddedKey.findOneById(embeddedDto() as never),
+      () => embeddedRepository().findOneById(embeddedDto() as never),
+    );
+    await compareLookupWithPlain(
+      () => WriteEmbeddedKey.findByIds([embeddedDto()] as never),
+      () => embeddedRepository().findByIds([embeddedDto()] as never),
+    );
+  });
+
   it("keeps the model's transformer applied once in writes and counts operators against the budget", async () => {
     await WriteUser.update({ transformed: Equal("ada") }, { name: "next" });
     expect(lastQuery().params).toEqual(["next", "xada"]);
@@ -521,7 +1043,8 @@ describe("Model.write criteria over real SQL (A11)", () => {
 
   it("refuses writes with a malformed relation object and keeps the table's nested entity/credential rules", async () => {
     const noKey = await refused(WriteUser.update({ manager: { name: "ada" } } as never, { name: "next" }));
-    expect(noKey.message).toContain("referenced column");
+    expect(noKey.message).toContain("not a referenced join column");
+    expect(noKey.message).toContain('"name"');
     const entity = Object.assign(new WriteUser(), { name: "ada" });
     const noId = await refused(WriteUser.update({ manager: entity } as never, { name: "next" }));
     expect(noId.message).toContain("takes a nested entity only by its primary key");
