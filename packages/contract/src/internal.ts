@@ -242,7 +242,7 @@ const PARAM_MARKER = /[#@]\\?[0-9]/;
 const PARAM_NAME = /^[A-Za-z0-9_-]+$/;
 const PARAM_NAME_START = /^[A-Za-z0-9_-]*/;
 /** A param written with its regex in parentheses: the name, the regex text and an optional "?". */
-const PARAM_IN_PARENTHESES = /^:([A-Za-z0-9_-]+)\(([^]*)\)(\??)$/;
+const PARAM_IN_PARENTHESES = /^:([A-Za-z0-9_-]+)\(([\s\S]*)\)(\??)$/;
 /** Text after a param name that a hint can move to its own segment or into the regex. */
 const PARAM_SUFFIX = /^[.:@][A-Za-z0-9_.:@-]*$/;
 
