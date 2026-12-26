@@ -85,6 +85,13 @@ export const transformTo = (transformer: ValueTransformer | ValueTransformer[], 
     ? transformer.reduce<unknown>((transformed, entry) => entry.to(transformed), value)
     : transformer.to(value);
 
+/** The stable code a column value type refusal carries on its thrown error (docs/v1/database.md › Diagnostics). */
+export const COLUMN_VALUE_TYPE = "COLUMN_VALUE_TYPE";
+
+/** Marks an error thrown by the column value type rule with its stable code, keeping its class and message. */
+export const withColumnValueType = <E extends Error>(error: E): E =>
+  Object.assign(error, { code: COLUMN_VALUE_TYPE });
+
 /** Every binary column type: only there is a `Uint8Array` a value, and mysql2 binds it as one hex parameter. */
 const BINARY_COLUMN_TYPES: ReadonlySet<string> = new Set([
   "binary",

@@ -30,6 +30,7 @@ import {
   type ScalarValue,
   transformTo,
   valueType,
+  withColumnValueType,
 } from "./internal";
 import ModelQueryBuilder from "./ModelQueryBuilder";
 
@@ -742,10 +743,10 @@ const isColumnLeaf = (value: unknown, column: ColumnMetadata): boolean =>
 /** Throws the documented diagnostic for a value that failed `fitColumnValue()` / `fitColumnDatabaseValue()`. */
 const throwColumnFit = (fit: Extract<ReturnType<typeof fitColumnValue>, { ok: false }>, column: ColumnMetadata, path: string, key: string): never => {
   if (fit.reason === "non-scalar") {
-    if (column.transformer !== undefined) throw new Error(errors.transformerNotScalar(path, fit.value));
+    if (column.transformer !== undefined) throw withColumnValueType(new Error(errors.transformerNotScalar(path, fit.value)));
     throw new Error(columnNotPrimitive(key));
   }
-  throw new Error(errors.columnType(path, fit.reason, fit.value));
+  throw withColumnValueType(new Error(errors.columnType(path, fit.reason, fit.value)));
 };
 
 /**
@@ -957,10 +958,10 @@ const resolveRelationScalar = (
   const fit = fitColumnDatabaseValue(transformed, referenced);
   if (!fit.ok) {
     if (fit.reason === "non-scalar") {
-      if (referenced.transformer !== undefined) throw new Error(errors.transformerNotScalar(label, fit.value));
+      if (referenced.transformer !== undefined) throw withColumnValueType(new Error(errors.transformerNotScalar(label, fit.value)));
       throw new Error(relationNotWhere(label));
     }
-    throw new Error(errors.columnType(label, fit.reason, fit.value));
+    throw withColumnValueType(new Error(errors.columnType(label, fit.reason, fit.value)));
   }
   return transformed;
 };
@@ -1137,7 +1138,7 @@ const rewriteColumnOperator = (
     }
     if (transformer !== undefined && !operator.multipleParameters) {
       const transformed = transformTo(transformer, value);
-      if (!Array.isArray(transformed)) throw new Error(errors.transformerArray(label, transformed));
+      if (!Array.isArray(transformed)) throw withColumnValueType(new Error(errors.transformerArray(label, transformed)));
       for (let index = 0; index < transformed.length; index += 1) {
         const element = transformed[index];
         if (element === null || element === undefined) throw new Error(nullWhere(label, element));

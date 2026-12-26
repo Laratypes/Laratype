@@ -636,6 +636,34 @@ describe('ModelQueryBuilder.where', () => {
 describe('ModelQueryBuilder.where column value types (A10)', () => {
   const stringColumns = ['email', 'status', 'uuidValue'] as const
 
+  it('marks column value type refusals with COLUMN_VALUE_TYPE and only that rule carries the code', () => {
+    const codeOf = (run: () => unknown): unknown => {
+      try {
+        run();
+      } catch (error) {
+        return (error as { code?: unknown }).code;
+      }
+      throw new Error('the call was accepted');
+    };
+    const columnRefusals: Array<() => unknown> = [
+      () => builder().UserQuery.where('email', 42 as never),
+      () => builder().UserQuery.where('age', 'abc' as never),
+      () => builder().UserQuery.where('isActive', 'yes' as never),
+      () => builder().UserQuery.where('deletedAt', 42 as never),
+      () => builder().UserQuery.where('email', 'in', ['ada', 42] as never),
+      () => builder().UserQuery.where('hostile', 'ada' as never),
+      () => builder().UserQuery.where({ email: 42 } as never),
+    ];
+    for (const run of columnRefusals) expect(codeOf(run)).toBe('COLUMN_VALUE_TYPE');
+
+    const nonColumnRules: Array<() => unknown> = [
+      () => builder().UserQuery.where('age', 'nope' as never, 1 as never),
+      () => builder().UserQuery.where('missing' as never, 'x' as never),
+      () => builder().UserQuery.where('email', { email: 1 } as never),
+    ];
+    for (const run of nonColumnRules) expect(codeOf(run)).toBeUndefined();
+  })
+
   it('takes a string on a string-like column and refuses number, boolean and bigint with String(value)', () => {
     for (const column of stringColumns) {
       const { query, UserQuery } = builder()

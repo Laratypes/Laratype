@@ -8,6 +8,7 @@ import {
   isScalarValue,
   ownColumn,
   valueType,
+  withColumnValueType,
 } from "./internal";
 
 /**
@@ -343,28 +344,28 @@ export default class ModelQueryBuilder<T extends object = object> {
       if (fit.reason === "non-scalar") {
         if (column.transformer !== undefined) {
           if (operator !== undefined && index !== undefined) {
-            throw new ModelError(
+            throw withColumnValueType(new ModelError(
               errors.transformerInElement(column.propertyName, operator, valueType(fit.value), index),
-            );
+            ));
           }
-          throw new ModelError(errors.transformerValue(column.propertyName, valueType(fit.value)));
+          throw withColumnValueType(new ModelError(errors.transformerValue(column.propertyName, valueType(fit.value))));
         }
         throw new ModelError(errors.scalarValue(column.propertyName, fit.value));
       }
       if (operator !== undefined && index !== undefined) {
-        throw new ModelError(
+        throw withColumnValueType(new ModelError(
           errors.columnTypeIn(column.propertyName, operator, fit.reason, fit.value, index),
-        );
+        ));
       }
-      throw new ModelError(errors.columnType(column.propertyName, fit.reason, fit.value));
+      throw withColumnValueType(new ModelError(errors.columnType(column.propertyName, fit.reason, fit.value)));
     }
     if (!isScalarValue(fit.value)) {
       if (operator !== undefined && index !== undefined) {
-        throw new ModelError(
+        throw withColumnValueType(new ModelError(
           errors.transformerInElement(column.propertyName, operator, valueType(fit.value), index),
-        );
+        ));
       }
-      throw new ModelError(errors.transformerValue(column.propertyName, valueType(fit.value)));
+      throw withColumnValueType(new ModelError(errors.transformerValue(column.propertyName, valueType(fit.value))));
     }
     return fit.value;
   }

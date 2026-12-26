@@ -658,6 +658,46 @@ describe("Model.findOneBy() column value types over real SQL (A10)", () => {
     expect(queries.length).toBeGreaterThan(0);
   });
 
+  it("marks column value type refusals with COLUMN_VALUE_TYPE and only that rule carries the code", async () => {
+    const codeOf = async (run: () => Promise<unknown>): Promise<unknown> => {
+      try {
+        await run();
+      } catch (error) {
+        return (error as { code?: unknown }).code;
+      }
+      throw new Error("the call was accepted");
+    };
+    const columnRefusals: Array<() => Promise<unknown>> = [
+      () => TypeUser.findOneBy({ name: 42 } as never),
+      () => TypeUser.findOneBy({ name: In([42]) } as never),
+      () => TypeUser.findOneBy({ intValue: "abc" } as never),
+      () => TypeUser.findOneBy({ boolValue: "yes" } as never),
+      () => TypeUser.findOneBy({ dateValue: 42 } as never),
+      () => TypeUser.findOneBy({ toObject: "ada" } as never),
+      () => TypeUser.findOneBy({ brokenArray: Any(["a"]) } as never),
+      () => TransformedOwner.findOneBy({ target: Equal(42) } as never),
+    ];
+    for (const run of columnRefusals) {
+      expect(await codeOf(run)).toBe("COLUMN_VALUE_TYPE");
+    }
+
+    let deep: Record<string, unknown> = { id: 1 };
+    for (let level = 0; level < 9; level += 1) deep = { parent: deep };
+    const nonColumnRules: Array<() => Promise<unknown>> = [
+      () => TypeUser.findOneBy({} as never),
+      () => TypeUser.findOneBy(deep as never),
+      () => TypeUser.findOneBy({ transformedString: And(Equal("a"), Equal("b")) } as never),
+      () => TypeUser.findOneBy({ transformedString: Raw("1 = 1") } as never),
+    ];
+    for (const run of nonColumnRules) {
+      expect(await codeOf(run)).toBeUndefined();
+    }
+    // A plain non-scalar column value is the shape rule, not the column type rule
+    expect(await codeOf(() => TypeUser.findOneBy({ name: { a: 1 } } as never))).toBeUndefined();
+    // A transformer result of the wrong type is still the column type rule
+    expect(await codeOf(() => TypeUser.findOneBy({ toNumberOnString: "ada" } as never))).toBe("COLUMN_VALUE_TYPE");
+  });
+
   it("tables every operator on a plain, transformer and transformed-json column against TypeORM SQL", async () => {
     const columns = ["name", "transformedString", "jsonTransformed"] as const;
     const baseOperators: [string, () => FindOperator<unknown>][] = [
