@@ -106,6 +106,14 @@ const backslashesBefore = (text: string, at: number): number => {
 const routeRegexBraceIssue = (pattern: string): string | undefined => {
   const isDigit = (char: string | undefined) => char !== undefined && char >= "0" && char <= "9";
   const lastSlash = pattern.lastIndexOf("/");
+  const notQuantifier = (token: string) => {
+    const hint = token.startsWith("\\p") || token.startsWith("\\P")
+      ? 'list the characters in a class, such as "[a-z]"'
+      : token.startsWith("\\u")
+        ? 'write a code point as "\\uXXXX"'
+        : `write "${token.endsWith("}") ? "\\x7d" : "\\x7b"}" for a literal brace`;
+    return `has a brace ${JSON.stringify(token)} that is not a quantifier ({2}, {2,}, {2,4}); ${hint}`;
+  };
   for (let index = 0; index < pattern.length; index++) {
     const char = pattern[index]!;
     if (char === "{") {
@@ -116,35 +124,116 @@ const routeRegexBraceIssue = (pattern: string): string | undefined => {
         pattern[index - 2] === "\\" &&
         backslashesBefore(pattern, index - 2) % 2 === 0;
       if (escaped || afterEscapeLetter) {
-        const token = pattern.slice(escaped ? index - 1 : index - 2, index + 1);
-        return `has a brace ${JSON.stringify(token)} that is not a quantifier ({2}, {2,}, {2,4})`;
+        return notQuantifier(pattern.slice(escaped ? index - 1 : index - 2, index + 1));
       }
       let at = index + 1;
       const digits = at;
       while (isDigit(pattern[at])) at++;
-      if (at === digits) return 'has a brace "{" that is not a quantifier ({2}, {2,}, {2,4})';
+      if (at === digits) return notQuantifier("{");
       if (pattern[at] === ",") {
         at++;
         while (isDigit(pattern[at])) at++;
       }
-      if (pattern[at] !== "}") return 'has a brace "{" that is not a quantifier ({2}, {2,}, {2,4})';
+      if (pattern[at] !== "}") return notQuantifier("{");
       if (lastSlash > at) {
-        return `has a "/" after the quantifier ${JSON.stringify(pattern.slice(index, at + 1))}`;
+        return `has a "/" after the quantifier ${JSON.stringify(pattern.slice(index, at + 1))}; write "\\x2f" for that "/"`;
       }
       index = at;
       continue;
     }
     if (char === "}") {
       const escaped = backslashesBefore(pattern, index) % 2 === 1;
-      const token = escaped ? pattern.slice(index - 1, index + 1) : "}";
-      return `has a brace ${JSON.stringify(token)} that is not a quantifier ({2}, {2,}, {2,4})`;
+      return notQuantifier(escaped ? pattern.slice(index - 1, index + 1) : "}");
     }
   }
   return undefined;
 };
 
-/** A named group, named backreference or numbered backreference in a param regex. */
-const PARAM_REGEX_GROUP = /\(\?<(?![=!])[^>]*>|\\k(?:<[^>]*>)?|\\[1-9]/;
+/** A token of a param regex that is refused, as `scanParamRegex` finds it. */
+interface RegexToken {
+  readonly kind: "caret" | "group" | "backreference";
+  readonly text: string;
+}
+
+/**
+ * The first unescaped "^", named group or backreference outside a character class, in one pass over a regex that
+ * compiles.
+ */
+const scanParamRegex = (pattern: string): RegexToken | undefined => {
+  let inClass = false;
+  for (let index = 0; index < pattern.length; index++) {
+    const char = pattern[index]!;
+    if (char === "\\") {
+      const next = pattern[index + 1] ?? "";
+      if (!inClass && next >= "1" && next <= "9") return { kind: "backreference", text: `\\${next}` };
+      if (!inClass && next === "k") {
+        const close = pattern[index + 2] === "<" ? pattern.indexOf(">", index + 3) : -1;
+        return { kind: "backreference", text: close === -1 ? "\\k" : pattern.slice(index, close + 1) };
+      }
+      index++;
+    } else if (inClass) {
+      if (char === "]") inClass = false;
+    } else if (char === "[") {
+      inClass = true;
+    } else if (char === "^") {
+      return { kind: "caret", text: "^" };
+    } else if (char === "(" && pattern.startsWith("?<", index + 1)) {
+      const after = pattern[index + 3];
+      if (after !== "=" && after !== "!") {
+        return { kind: "group", text: pattern.slice(index, pattern.indexOf(">", index + 3) + 1) };
+      }
+    }
+  }
+  return undefined;
+};
+
+/** The character class of `pattern` that holds the character at `at`, as the indexes of its brackets. */
+const classAround = (pattern: string, at: number): { readonly open: number; readonly close: number } | undefined => {
+  let open = -1;
+  for (let index = 0; index < pattern.length; index++) {
+    const char = pattern[index]!;
+    if (char === "\\") index++;
+    else if (open === -1) {
+      if (char === "[") open = index;
+      if (index >= at) return undefined;
+    } else if (char === "]") {
+      if (at > open && at < index) return { open, close: index };
+      open = -1;
+    }
+  }
+  return undefined;
+};
+
+/** A class body whose members keep their meaning in any order, apart from a range around "-". */
+const MOVABLE_CLASS = /^\^?(?:[A-Za-z0-9_.@#~:,;=!-]|\\[dswDSW])*$/;
+
+/** What to write for a `PARAM_MARKER` match, when a short rewrite that the check accepts exists. */
+const paramMarkerHint = (pattern: string, at: number): string | undefined => {
+  const around = classAround(pattern, at);
+  if (around === undefined) {
+    const marker = pattern[at]!;
+    const start = backslashesBefore(pattern, at) % 2 === 1 ? at - 1 : at;
+    const rewritten = `${pattern.slice(0, start)}[${marker}]${pattern.slice(at + 1)}`;
+    // a second match gives no hint, and the check of the rewrite never asks for another hint
+    if (PARAM_MARKER.test(rewritten) || paramRegexIssue(rewritten) !== undefined) return undefined;
+    return `write "[${marker}]" for "${pattern.slice(start, at + 1)}"`;
+  }
+  const body = pattern.slice(around.open + 1, around.close);
+  if (!MOVABLE_CLASS.test(body) || body.endsWith("-")) return undefined;
+  const moved = new Set<string>();
+  let kept = "";
+  for (let index = 0; index < body.length; index++) {
+    const char = body[index]!;
+    if ((char === "#" || char === "@") && /[0-9]/.test(body[index + 1] ?? "")) {
+      if (body[index - 1] === "-") return undefined;
+      moved.add(char);
+    } else kept += char;
+  }
+  const whole = `[${kept}${[...moved].join("")}]`;
+  const rewritten = pattern.slice(0, around.open) + whole + pattern.slice(around.close + 1);
+  if (PARAM_MARKER.test(rewritten) || paramRegexIssue(rewritten) !== undefined) return undefined;
+  return `write "${pattern.length <= 80 ? rewritten : whole}"`;
+};
 
 /** Text a param regex must not contain: "#" or "@" followed by a digit, or by a backslash and a digit. */
 const PARAM_MARKER = /[#@]\\?[0-9]/;
@@ -193,11 +282,12 @@ const parenthesesIssue = (segment: string, optionalPath: boolean): string | unde
 /** Why a param's regex text is refused, without naming the route or the param. */
 const paramRegexIssue = (pattern: string): string | undefined => {
   if (pattern.includes("$")) {
-    return `the regex ${JSON.stringify(pattern)} contains "$"; a param regex always matches the whole segment, so "$" is not needed; write "\\x24" for a literal dollar`;
+    return `the regex ${JSON.stringify(pattern)} contains "$"; a param regex always matches the whole segment, so "$" is not needed, and neither is "^"; write "\\x24" for a literal dollar`;
   }
   const marker = PARAM_MARKER.exec(pattern);
   if (marker !== null) {
-    return `the regex ${JSON.stringify(pattern)} contains ${JSON.stringify(marker[0])}; a param regex must not contain "#" or "@" followed by a digit, or by a backslash and a digit`;
+    const hint = paramMarkerHint(pattern, marker.index);
+    return `the regex ${JSON.stringify(pattern)} contains ${JSON.stringify(marker[0])}; a param regex must not contain "#" or "@" followed by a digit, or by a backslash and a digit${hint === undefined ? "" : `; ${hint}`}`;
   }
   if (pattern === "") return "the regex is empty; write a regex between the braces";
   try {
@@ -205,12 +295,16 @@ const paramRegexIssue = (pattern: string): string | undefined => {
   } catch {
     return `the regex ${JSON.stringify(pattern)} is not a valid regular expression by itself`;
   }
-  const group = PARAM_REGEX_GROUP.exec(pattern);
-  if (group !== null) {
-    if (group[0].startsWith("(?<")) {
-      return `the regex ${JSON.stringify(pattern)} has a named group ${JSON.stringify(group[0])}; use a non-capturing group "(?:...)" instead`;
-    }
-    return `the regex ${JSON.stringify(pattern)} has a backreference ${JSON.stringify(group[0])}; a param regex must not use backreferences ("\\1" to "\\9", "\\k")`;
+  const token = scanParamRegex(pattern);
+  if (token?.kind === "caret") {
+    return `the regex ${JSON.stringify(pattern)} contains "^"; a param regex always matches the whole segment, so "^" is not needed; write "\\^" for a literal "^"`;
+  }
+  if (token?.kind === "group") {
+    return `the regex ${JSON.stringify(pattern)} has a named group ${JSON.stringify(token.text)}; use a non-capturing group "(?:...)" instead`;
+  }
+  if (token !== undefined) {
+    const hint = token.text.startsWith("\\k") ? 'write "k" for a literal "k"' : "write the repeated part out again";
+    return `the regex ${JSON.stringify(pattern)} has a backreference ${JSON.stringify(token.text)}; a param regex must not use backreferences ("\\1" to "\\9", "\\k"); ${hint}`;
   }
   if (pattern.startsWith("(?") && !pattern.startsWith("(?:") && /^\((?!\?:)(?=[^)]+\)$)/.test(pattern)) {
     return `the regex ${JSON.stringify(pattern)} starts with a "(?" group other than "(?:" whose closing ")" ends the pattern; write it as "(?:...)" or put the rest of the pattern after the group`;
@@ -230,7 +324,8 @@ const LITERAL_SEGMENT_REFUSED = /[\\^$+()\[\]{}|?*:]|[#@][0-9]/;
 const literalSegmentIssue = (segment: string, dynamic: boolean): string | undefined => {
   const match = LITERAL_SEGMENT_REFUSED.exec(dynamic ? segment : segment.replaceAll(":", ""));
   if (match === null) return undefined;
-  const hint = match[0] === ":" ? `; write ${JSON.stringify(segment.replaceAll(":", "/"))} instead` : "";
+  const slashed = segment.replaceAll(":", "/");
+  const hint = match[0] === ":" && !LITERAL_SEGMENT_REFUSED.test(slashed) ? `; write ${JSON.stringify(slashed)} instead` : "";
   return `the segment ${JSON.stringify(segment)} contains ${JSON.stringify(match[0])}; a literal segment of a checked route path must not contain "\\", "^", "$", "+", "(", ")", "[", "]", "{", "}", "|", "?", "*", or "#" or "@" followed by a digit, or ":" when the path has a param or a wildcard${hint}`;
 };
 
@@ -266,7 +361,7 @@ export const routePathIssue = (path: string): string | undefined => {
       if (!PARAM_NAME.test(param.name)) return paramNameIssue(param.name, param.regex, optionalPath);
       if (param.regex === undefined) continue;
       if (optionalPath && param.regex.includes("/")) {
-        return `param ${JSON.stringify(param.name)}: the regex ${JSON.stringify(param.regex)} contains "/", which a param regex must not contain when the path ends with "?"`;
+        return `param ${JSON.stringify(param.name)}: the regex ${JSON.stringify(param.regex)} contains "/", which a param regex must not contain when the path ends with "?"; drop the "?" at the end of the path, or write a regex without "/"`;
       }
       const issue = paramRegexIssue(param.regex);
       if (issue !== undefined) return `param ${JSON.stringify(param.name)}: ${issue}`;

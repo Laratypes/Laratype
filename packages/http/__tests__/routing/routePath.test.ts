@@ -41,7 +41,7 @@ const literalRefused = (segment: string, token: string) =>
     token === ':' ? `; write ${JSON.stringify(segment.replaceAll(':', '/'))} instead` : ''
   }`
 const dollarRefused = (pattern: string) =>
-  `the regex ${JSON.stringify(pattern)} contains "$"; a param regex always matches the whole segment, so "$" is not needed; write "\\x24" for a literal dollar`
+  `the regex ${JSON.stringify(pattern)} contains "$"; a param regex always matches the whole segment, so "$" is not needed, and neither is "^"; write "\\x24" for a literal dollar`
 
 describe('route path refusal', () => {
   it('refuses a bad endpoint param regex at endpoint definition', () => {
