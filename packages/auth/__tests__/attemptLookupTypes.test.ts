@@ -44,6 +44,14 @@ const throwingTransformer = {
   },
   from: (value: unknown) => String(value),
 }
+const codedTransformerError = Object.assign(new Error('transformer coded failed'), { code: 'COLUMN_VALUE_TYPE' })
+const codedThrowingTransformer = {
+  to: (value: unknown) => {
+    if (value === 'boom') throw codedTransformerError
+    return String(value)
+  },
+  from: (value: unknown) => String(value),
+}
 const findOperatorTransformer = {
   to: (value: unknown) => (value === 'like' ? ILike('x') : String(value)),
   from: (value: unknown) => String(value),
@@ -61,6 +69,7 @@ class LookupUser extends Model {
   declare code: string
   declare broken: string
   declare throwing: string
+  declare throwingCode: string
   declare operatorCode: string
   declare password: string
 }
@@ -309,6 +318,7 @@ const schemas = [
       code: { type: String, transformer: lowerTransformer },
       broken: { type: String, transformer: brokenTransformer },
       throwing: { type: String, transformer: throwingTransformer },
+      throwingCode: { type: String, transformer: codedThrowingTransformer },
       operatorCode: { type: String, transformer: findOperatorTransformer },
       password: { type: String, select: false },
     },
@@ -553,18 +563,29 @@ describe('TokenGuard.attempt() lookup field types over real TypeORM metadata', (
     make.mockRestore()
   })
 
-  it('keeps the model query builder where() replacement when createQueryBuilder sets its own where', async () => {
+  it('keeps the model createQueryBuilder() scope alongside the lookup fields', async () => {
     const metadata = dataSource.getMetadata(OwnWhereUser.name)
-    rowsFor = () => rawRows(metadata, [{ id: 7, email: 'ada@example.com', tenantId: 1, password: passwordHash }])
+    // The row source only answers a query whose bound parameters are this row's tenant and lookup email
+    rowsFor = (sql, parameters) => parameters.length === 2 && parameters[0] === 1 && parameters[1] === 'ada@example.com'
+      ? rawRows(metadata, [{ id: 7, email: 'ada@example.com', tenantId: 1, password: passwordHash }])
+      : []
     const user: any = await attemptAs(OwnWhereUser, { email: 'ada@example.com', password: 'secret' })
     expect(user).toMatchObject({ id: 7, email: 'ada@example.com' })
     expect(queries).toHaveLength(1)
     const query = queries[0]!
     expect(query.sql).toContain('FROM `own_where_user` `user`')
-    expect(query.sql).toContain('WHERE `user`.`email` = ?')
-    expect(query.sql.slice(query.sql.indexOf(' WHERE '))).not.toContain('tenantId')
+    expect(query.sql).toContain('WHERE (tenantId = ?) AND `user`.`email` = ?')
     expect(query.sql).toContain('`user`.`password`')
-    expect(query.parameters).toEqual(['ada@example.com'])
+    expect(query.parameters).toEqual([1, 'ada@example.com'])
+
+    queries.length = 0
+    const check = vi.spyOn(Hasher.prototype, 'checkAsync')
+    rowsFor = () => []
+    expect(await attemptAs(OwnWhereUser, { email: 'ada@example.com', password: 'secret' })).toBeNull()
+    expect(queries).toHaveLength(1)
+    expect(queries[0]!.sql).toContain('WHERE (tenantId = ?) AND `user`.`email` = ?')
+    expect(check).toHaveBeenCalledTimes(1)
+    check.mockRestore()
   })
 
   it('checks a declared foreign-key column and a relation with one join column against the join column', async () => {
@@ -585,6 +606,15 @@ describe('TokenGuard.attempt() lookup field types over real TypeORM metadata', (
     rowsFor = () => rawRows(fkMetadata, [{ id: 7, email: 'ada@example.com', tenantId: 1, password: passwordHash }])
     expect(await attemptAs(ForeignKeyAccount, { tenantId: 'abc', password: 'secret' })).toBeNull()
     expect(queries).toEqual([])
+    expect(check).not.toHaveBeenCalled()
+    expect(make).not.toHaveBeenCalled()
+
+    // A relation name whose foreign key is also a declared column is unusable before any query
+    for (const value of [1, 'abc']) {
+      queries.length = 0
+      expect(await attemptAs(ForeignKeyAccount, { tenant: value, password: 'secret' })).toBeNull()
+      expect(queries).toEqual([])
+    }
     expect(check).not.toHaveBeenCalled()
     expect(make).not.toHaveBeenCalled()
 
@@ -625,26 +655,22 @@ describe('TokenGuard.attempt() lookup field types over real TypeORM metadata', (
     expect(make).not.toHaveBeenCalled()
   })
 
-  it('checks a relation inside an embed by its full path and leaves its bare name to TypeORM', async () => {
+  it('resolves null for a relation inside an embed before any query and leaves its bare name to TypeORM', async () => {
     const metadata = dataSource.getMetadata(EmbedRelationAccount.name)
     const relation = metadata.relations.find((candidate) => candidate.propertyPath === 'data.owner')!
-    const joinDatabaseName = relation.joinColumns[0]!.databaseName
+    expect(relation.joinColumns).toHaveLength(1)
     const check = vi.spyOn(Hasher.prototype, 'checkAsync')
     const make = vi.spyOn(Hasher.prototype, 'makeAsync')
-    rowsFor = () => rawRows(metadata, [{ id: 7, email: 'ada@example.com', owner: 1, password: passwordHash }])
+    // The fake row source honours the bound parameter, so a dotted path that binds undefined cannot return the row
+    rowsFor = (_sql, parameters) => parameters.includes(1)
+      ? rawRows(metadata, [{ id: 7, email: 'ada@example.com', owner: 1, password: passwordHash }])
+      : []
 
-    const byFullPath: any = await attemptAs(EmbedRelationAccount, { 'data.owner': 1, password: 'secret' })
-    expect(byFullPath).toMatchObject({ id: 7, email: 'ada@example.com' })
-    expect(queries).toHaveLength(1)
-    expect(queries[0]!.sql).toContain(`WHERE \`user\`.\`${joinDatabaseName}\` = ?`)
-    // TypeORM's own where() reads a dotted key as a nested path; the query stays as it was
-    expect(queries[0]!.parameters).toEqual([undefined])
-
-    queries.length = 0
-    check.mockClear()
-    make.mockClear()
-    expect(await attemptAs(EmbedRelationAccount, { 'data.owner': 'abc', password: 'secret' })).toBeNull()
-    expect(queries).toEqual([])
+    for (const value of [1, 'abc']) {
+      queries.length = 0
+      expect(await attemptAs(EmbedRelationAccount, { 'data.owner': value, password: 'secret' })).toBeNull()
+      expect(queries).toEqual([])
+    }
 
     for (const value of [1, 'abc']) {
       queries.length = 0
@@ -655,6 +681,8 @@ describe('TokenGuard.attempt() lookup field types over real TypeORM metadata', (
     }
     expect(check).not.toHaveBeenCalled()
     expect(make).not.toHaveBeenCalled()
+    check.mockRestore()
+    make.mockRestore()
   })
 
   it('resolves null for a nested embed name before any query', async () => {
@@ -730,29 +758,22 @@ describe('TokenGuard.attempt() lookup field types over real TypeORM metadata', (
     expect(make).not.toHaveBeenCalled()
   })
 
-  it('resolves null for the name of an embed, checks an embedded column path and lets other names reach TypeORM', async () => {
+  it('resolves null for the name of an embed and a dotted path inside an embed, and lets other names reach TypeORM', async () => {
     const metadata = dataSource.getMetadata(EmbeddedAccount.name)
     const check = vi.spyOn(Hasher.prototype, 'checkAsync')
     const make = vi.spyOn(Hasher.prototype, 'makeAsync')
-    rowsFor = () => rawRows(metadata, [{ id: 7, email: 'ada@example.com', password: passwordHash }])
+    // The fake row source honours the bound parameter, so a dotted path that binds undefined cannot return the row
+    rowsFor = (_sql, parameters) => parameters.includes(1)
+      ? rawRows(metadata, [{ id: 7, email: 'ada@example.com', password: passwordHash }])
+      : []
 
-    for (const lookup of [{ data: 1 }, { data: {} }, { 'data.region': 'abc' }]) {
+    for (const lookup of [{ data: 1 }, { data: {} }, { 'data.region': 'abc' }, { 'data.region': 1 }]) {
       queries.length = 0
       expect(await attemptAs(EmbeddedAccount, { ...lookup, password: 'secret' })).toBeNull()
       expect(queries).toEqual([])
     }
     expect(check).not.toHaveBeenCalled()
     expect(make).not.toHaveBeenCalled()
-
-    queries.length = 0
-    const byEmbeddedPath: any = await attemptAs(EmbeddedAccount, { 'data.region': 1, password: 'secret' })
-    expect(byEmbeddedPath).toMatchObject({ id: 7, email: 'ada@example.com' })
-    expect(queries).toHaveLength(1)
-    expect(queries[0]!.sql).toContain('WHERE `user`.`dataRegion` = ?')
-    // TypeORM's own where() reads a dotted key as a nested path; the query stays as it was
-    expect(queries[0]!.parameters).toEqual([undefined])
-    check.mockClear()
-    make.mockClear()
 
     for (const lookup of [{ region: 1 }, { nope: 'x' }]) {
       queries.length = 0
@@ -772,9 +793,7 @@ describe('TokenGuard.attempt() lookup field types over real TypeORM metadata', (
     expect(make).not.toHaveBeenCalled()
 
     queries.length = 0
-    await expect(attemptAs(EmbeddedAccount, { region: 1, 'data.region': 1, password: 'secret' })).rejects.toThrow(
-      'Property "region" was not found in "EmbeddedAccount"',
-    )
+    expect(await attemptAs(EmbeddedAccount, { region: 1, 'data.region': 1, password: 'secret' })).toBeNull()
     expect(queries).toEqual([])
     check.mockRestore()
     make.mockRestore()
@@ -784,9 +803,14 @@ describe('TokenGuard.attempt() lookup field types over real TypeORM metadata', (
     const metadata = dataSource.getMetadata(LookupUser.name)
     const check = vi.spyOn(Hasher.prototype, 'checkAsync')
     const make = vi.spyOn(Hasher.prototype, 'makeAsync')
-    rowsFor = () => rawRows(metadata, [{ ...baseRow(), throwing: 'plain' }])
+    rowsFor = () => rawRows(metadata, [{ ...baseRow(), throwing: 'plain', throwingCode: 'plain' }])
 
     await expect(attemptAs(LookupUser, { throwing: 'boom', password: 'secret' })).rejects.toThrow('transformer failed')
+    expect(queries).toEqual([])
+    // A transformer error keeps its code and identity whatever code it carries, including COLUMN_VALUE_TYPE
+    const coded = await attemptAs(LookupUser, { throwingCode: 'boom', password: 'secret' }).catch((error) => error)
+    expect(coded).toBe(codedTransformerError)
+    expect((coded as { code?: unknown }).code).toBe('COLUMN_VALUE_TYPE')
     expect(queries).toEqual([])
     expect(check).not.toHaveBeenCalled()
     expect(make).not.toHaveBeenCalled()
