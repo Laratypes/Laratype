@@ -10,7 +10,6 @@ import {
   type FindOneOptions,
   FindOperator,
   type FindOptionsWhere,
-  In,
   Raw,
   type SaveOptions,
   type UpdateResult,
@@ -337,8 +336,6 @@ const errors = {
     `[@laratype/database] ${method}() cannot filter by the relation "${path}": "${key}" cannot be an array`,
   writeEmbedNoCondition: (method: string, path: string): string =>
     `[@laratype/database] ${method}() cannot filter by the embed "${path}": it yields no condition`,
-  findByIdsIds: (model: string, value: unknown): string =>
-    `[@laratype/database] ${model}.findByIds() takes an array of ids, got ${valueType(value)}`,
 };
 
 /**
@@ -1872,7 +1869,7 @@ const compileWriteColumnValue = (
 
 /**
  * Refuses every key of a relation object that is not one of the relation's referenced join columns: a write query
- * binds only those columns, so any other condition would be dropped silently.
+ * binds only those columns.
  */
 const assertRelationOnlyJoinKeys = (
   value: Record<string, unknown>,
@@ -2244,81 +2241,6 @@ const compileWriteCriteria = (
     sql: renderPrimaryIdCondition(column, [value], ctx),
     parameters: ctx.params,
   };
-};
-
-/** A single-key Model's overridden `primaryKey` column when it differs from the database primary column. */
-const overrideIdColumn = (model: typeof Model, metadata: EntityMetadata): ColumnMetadata | undefined => {
-  if (metadata.primaryColumns.length !== 1) return undefined;
-  const primary = metadata.primaryColumns[0]!;
-  let property: string;
-  try {
-    property = model.primaryKey;
-  } catch {
-    return undefined;
-  }
-  if (property === primary.propertyName) return undefined;
-  const column = ownColumn(metadata, property);
-  return column !== undefined && column !== primary ? column : undefined;
-};
-
-/** Merges the column-shaped id maps (embedded keys keep their nested object) without prototype setters. */
-const mergeIdMap = (target: Record<string, unknown>, source: Record<string, unknown>): void => {
-  for (const [key, value] of Object.entries(source)) {
-    const current = target[key];
-    if (
-      value !== null
-      && typeof value === "object"
-      && !Array.isArray(value)
-      && current !== null
-      && typeof current === "object"
-      && !Array.isArray(current)
-    ) {
-      mergeIdMap(current as Record<string, unknown>, value as Record<string, unknown>);
-    } else {
-      Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
-    }
-  }
-};
-
-const idMapForColumnValue = (column: ColumnMetadata, value: unknown): Record<string, unknown> => {
-  const map: Record<string, unknown> = {};
-  mergeIdMap(map, column.createValueMap(value) as Record<string, unknown>);
-  return map;
-};
-
-const isIdMapValue = (value: unknown): value is object =>
-  value !== null
-  && typeof value === "object"
-  && !Array.isArray(value)
-  && !(value instanceof Date)
-  && !Buffer.isBuffer(value)
-  && !(value instanceof Uint8Array);
-
-/** The clean id map for one id key, or `undefined` when it does not fit its column (a miss or omitted id). */
-const resolveIdKey = (
-  metadata: EntityMetadata,
-  id: unknown,
-  primitiveColumn?: ColumnMetadata,
-): Record<string, unknown> | undefined => {
-  try {
-    if (isIdMapValue(id)) {
-      // Id maps always use the database primary columns, as write object criteria do.
-      const map: Record<string, unknown> = {};
-      for (const column of metadata.primaryColumns) {
-        const value = column.getEntityValue(id);
-        if (!fitColumnValue(value, column).ok) return undefined;
-        mergeIdMap(map, idMapForColumnValue(column, value));
-      }
-      return map;
-    }
-    const columns = primitiveColumn === undefined ? metadata.primaryColumns : [primitiveColumn];
-    if (columns.length !== 1) return undefined;
-    const column = columns[0]!;
-    if (!fitColumnValue(id, column).ok) return undefined;
-    return idMapForColumnValue(column, id);
-  } catch {
-    return undefined;
-  }
 };
 
 const fillableGuard = (input: Record<string, any>, fillable: string[]) => {
@@ -2792,57 +2714,6 @@ async function guardedDelete<T extends BaseEntity>(this: ModelClass<T>, criteria
   return query.execute();
 }
 
-/** `findByIds(ids)` with a key that does not fit left out, and no query when no key is left (A11). */
-async function guardedFindByIds<T extends BaseEntity>(this: ModelClass<T>, ids: any[]): Promise<T[]> {
-  const repository = this.getRepository();
-  const metadata = repository.metadata;
-  if (!Array.isArray(ids)) {
-    throw new TypeError(errors.findByIdsIds(metadata.targetName, ids));
-  }
-  const override = overrideIdColumn(this as unknown as typeof Model, metadata);
-  const valid: Record<string, unknown>[] = [];
-  const mapKeys: Record<string, unknown>[] = [];
-  const primitiveKeys: Record<string, unknown>[] = [];
-  for (let index = 0; index < ids.length; index += 1) {
-    const key = resolveIdKey(metadata, ids[index], override);
-    if (key === undefined) continue;
-    valid.push(key);
-    if (isIdMapValue(ids[index])) mapKeys.push(key);
-    else primitiveKeys.push(key);
-  }
-  if (valid.length === 0) return [];
-  const findByIds = repository as unknown as { findByIds(keys: unknown[]): Promise<T[]> };
-  if (override === undefined) return findByIds.findByIds(valid);
-  if (primitiveKeys.length === 0) return findByIds.findByIds(mapKeys);
-  const values = primitiveKeys.map((key) => key[override.propertyName]);
-  const finder = repository as unknown as { find(options: unknown): Promise<T[]> };
-  if (mapKeys.length === 0) {
-    return finder.find({ where: { [override.propertyName]: In(values) } });
-  }
-  const mapped = await findByIds.findByIds(mapKeys);
-  const primitives = await finder.find({ where: { [override.propertyName]: In(values) } });
-  // A row that both an id map and a primitive id name is returned once
-  return [
-    ...mapped,
-    ...primitives.filter((entity) => !mapped.some((other) => metadata.compareEntities(other, entity))),
-  ];
-}
-
-/** `findOneById(id)` with a key that does not fit resolved `null` before any query (A11). */
-async function guardedFindOneById<T extends BaseEntity>(this: ModelClass<T>, id: any): Promise<T | null> {
-  const repository = this.getRepository();
-  const metadata = repository.metadata;
-  const override = overrideIdColumn(this as unknown as typeof Model, metadata);
-  const key = resolveIdKey(metadata, id, override);
-  if (key === undefined) return null;
-  if (override !== undefined && !isIdMapValue(id)) {
-    const finder = repository as unknown as { findOne(options: unknown): Promise<T | null> };
-    return finder.findOne({ where: { [override.propertyName]: key[override.propertyName] } });
-  }
-  const finder = repository as unknown as { findOneById(key: unknown): Promise<T | null> };
-  return finder.findOneById(key);
-}
-
 /** `preload(entityLike)` with a primary key that does not fit resolved `undefined` before any query (A11). */
 async function guardedPreload<T extends BaseEntity>(
   this: ModelClass<T>,
@@ -2886,7 +2757,5 @@ Object.assign(Model, {
   findOneByOrFail: guardedFindOneByOrFail,
   findAndCountBy: guardedFindAndCountBy,
   delete: guardedDelete,
-  findByIds: guardedFindByIds,
-  findOneById: guardedFindOneById,
   preload: guardedPreload,
 });

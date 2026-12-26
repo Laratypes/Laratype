@@ -1,4 +1,4 @@
-// Write criteria (update/delete), id lookups (findOneById/findByIds/preload), binary columns and simple-array
+// Write criteria (update/delete), preload keys, binary columns and simple-array
 // over real TypeORM metadata, SQL and parameters with a fake query runner (docs/v1/database.md > Model).
 import "reflect-metadata";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -193,15 +193,6 @@ class WriteCompositeOwner extends Model {
   declare owner: WriteLocale | null;
 }
 
-class WriteIdDto {
-  id = 5;
-  ignored = "ignored";
-}
-
-class WriteEmbeddedIdDto {
-  key = { a: 5 };
-}
-
 class WriteEmbeddedOwner extends Model {
   static override readonly fillable = ["name"];
   declare id: number;
@@ -213,10 +204,6 @@ class EmptyEmbedFilter {
   get label(): string | undefined {
     return undefined;
   }
-}
-
-class WriteOverrideDto {
-  id = 1;
 }
 
 const userSchema = new EntitySchema({
@@ -595,7 +582,7 @@ const compareConditionWithFinder = async (
   expect(writeQuery.params.slice(method === "update" ? 1 : 0)).toEqual(finder.params);
 };
 
-const compareLookupWithPlain = async (
+const compareWithPlain = async (
   runModel: () => Promise<unknown>,
   runPlain: () => Promise<unknown>,
 ): Promise<void> => {
@@ -1182,105 +1169,19 @@ describe("Model.write criteria over real SQL (A11)", () => {
     expect(executed).toEqual([]);
   });
 
-  it("reads id maps by database primary columns when a model overrides primaryKey", async () => {
-    const plain = () => dataSource.getRepository(WriteOverride);
-
-    await compareLookupWithPlain(
-      () => WriteOverride.findOneById({ id: 1 } as never),
-      () => plain().findOneById({ id: 1 } as never),
-    );
-    await compareLookupWithPlain(
-      () => WriteOverride.findByIds([{ id: 1 }, { id: 2 }] as never),
-      () => plain().findByIds([{ id: 1 }, { id: 2 }] as never),
-    );
-    await compareLookupWithPlain(
-      () => WriteOverride.findOneById(new WriteOverrideDto() as never),
-      () => plain().findOneById(new WriteOverrideDto() as never),
-    );
-    await compareLookupWithPlain(
-      () => WriteOverride.findByIds([new WriteOverrideDto()] as never),
-      () => plain().findByIds([new WriteOverrideDto()] as never),
-    );
-
-    reset();
-    await expect(WriteOverride.findOneById("ada")).resolves.toBeNull();
-    expect(lastQuery().sql).toContain("`WriteOverride`.`slug` = ?");
-    expect(lastQuery().params).toEqual(["ada"]);
-    expect(executed).toHaveLength(1);
-
-    reset();
-    await expect(WriteOverride.findByIds(["ada", "bob"])).resolves.toEqual([]);
-    expect(lastQuery().sql).toContain("`WriteOverride`.`slug` IN (?, ?)");
-    expect(lastQuery().params).toEqual(["ada", "bob"]);
-    expect(executed).toHaveLength(1);
-
-    reset();
-    await expect(WriteOverride.findOneById({ slug: "ada" } as never)).resolves.toBeNull();
-    expect(executed).toEqual([]);
-  });
-
-  it("returns a row named by both an id map and a primitive id once on an overridden primaryKey", async () => {
-    const row = (id: number, slug: string) => ({
-      WriteOverride_id: id,
-      WriteOverride_slug: slug,
-      WriteOverride_name: slug,
-    });
-    nextSelectRows = [row(1, "ada"), row(2, "bob")];
-    const found = await WriteOverride.findByIds(["ada", { id: 1 }, "bob", { id: 2 }] as never);
-    expect(found.map((entity) => [entity.id, entity.slug])).toEqual([[1, "ada"], [2, "bob"]]);
-    expect(executed.map(({ params }) => params)).toEqual([[1, 2], ["ada", "bob"]]);
-  });
-
-  it("checks embedded primary keys and class-instance id maps against the inherited lookup SQL", async () => {
-    const embeddedRepository = () => dataSource.getRepository(WriteEmbeddedKey);
-    const userRepository = () => dataSource.getRepository(WriteUser);
-
-    await compareLookupWithPlain(
-      () => WriteEmbeddedKey.findOneById(5),
-      () => embeddedRepository().findOneById(5),
-    );
-    await compareLookupWithPlain(
-      () => WriteEmbeddedKey.findByIds([5] as never),
-      () => embeddedRepository().findByIds([5] as never),
-    );
-    await compareLookupWithPlain(
-      () => WriteEmbeddedKey.findOneById({ key: { a: 5 } } as never),
-      () => embeddedRepository().findOneById({ key: { a: 5 } } as never),
-    );
-    await compareLookupWithPlain(
-      () => WriteEmbeddedKey.findByIds([{ key: { a: 5 } }] as never),
-      () => embeddedRepository().findByIds([{ key: { a: 5 } }] as never),
-    );
-    await compareLookupWithPlain(
+  it("sends the inherited SQL for embedded primary keys in update, delete and preload", async () => {
+    const plain = () => dataSource.getRepository(WriteEmbeddedKey);
+    await compareWithPlain(
       () => WriteEmbeddedKey.update(5, { name: "next" } as never),
-      () => embeddedRepository().update(5, { name: "next" } as never),
+      () => plain().update(5, { name: "next" } as never),
     );
-    await compareLookupWithPlain(
+    await compareWithPlain(
       () => WriteEmbeddedKey.delete(5),
-      () => embeddedRepository().delete(5),
+      () => plain().delete(5),
     );
-    await compareLookupWithPlain(
+    await compareWithPlain(
       () => WriteEmbeddedKey.preload({ key: { a: 5 }, name: "next" } as never),
-      () => embeddedRepository().preload({ key: { a: 5 }, name: "next" } as never),
-    );
-
-    const dto = () => new WriteIdDto();
-    await compareLookupWithPlain(
-      () => WriteUser.findOneById(dto() as never),
-      () => userRepository().findOneById(dto() as never),
-    );
-    await compareLookupWithPlain(
-      () => WriteUser.findByIds([dto()] as never),
-      () => userRepository().findByIds([dto()] as never),
-    );
-    const embeddedDto = () => new WriteEmbeddedIdDto();
-    await compareLookupWithPlain(
-      () => WriteEmbeddedKey.findOneById(embeddedDto() as never),
-      () => embeddedRepository().findOneById(embeddedDto() as never),
-    );
-    await compareLookupWithPlain(
-      () => WriteEmbeddedKey.findByIds([embeddedDto()] as never),
-      () => embeddedRepository().findByIds([embeddedDto()] as never),
+      () => plain().preload({ key: { a: 5 }, name: "next" } as never),
     );
   });
 
@@ -1403,7 +1304,6 @@ describe("Model.write criteria over real SQL (A11)", () => {
     const rejecting = [
       () => WriteUser.update({} as never, { name: "next" }),
       () => WriteUser.delete({} as never),
-      () => WriteUser.findByIds(1 as never),
       () => WriteUser.preload("x" as never),
     ];
     for (const call of rejecting) {
@@ -1414,139 +1314,10 @@ describe("Model.write criteria over real SQL (A11)", () => {
       expect(promise).toBeInstanceOf(Promise);
       await expect(promise).rejects.toBeDefined();
     }
-    let missing: Promise<unknown> | undefined;
-    expect(() => {
-      missing = WriteUser.findOneById({} as never);
-    }).not.toThrow();
-    expect(missing).toBeInstanceOf(Promise);
-    await expect(missing).resolves.toBeNull();
   });
 });
 
-describe("Model id lookups and preload over real SQL (A11)", () => {
-  it("findByIds leaves out keys that do not fit, returns [] with no query when none is left, and binds valid keys", async () => {
-    reset();
-    await expect(WriteUser.findByIds([1, 2])).resolves.toEqual([]);
-    expect(lastQuery().sql).toContain("`WriteUser`.`id` IN (?, ?)");
-    expect(lastQuery().params).toEqual([1, 2]);
-
-    reset();
-    await expect(WriteUser.findByIds([1, "bad", 2, null, undefined, {}, [1]])).resolves.toEqual([]);
-    expect(lastQuery().sql).toContain("`WriteUser`.`id` IN (?, ?)");
-    expect(lastQuery().params).toEqual([1, 2]);
-
-    reset();
-    await expect(WriteUser.findByIds(["bad", Number.NaN, Number.POSITIVE_INFINITY])).resolves.toEqual([]);
-    expect(executed).toEqual([]);
-
-    reset();
-    await expect(WriteUser.findByIds([])).resolves.toEqual([]);
-    expect(executed).toEqual([]);
-
-    reset();
-    for (const notArray of [1, "1", {}, null, undefined]) {
-      reset();
-      const error = await refused(WriteUser.findByIds(notArray as never));
-      expect(error).toBeInstanceOf(TypeError);
-      expect(error.message).toContain("takes an array of ids");
-      expect(executed).toEqual([]);
-    }
-  });
-
-  it("checks id maps on findByIds and findOneById, including composite keys and binary keys", async () => {
-    reset();
-    await expect(WriteUser.findByIds([{ id: 1 }, { id: "bad" }, { id: 2, name: "ignored" }])).resolves.toEqual([]);
-    expect(lastQuery().params).toEqual([1, 2]);
-
-    reset();
-    await expect(WriteUser.findByIds([{ id: "bad" }])).resolves.toEqual([]);
-    expect(executed).toEqual([]);
-
-    reset();
-    await expect(WriteLocale.findByIds([{ id: 1, locale: "en" }, { id: "bad", locale: "en" }, { id: 2, locale: 3 }])).resolves.toEqual([]);
-    expect(lastQuery().sql).toContain("`WriteLocale`.`id` = ?");
-    expect(lastQuery().params).toEqual([1, "en"]);
-
-    reset();
-    await expect(WriteLocale.findByIds([1, { id: 1 }] as never)).resolves.toEqual([]);
-    expect(executed).toEqual([]);
-
-    reset();
-    await expect(WriteBinaryKey.findByIds([Buffer.from([1, 2]), new Uint8Array([3, 4]), 5])).resolves.toEqual([]);
-    expect(lastQuery().params).toEqual([Buffer.from([1, 2]), new Uint8Array([3, 4])]);
-  });
-
-  it("findOneById resolves null for a key that does not fit and queries a fitting key", async () => {
-    reset();
-    await expect(WriteUser.findOneById(1)).resolves.toBeNull();
-    expect(lastQuery().sql).toContain("`WriteUser`.`id` IN (?)");
-    expect(lastQuery().sql).toContain("LIMIT 1");
-    expect(lastQuery().params).toEqual([1]);
-
-    reset();
-    await expect(WriteUser.findOneById({ id: 1 })).resolves.toBeNull();
-    expect(lastQuery().params).toEqual([1]);
-
-    reset();
-    for (const id of [
-      "bad",
-      Number.NaN,
-      Number.POSITIVE_INFINITY,
-      Number.NEGATIVE_INFINITY,
-      {},
-      [],
-      null,
-      undefined,
-      { id: "bad" },
-      { length: 1e9 },
-      new Date(Number.NaN),
-    ]) {
-      reset();
-      await expect(WriteUser.findOneById(id as never), String(id)).resolves.toBeNull();
-      expect(executed).toEqual([]);
-    }
-
-    reset();
-    await expect(WriteLocale.findOneById({ id: 1, locale: "en" })).resolves.toBeNull();
-    expect(lastQuery().sql).toContain("`WriteLocale`.`id` = ?");
-    expect(lastQuery().params).toEqual([1, "en"]);
-
-    reset();
-    await expect(WriteLocale.findOneById(1 as never)).resolves.toBeNull();
-    expect(executed).toEqual([]);
-
-    const date = new Date("2026-01-01T00:00:00Z");
-    reset();
-    await expect(WriteDateKey.findOneById(date)).resolves.toBeNull();
-    expect(lastQuery().params).toEqual([date]);
-
-    reset();
-    await expect(WriteDateKey.findByIds([date, 42 as never])).resolves.toEqual([]);
-    expect(lastQuery().params).toEqual([date]);
-  });
-
-  it("checks an overridden primaryKey on findByIds and findOneById", async () => {
-    reset();
-    await expect(WriteOverride.findOneById("ada")).resolves.toBeNull();
-    expect(lastQuery().sql).toContain("`WriteOverride`.`slug` = ?");
-    expect(lastQuery().sql).toContain("LIMIT 1");
-    expect(lastQuery().params).toEqual(["ada"]);
-
-    reset();
-    await expect(WriteOverride.findOneById(1 as never)).resolves.toBeNull();
-    expect(executed).toEqual([]);
-
-    reset();
-    await expect(WriteOverride.findByIds(["ada", 1, "bob"])).resolves.toEqual([]);
-    expect(lastQuery().sql).toContain("`WriteOverride`.`slug` IN (?, ?)");
-    expect(lastQuery().params).toEqual(["ada", "bob"]);
-
-    reset();
-    await expect(WriteOverride.findByIds([{ slug: "ada" }, { id: 1 }])).resolves.toEqual([]);
-    expect(lastQuery().sql).toContain("`WriteOverride`.`id` IN (?)");
-    expect(lastQuery().params).toEqual([1]);
-  });
-
+describe("Model.preload over real SQL (A11)", () => {
   it("preload resolves undefined for a primary key that does not fit before any query", async () => {
     reset();
     await expect(WriteUser.preload({ id: "bad" } as never)).resolves.toBeUndefined();
