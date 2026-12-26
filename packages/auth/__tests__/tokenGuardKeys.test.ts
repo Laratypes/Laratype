@@ -292,6 +292,42 @@ describe('TokenGuard.verify() lookups over real TypeORM metadata (A10)', () => {
     }
   })
 
+  it('looks up a model that overrides primaryKey by its metadata key, never the string form on another row', async () => {
+    const metadata = dataSource.getMetadata(OverrideUser.name)
+    const raw = rawRows(metadata, [
+      { id: 7, slug: 'ada', name: 'Grace' },
+      { id: 8, slug: '7', name: 'Other' },
+    ])
+    const idKey = `${metadata.name}_${metadata.findColumnWithPropertyName('id')!.databaseName}`
+    const slugKey = `${metadata.name}_${metadata.findColumnWithPropertyName('slug')!.databaseName}`
+    const serve = (rows: Array<Record<string, unknown>>) => {
+      rowsFor = (sql, parameters) => {
+        const parameter = parameters[0]
+        return /`OverrideUser`\.`id` = \?/.test(sql)
+          ? rows.filter((row) => String(row[idKey]) === String(parameter))
+          : rows.filter((row) => String(row[slugKey]) === String(parameter))
+      }
+    }
+    for (const viaRecord of [false, true]) {
+      queries.length = 0
+      serve(raw)
+      const found = await verifyAs(OverrideUser, 7, viaRecord)
+      expect(found.result).toMatchObject({ id: 7, slug: 'ada', name: 'Grace' })
+      expect(found.result).not.toMatchObject({ id: 8, slug: '7', name: 'Other' })
+      if (found.record) expect(found.record.save).toHaveBeenCalledOnce()
+      expectOneQuery(OverrideUser, /`OverrideUser`\.`id` = \?/, [7])
+      expect(queries[0]!.sql).not.toContain('`slug` = ?')
+
+      // Only the row whose overridden key is "7" exists: the numeric id must not match it
+      queries.length = 0
+      serve(raw.filter((row) => String(row[idKey]) !== '7'))
+      const missing = await verifyAs(OverrideUser, 7, viaRecord)
+      expect(missing.result).toBe(false)
+      if (missing.record) expect(missing.record.save).not.toHaveBeenCalled()
+      expectOneQuery(OverrideUser, /`OverrideUser`\.`id` = \?/, [7])
+    }
+  })
+
   it('looks up int and string keys with the guarded findOneBy and retries a numeric id on a string key once', async () => {
     for (const viaRecord of [false, true]) {
       queries.length = 0

@@ -1,5 +1,5 @@
 import type { Request } from "@laratype/http";
-import type { Model } from "@laratype/database";
+import { ModelQueryBuilder, type EntityMetadata, type Model, type Repository } from "@laratype/database";
 import { Facade } from "@laratype/core";
 import { Hash, ModelManagement, InternalException } from "@laratype/support";
 import type { Hasher } from "@laratype/support";
@@ -85,6 +85,22 @@ const primaryKeyOf = (model: PrimaryKeyModel): string => {
 /** Whether a thrown error is a column value type refusal from the database rule (docs/v1/database.md › Diagnostics). */
 const isColumnValueTypeError = (error: unknown): boolean =>
   typeof error === "object" && error !== null && (error as { code?: unknown }).code === "COLUMN_VALUE_TYPE";
+
+/** Whether `name` is a top-level column of the model, the fields the public `where()` rule accepts. */
+const isOwnColumn = (metadata: EntityMetadata, name: string): boolean =>
+  (metadata.columns ?? []).some(
+    (column) => column.propertyName === name && column.propertyPath === name && column.relationMetadata === undefined,
+  );
+
+/** Whether `name` is a relation or an embedded property/path of the model. */
+const isRelationOrEmbedded = (metadata: EntityMetadata, name: string): boolean =>
+  (metadata.relations ?? []).some((relation) => relation.propertyName === name)
+  || (metadata.embeddeds ?? []).some((embedded) => embedded.propertyName === name)
+  || (metadata.columns ?? []).some(
+    (column) =>
+      (column.relationMetadata !== undefined || column.embeddedMetadata !== undefined)
+      && (column.propertyName === name || column.propertyPath === name),
+  );
 
 /**
  * Looks a model up by a token id through `findOneBy({ [primaryKey]: id })`: the id is tried as given first, and only
@@ -264,11 +280,16 @@ export default class TokenGuard<User = any> {
    * `passwordField` (the model's `passwordField`, `password` by default): the user is looked up by the other fields
    * only, and the password is then checked with `Hash.checkAsync()`, since a salted hash can't be matched in the
    * query and scrypt stays off the event loop. A hash from an older format (0.5's sha256) is replaced on a
-   * successful login. A lookup that reaches the password check costs at least one scrypt derivation: an unknown user,
-   * or a user whose stored hash is a 0.5 sha256 or unparseable, also runs a dummy check (see `payDummyCheck()`). That
-   * padding is best effort: a password that is not a string, fields with no lookup value left, or a lookup value that is
-   * not a string, a boolean or a finite number answer `null` before any query and pay none, and a rejected dummy build
-   * answers `null` without a completed check.
+   * successful login. Every lookup field must fit its column by the database column value rule
+   * (docs/v1/database.md › Model): the lookup is built with `ModelQueryBuilder.where()`, so a column transformer's
+   * `to` runs once and its result is bound, and a field whose value does not fit its column (including a relation or
+   * an embedded field) answers `null` before any query and pays none; a bad login value never throws. An unknown
+   * field name still reaches TypeORM's query builder and rejects, as a database error does. A lookup that reaches the
+   * password check costs at least one scrypt derivation: an unknown user, or a user whose stored hash is a 0.5 sha256
+   * or unparseable, also runs a dummy check (see `payDummyCheck()`). That padding is best effort: a password that is
+   * not a string, fields with no lookup value left, a lookup value that is not a string, a boolean or a finite
+   * number, or a lookup field that does not fit its column answer `null` before any query and pay none, and a
+   * rejected dummy build answers `null` without a completed check.
    */
   async attempt(fields: Record<string, any>): Promise<User | null> {
     const model: typeof Model = this.config.provider;
@@ -281,10 +302,45 @@ export default class TokenGuard<User = any> {
       return null;
     }
 
-    const column = model.getRepository().metadata.findColumnWithPropertyName(passwordField);
+    const metadata = model.getRepository().metadata;
+    const names = Object.keys(where);
+    // A field that names no column, relation or embed keeps TypeORM's own refusal, as before
+    const unknown = names.some((name) => !isOwnColumn(metadata, name) && !isRelationOrEmbedded(metadata, name));
+    // A relation or an embedded field is not a top-level column, so a scalar there is not a lookup value
+    if (!unknown && names.some((name) => !isOwnColumn(metadata, name))) return null;
+
+    // The public where() rule checks every lookup field and builds the conditions itself: it runs no query, applies
+    // a column transformer's to() once and keeps that result, and a type refusal carries COLUMN_VALUE_TYPE.
+    const conditions: [string, Record<string, unknown>][] = [];
+    if (!unknown) {
+      const recorder = {
+        alias: ALIAS,
+        andWhere(sql: string, parameters: Record<string, unknown> = {}) {
+          conditions.push([sql, parameters]);
+          return recorder;
+        },
+      };
+      try {
+        new ModelQueryBuilder({
+          metadata,
+          createQueryBuilder: () => recorder,
+        } as unknown as Repository<any>).where(where);
+      } catch (error) {
+        if (isColumnValueTypeError(error)) return null;
+        throw error;
+      }
+    }
+
+    const column = metadata.findColumnWithPropertyName(passwordField);
     if (!column) throw new Error(`[@laratype/auth] ${model.name} has no "${passwordField}" column (the guard's passwordField)`);
+    const query = model.createQueryBuilder(ALIAS);
+    if (unknown) {
+      query.where(where);
+    } else {
+      for (const [sql, parameters] of conditions) query.andWhere(sql, parameters);
+    }
     // addSelect: the password column is usually { select: false }
-    const user: any = await model.createQueryBuilder(ALIAS).where(where).addSelect(`${ALIAS}.${column.propertyPath}`).getOne();
+    const user: any = await query.addSelect(`${ALIAS}.${column.propertyPath}`).getOne();
     if (!user) {
       // Concurrent unknown users share one derivation, and the check still costs one derivation, as a wrong password does
       await payDummyCheck(password);
