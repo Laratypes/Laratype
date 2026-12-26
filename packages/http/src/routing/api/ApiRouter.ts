@@ -36,7 +36,7 @@ import { contractAuth } from "./contractAuth";
 import { contractPolicies } from "./contractPolicies";
 import type { ContractPolicyChecks } from "./contractPolicies";
 import { registerRoutes } from "../routeUrl";
-import { resolveAppBodyLimitAtBoot } from "../../request/bodyLimit";
+import { resolveAppBodyLimitAtBoot, routeCapOf } from "../../request/bodyLimit";
 
 /** A 0.5 `Middleware` class (or a constructable function) or a `defineMiddleware()` value; anything else fails the request. */
 const checkMiddleware = (middleware: unknown): void => {
@@ -286,9 +286,9 @@ const validateBodyLimitMap = (value: unknown, at: string): RouteBodyLimit => {
 /** Resolves the route's declared caps over the app's: a kind the route does not set keeps the app's value. */
 const resolveRouteBodyLimit = (declared: RouteBodyLimit, app: ResolvedBodyLimit): ResolvedBodyLimit | undefined => {
   const resolved: ResolvedBodyLimit = {
-    json: declared.json ?? app.json,
-    form: declared.form ?? app.form,
-    multipart: declared.multipart ?? app.multipart,
+    json: routeCapOf(declared.json, app.json),
+    form: routeCapOf(declared.form, app.form),
+    multipart: routeCapOf(declared.multipart, app.multipart),
   };
   return BODY_LIMIT_KINDS.some((kind) => resolved[kind] !== app[kind]) ? Object.freeze(resolved) : undefined;
 };

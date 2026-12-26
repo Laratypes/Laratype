@@ -125,6 +125,10 @@ describe('sauf route:list', () => {
       expect(routeRow({ ...base, bodyLimit: { json: 64, form: 200, multipart: 600 } })['Body limit']).toBe(
         'json: 64, multipart: 600',
       );
+      // A route map value that is not a finite number or false falls back to the app value, so it is not printed
+      expect(
+        routeRow({ ...base, bodyLimit: { json: undefined, form: Number.POSITIVE_INFINITY, multipart: 600 } })['Body limit'],
+      ).toBe('multipart: 600');
     } finally {
       delete store.__laratype_configs;
     }

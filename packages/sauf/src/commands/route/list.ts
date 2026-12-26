@@ -76,7 +76,10 @@ const bodyLimitColumn = (route: Record<string, any>): string => {
   const resolved = route.bodyLimit;
   if (typeof resolved !== 'object' || resolved === null) return '-';
   const app = appBodyLimit();
-  const differing = BODY_LIMIT_KINDS.filter((kind) => resolved[kind] !== app[kind]);
+  const valid = (value: unknown): value is number | false =>
+    value === false || (typeof value === 'number' && Number.isFinite(value));
+  // A route cap that is not a finite number or false falls back to the app value, so it is not shown as an override
+  const differing = BODY_LIMIT_KINDS.filter((kind) => valid(resolved[kind]) && resolved[kind] !== app[kind]);
   return differing.length ? differing.map((kind) => `${kind}: ${resolved[kind]}`).join(', ') : '-';
 };
 

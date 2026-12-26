@@ -151,11 +151,18 @@ export const resolveAppBodyLimit = (): ResolvedBodyLimit => limitsOf(configuredL
  */
 export const resolveAppBodyLimitAtBoot = (): ResolvedBodyLimit => limitsOf(readConfig("http.bodyLimit"));
 
+/**
+ * A route cap is a finite number or `false`: any other value, `undefined` included, falls back to the app cap so an
+ * invalid or missing route entry can never remove the cap.
+ */
+export const routeCapOf = (value: unknown, appCap: number | false): number | false =>
+  value === false || (typeof value === "number" && Number.isFinite(value)) ? value : appCap;
+
 /** Whether a route raises any kind above the app cap: such a route defers its read to the `request` step. */
 export const routeRaisesBodyLimit = (route: ResolvedBodyLimit, app: ResolvedBodyLimit = resolveAppBodyLimit()): boolean =>
   (["json", "form", "multipart"] as const).some((kind) => {
-    const routeCap = route[kind];
     const appCap = app[kind];
+    const routeCap = routeCapOf(route[kind], appCap);
     // An app cap of `false` has no limit to raise above: any route value is a lowering there (docs/v1/http.md)
     return appCap !== false && routeCap !== false && routeCap > appCap;
   });
@@ -178,7 +185,8 @@ const minCap = (left: number | false, right: number | false): number | false => 
 const capOfKind = (kind: MediaType, options: BodyLimitReadOptions | undefined): number | false => {
   const appCap = resolveAppBodyLimit()[kind];
   if (options?.route === undefined) return appCap;
-  const routeCap = options.route[kind];
+  // An invalid or undefined route kind falls back to the app cap in both modes; it is never "no cap"
+  const routeCap = routeCapOf(options.route[kind], appCap);
   return options.mode === "route" ? routeCap : minCap(routeCap, appCap);
 };
 
