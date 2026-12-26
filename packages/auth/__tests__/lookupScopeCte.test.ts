@@ -76,6 +76,7 @@ interface Fixture {
 interface UserShape {
   composite?: boolean
   softDeletes?: boolean
+  binaryTenant?: boolean
 }
 
 const makeFixture = (name: string, scope: Scope, scoped: 'user' | 'token', shape: UserShape = {}): Fixture => {
@@ -102,6 +103,7 @@ const makeFixture = (name: string, scope: Scope, scoped: 'user' | 'token', shape
         nickname: { type: String, nullable: true },
         teamId: { type: Number, primary: shape.composite },
         password: { type: String, select: false },
+        ...(shape.binaryTenant ? { tenant: { type: 'blob', nullable: true } } : {}),
         ...(shape.softDeletes ? { deletedAt: { type: Date, deleteDate: true, nullable: true } } : {}),
       },
     }),
@@ -159,10 +161,16 @@ const sameValue: Scope = (qb) =>
 const fixturesFor = (scoped: 'user' | 'token') => Object.fromEntries(
   Object.entries({ ...sharedNames, sameValue }).map(([name, scope]) => [name, makeFixture(`shared_${name}`, scope, scoped)]),
 )
+/** The model's condition and its common table expression bind `:tenant` to two buffers of their own. */
+const binaryTenant = (cte: number[]): Scope => (qb) =>
+  inAllowed(qb.where(`${qb.alias}.tenant = :tenant`, { tenant: Buffer.from([1, 2]) })
+    .addCommonTableExpression(teams().andWhere(':tenant IS NOT NULL', { tenant: Buffer.from(cte) }), 'allowed'))
+const equalBytes = makeFixture('equal_bytes', binaryTenant([1, 2]), 'user', { binaryTenant: true })
+const otherBytes = makeFixture('other_bytes', binaryTenant([1, 3]), 'user', { binaryTenant: true })
 const sharedUser = fixturesFor('user')
 const sharedToken = fixturesFor('token')
 const plain = makeFixture('plain', (qb) => qb.where(`${qb.alias}.teamId = 1`), 'user')
-const all = [userScoped, tokenScoped, checked, sharedUser, sharedToken, { plain }].flatMap((group) => Object.values(group))
+const all = [userScoped, tokenScoped, checked, sharedUser, sharedToken, { plain, equalBytes, otherBytes }].flatMap((group) => Object.values(group))
 
 let dataSource: DataSource
 let passwordHash = ''
@@ -200,6 +208,10 @@ beforeAll(async () => {
   await dataSource.getRepository(CteTeam).insert([{ id: 1, name: 'core' }, { id: 2, name: 'other' }])
   for (const { User } of all) {
     await dataSource.getRepository(User).insert(users.map((user) => ({ ...user, password: passwordHash })))
+  }
+  for (const { User } of [equalBytes, otherBytes]) {
+    await dataSource.getRepository(User).update({ teamId: 1 }, { tenant: Buffer.from([1, 2]) })
+    await dataSource.getRepository(User).update({ teamId: 2 }, { tenant: Buffer.from([9, 9]) })
   }
   for (const { User } of [checked.softDeleted!, checked.withDeleted!]) {
     await dataSource.getRepository(User).softDelete(3)
@@ -350,6 +362,28 @@ describe('a model query whose conditions share a parameter name', () => {
     expect(await verifyByRecord(sharedToken.sameValue!, 1)).not.toBe(false)
   })
 
+  it('keeps one name bound to equal binary values', async () => {
+    const { User } = equalBytes
+    expect(await guardFor(User).attempt({ id: 1, password: 'secret' })).not.toBeNull()
+    expect(await guardFor(User).attempt({ id: 2, password: 'secret' })).toBeNull()
+    expect(await guardFor(User).verify(sign(1, User.name))).not.toBe(false)
+    expect(await guardFor(User).verify(sign(2, User.name))).toBe(false)
+  })
+
+  it('refuses one name bound to different binary values', async () => {
+    const { User } = otherBytes
+    await expect(guardFor(User).attempt({ id: 1, password: 'secret' })).rejects.toThrow(refusal)
+    await expect(guardFor(User).verify(sign(1, User.name))).rejects.toThrow(refusal)
+  })
+
+  it('names the string condition that keeps a parameter name apart', async () => {
+    const { User } = sharedUser.ownAndCte!
+    await expect(guardFor(User).verify(sign(1, User.name))).rejects.toHaveProperty('message',
+      '[@laratype/auth] A login lookup cannot use a model query in which two conditions share a parameter name; '
+      + 'give each parameter its own name, and use a string condition with a named parameter instead of an object '
+      + 'where, such as where("user.teamId = :team", { team }).')
+  })
+
   it('accepts distinct names on every lookup of the same model', async () => {
     const guard = guardFor(userScoped.cte!.User)
     expect(await guard.attempt({ id: 1, password: 'secret' })).not.toBeNull()
@@ -360,5 +394,63 @@ describe('a model query whose conditions share a parameter name', () => {
     const getQuery = vi.spyOn(SelectQueryBuilder.prototype, 'getQuery')
     await guardFor(plain.User).attempt({ id: 1, password: 'secret' })
     expect(getQuery).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('a write nested in a model query, which the refusal above does not read', () => {
+  const nested: Record<string, Scope> = {
+    join: (qb) => qb.innerJoin(
+      (inner) => inner.delete().from(CteTeam) as unknown as Builder, 'gone', 'gone.id = 1'),
+    subQuery: (qb) => qb.andWhere(
+      (inner) => `${qb.alias}.teamId IN ${inner.subQuery().delete().from(CteTeam).getQuery()}`),
+    stringCte: (qb) => inAllowed(qb.addCommonTableExpression('DELETE FROM cte_team RETURNING id', 'allowed')),
+  }
+
+  it.each(Object.keys(nested))('is rejected by SQLite and writes nothing: %s', async (name) => {
+    const { User } = userScoped.cte!
+    const scoped = User.createQueryBuilder
+    User.createQueryBuilder = function (alias?: string) {
+      return nested[name]!(Model.createQueryBuilder.call(this, alias) as unknown as Builder)
+    }
+    try {
+      await expect(guardFor(User).attempt({ id: 1, password: 'secret' })).rejects.toThrow(/syntax error/)
+      await expect(guardFor(User).verify(sign(1, User.name))).rejects.toThrow(/syntax error/)
+    } finally {
+      User.createQueryBuilder = scoped
+    }
+    expect(await dataSource.getRepository(CteTeam).count()).toBe(2)
+  })
+})
+
+describe('the verify() scope check of a model scope that sets its own select', () => {
+  const answer = async (select: (qb: Builder) => Builder, id: number, nickname?: string) => {
+    const { User } = plain
+    const scoped = User.createQueryBuilder
+    User.createQueryBuilder = function (alias?: string) {
+      return select(scoped.call(this, alias) as unknown as Builder)
+    }
+    try {
+      await dataSource.getRepository(User).update({ id }, { nickname: nickname ?? null })
+      return (await guardFor(User).verify(sign(id, User.name))) !== false
+    } finally {
+      User.createQueryBuilder = scoped
+    }
+  }
+
+  it('finds a user in scope when the primary key is selected under its own name', async () => {
+    expect(await answer((qb) => qb.select(`${qb.alias}.id`), 1)).toBe(true)
+    expect(await answer((qb) => qb.select([`${qb.alias}.id`, `${qb.alias}.nickname`]), 1)).toBe(true)
+    expect(await answer((qb) => qb.select(`${qb.alias}.id`), 2)).toBe(false)
+  })
+
+  it('answers false when the select gives no entity: a renamed primary key or only null columns', async () => {
+    expect(await answer((qb) => qb.select(`${qb.alias}.id`, 'identifier'), 1)).toBe(false)
+    expect(await answer((qb) => qb.select(`${qb.alias}.nickname`), 1)).toBe(false)
+  })
+
+  it('answers false for a user out of scope when the select holds an ungrouped aggregate', async () => {
+    const counted = (qb: Builder) => qb.select(`${qb.alias}.id`).addSelect(`COUNT(${qb.alias}.id)`, 'total')
+    expect(await answer(counted, 1)).toBe(true)
+    expect(await answer(counted, 2)).toBe(false)
   })
 })
