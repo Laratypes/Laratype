@@ -2694,12 +2694,14 @@ const fitLookupValue = (raw: unknown, column: ColumnMetadata): LookupColumnValue
 
 interface LookupIdMapRead {
   readonly raw: Map<ColumnMetadata, unknown[]>;
+  miss: boolean;
 }
 
 /**
  * Reads every key of an id map once: checks the key against the primary-column tree, records its non-empty value for
- * the leaf column, and recurses into embedded/relation containers. Empty entries and containers are skipped; a getter
- * that throws propagates. After the whole map is read, every primary column must have a fitted value.
+ * the leaf column, and recurses into embedded/relation containers. In a container slot only `null`, `undefined` and an
+ * object without keys are empty; any other non-readable value marks the whole map a miss. Empty entries are skipped; a
+ * getter that throws propagates. After the whole map is read, every primary column must have a fitted value.
  */
 const readLookupIdMapNode = (
   value: object,
@@ -2723,14 +2725,14 @@ const readLookupIdMapNode = (
       else entries.push(entry);
       continue;
     }
+    if (entry === null || entry === undefined) continue;
     if (
-      entry === null
-      || entry === undefined
-      || typeof entry !== "object"
+      typeof entry !== "object"
       || entry instanceof Date
       || Buffer.isBuffer(entry)
       || ArrayBuffer.isView(entry)
     ) {
+      read.miss = true;
       continue;
     }
     readLookupIdMapNode(entry, child, fullPath, method, metadata, read);
@@ -2746,7 +2748,7 @@ const readLookupIdMapValues = (
   if (primaryColumns.length === 0) {
     throw new ModelError(errors.noPrimaryKey(metadata.targetName));
   }
-  const read: LookupIdMapRead = { raw: new Map() };
+  const read: LookupIdMapRead = { raw: new Map(), miss: false };
   readLookupIdMapNode(
     source,
     buildLookupKeyTree(metadata, primaryColumns),
@@ -2755,6 +2757,7 @@ const readLookupIdMapValues = (
     metadata,
     read,
   );
+  if (read.miss) return undefined;
   const values: LookupColumnValue[] = [];
   for (const column of primaryColumns) {
     const entries = read.raw.get(column);

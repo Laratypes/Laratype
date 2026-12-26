@@ -139,6 +139,21 @@ class IdComposite extends Model {
   declare name: string;
 }
 
+class IdCompositeRelation extends Model {
+  static override readonly fillable = ["name"];
+  declare targetId: number;
+  declare locale: string;
+  declare target: IdTarget;
+  declare name: string;
+}
+
+class IdCompositeEmbedded extends Model {
+  static override readonly fillable = ["name"];
+  declare key: IdEmbeddedValue;
+  declare locale: string;
+  declare name: string;
+}
+
 class IdOverride extends Model {
   static override readonly fillable = ["name"];
   declare id: number;
@@ -367,6 +382,35 @@ const compositeSchema = new EntitySchema({
   },
 });
 
+const compositeRelationSchema = new EntitySchema({
+  name: "IdCompositeRelation",
+  tableName: "id_composite_relation",
+  target: IdCompositeRelation,
+  columns: {
+    targetId: { type: Number, primary: true },
+    locale: { type: String, primary: true },
+    name: { type: String },
+  },
+  relations: {
+    target: {
+      type: "many-to-one",
+      target: "IdTarget",
+      joinColumn: { name: "targetId", referencedColumnName: "id" },
+    },
+  },
+});
+
+const compositeEmbeddedSchema = new EntitySchema({
+  name: "IdCompositeEmbedded",
+  tableName: "id_composite_embedded",
+  target: IdCompositeEmbedded,
+  columns: {
+    locale: { type: String, primary: true },
+    name: { type: String },
+  },
+  embeddeds: { key: { schema: embeddedValueSchema, prefix: "key" } },
+});
+
 const overrideSchema = new EntitySchema({
   name: "IdOverride",
   tableName: "id_override",
@@ -526,6 +570,8 @@ const models: Array<typeof Model> = [
   IdEmbeddedAmbiguousPath,
   IdRelation,
   IdComposite,
+  IdCompositeRelation,
+  IdCompositeEmbedded,
   IdOverride,
   IdUnknownKey,
   IdCredential,
@@ -577,6 +623,8 @@ beforeAll(async () => {
       ambiguousPathSchema,
       relationSchema,
       compositeSchema,
+      compositeRelationSchema,
+      compositeEmbeddedSchema,
       overrideSchema,
       unknownKeySchema,
       credentialSchema,
@@ -1292,6 +1340,75 @@ describe("Model.findOneById and findByIds id kinds (A12)", () => {
     expect(executed).toHaveLength(1);
     expect(lastQuery().params).toEqual(["1"]);
     expect([directReads, targetReads, nestedReads]).toEqual([1, 1, 1]);
+  });
+
+  it("treats a non-object value in a relation or embedded id-map slot as a miss without a query", async () => {
+    const badValues: Array<{ readonly label: string; readonly value: unknown }> = [
+      { label: "number", value: 2 },
+      { label: "string", value: "bad" },
+      { label: "boolean", value: true },
+      { label: "Date", value: new Date("2026-01-01T00:00:00Z") },
+      { label: "Buffer", value: Buffer.from([1, 2, 3]) },
+      { label: "function", value: () => 1 },
+    ];
+    for (const { label, value } of badValues) {
+      const cases: Array<{ readonly label: string; readonly model: typeof Model; readonly id: object }> = [
+        { label: "single relation", model: IdRelation, id: { targetId: 1, target: value } },
+        { label: "single embedded", model: IdEmbeddedName, id: { key: value } },
+        { label: "composite relation", model: IdCompositeRelation, id: { targetId: 1, locale: "en", target: value } },
+        { label: "composite embedded", model: IdCompositeEmbedded, id: { key: value, locale: "en" } },
+      ];
+      for (const cell of cases) {
+        for (const method of ["findOneById", "findByIds"] as const) {
+          reset();
+          const call = method === "findOneById"
+            ? cell.model.findOneById(cell.id as never)
+            : cell.model.findByIds([cell.id] as never);
+          await expect(call, `${label} ${cell.label} ${method}`).resolves.toEqual(
+            method === "findOneById" ? null : [],
+          );
+          expect(executed, `${label} ${cell.label} ${method}`).toEqual([]);
+        }
+      }
+    }
+    for (const method of ["findOneById", "findByIds"] as const) {
+      reset();
+      const relationCall = method === "findOneById"
+        ? IdRelation.findOneById({ targetId: 1, target: {} } as never)
+        : IdRelation.findByIds([{ targetId: 1, target: {} }] as never);
+      await expect(relationCall, `${method} empty relation container`).resolves.toEqual(
+        method === "findOneById" ? null : [],
+      );
+      expect(executed, `${method} empty relation container`).toHaveLength(1);
+      expect(lastQuery().params, `${method} empty relation container`).toEqual([1]);
+
+      reset();
+      const compositeCall = method === "findOneById"
+        ? IdCompositeRelation.findOneById({ targetId: 1, locale: "en", target: {} } as never)
+        : IdCompositeRelation.findByIds([{ targetId: 1, locale: "en", target: {} }] as never);
+      await expect(compositeCall, `${method} empty composite container`).resolves.toEqual(
+        method === "findOneById" ? null : [],
+      );
+      expect(executed, `${method} empty composite container`).toHaveLength(1);
+      expect(lastQuery().params, `${method} empty composite container`).toEqual([1, "en"]);
+    }
+    const unknownCases: Array<[typeof Model, object]> = [
+      [IdRelation, { targetId: 1, target: 2, extra: 3 }],
+      [IdRelation, { target: 2, extra: 3 }],
+      [IdCompositeRelation, { targetId: 1, locale: "en", target: 2, extra: 3 }],
+      [IdCompositeEmbedded, { key: 2, locale: "en", extra: 3 }],
+    ];
+    for (const [model, id] of unknownCases) {
+      for (const method of ["findOneById", "findByIds"] as const) {
+        reset();
+        const call = method === "findOneById"
+          ? model.findOneById(id as never)
+          : model.findByIds([id] as never);
+        const error = await refused(call);
+        expect(error.message, `${model.name} ${method} ${JSON.stringify(id)}`).toContain("extra");
+        expect(executed, `${model.name} ${method} ${JSON.stringify(id)}`).toEqual([]);
+      }
+    }
   });
 
   it("handles long findByIds lists in one query without counting its own branches", async () => {
