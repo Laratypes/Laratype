@@ -37,6 +37,18 @@ const jsonTransformer: ValueTransformer = {
   from: (value: unknown) => value,
 };
 
+let bigIntCalls: unknown[] = [];
+const bigIntTransformer: ValueTransformer = {
+  to: (value: unknown) => {
+    bigIntCalls.push(value);
+    if (typeof value === "number" && Number.isFinite(value)) return value + 1000;
+    if (typeof value === "bigint") return value + 1000n;
+    if (typeof value === "string" && /^-?\d+$/.test(value)) return Number(value) + 1000;
+    throw new TypeError("expected a bigint key");
+  },
+  from: (value: unknown) => value,
+};
+
 class IdTarget extends Model {
   declare id: number;
   declare name: string;
@@ -177,6 +189,41 @@ class IdEagerOwner extends Model {
   declare id: number;
   declare name: string;
   declare target: IdEagerTarget;
+}
+
+class IdBigInt extends Model {
+  static override readonly fillable = ["name"];
+  declare id: number;
+  declare name: string;
+}
+
+class IdBigIntTransformer extends Model {
+  static override readonly fillable = ["name"];
+  declare id: number;
+  declare name: string;
+}
+
+class IdJoinOverride extends Model {
+  static override readonly fillable = ["name"];
+  declare id: number;
+  declare otherId: number;
+  declare other: IdTarget;
+  declare name: string;
+  static override get primaryKey(): string {
+    return "otherId";
+  }
+}
+
+class IdEmbeddedJoinValue {
+  declare id: number;
+}
+
+class IdEmbeddedJoinAmbiguous extends Model {
+  static override readonly fillable = ["name"];
+  declare key: IdEmbeddedJoinValue;
+  declare id: number;
+  declare other: IdTarget;
+  declare name: string;
 }
 
 const targetSchema = new EntitySchema({
@@ -403,6 +450,69 @@ const eagerOwnerSchema = new EntitySchema({
   },
 });
 
+const bigIntSchema = new EntitySchema({
+  name: "IdBigInt",
+  tableName: "id_big_int",
+  target: IdBigInt,
+  columns: {
+    id: { type: "bigint", primary: true, generated: "increment" },
+    name: { type: String },
+  },
+});
+
+const bigIntTransformerSchema = new EntitySchema({
+  name: "IdBigIntTransformer",
+  tableName: "id_big_int_transformer",
+  target: IdBigIntTransformer,
+  columns: {
+    id: { type: "bigint", primary: true, generated: "increment", transformer: bigIntTransformer },
+    name: { type: String },
+  },
+});
+
+const joinOverrideSchema = new EntitySchema({
+  name: "IdJoinOverride",
+  tableName: "id_join_override",
+  target: IdJoinOverride,
+  columns: {
+    id: { type: Number, primary: true },
+    otherId: { type: Number },
+    name: { type: String },
+  },
+  relations: {
+    other: {
+      type: "many-to-one",
+      target: "IdTarget",
+      joinColumn: { name: "otherId", referencedColumnName: "id" },
+    },
+  },
+});
+
+const embeddedJoinValueSchema = new EntitySchema({
+  name: "IdEmbeddedJoinValue",
+  columns: {
+    id: { type: Number, primary: true },
+  },
+});
+
+const embeddedJoinAmbiguousSchema = new EntitySchema({
+  name: "IdEmbeddedJoinAmbiguous",
+  tableName: "id_embedded_join_ambiguous",
+  target: IdEmbeddedJoinAmbiguous,
+  columns: {
+    id: { type: Number },
+    name: { type: String },
+  },
+  embeddeds: { key: { schema: embeddedJoinValueSchema, prefix: "key" } },
+  relations: {
+    other: {
+      type: "many-to-one",
+      target: "IdTarget",
+      joinColumn: { name: "id", referencedColumnName: "id" },
+    },
+  },
+});
+
 const models: Array<typeof Model> = [
   IdTarget,
   IdNumber,
@@ -423,6 +533,10 @@ const models: Array<typeof Model> = [
   IdSoft,
   IdEagerTarget,
   IdEagerOwner,
+  IdBigInt,
+  IdBigIntTransformer,
+  IdJoinOverride,
+  IdEmbeddedJoinAmbiguous,
 ];
 
 let dataSource: DataSource;
@@ -434,6 +548,7 @@ const reset = () => {
   nextSelectRows = [];
   keyCalls = [];
   jsonCalls = 0;
+  bigIntCalls = [];
 };
 
 const lastQuery = () => {
@@ -469,6 +584,11 @@ beforeAll(async () => {
       softSchema,
       eagerTargetSchema,
       eagerOwnerSchema,
+      bigIntSchema,
+      bigIntTransformerSchema,
+      joinOverrideSchema,
+      embeddedJoinValueSchema,
+      embeddedJoinAmbiguousSchema,
     ],
     synchronize: false,
   });
@@ -529,6 +649,8 @@ describe("Model primary-key resolver across methods (A12)", () => {
       { model: IdEmbeddedName, id: 7, column: "`keyA`", params: [7] },
       { model: IdEmbeddedPath, id: 7, column: "`keyA`", params: [7] },
       { model: IdRelation, id: 7, column: "`targetId`", params: [7] },
+      { model: IdBigInt, id: 7, column: "`id`", params: [7] },
+      { model: IdBigIntTransformer, id: 7, column: "`id`", params: [1007] },
     ];
     for (const { model, id, column, params } of cases) {
       const results: Array<{ method: string; where: string; params: unknown[] }> = [];
@@ -563,8 +685,7 @@ describe("Model primary-key resolver across methods (A12)", () => {
         expect(results.at(-1)!.params, `${model.name}.${method} parameters`).toEqual(params);
       }
       expect(results.every((entry) => entry.where.includes(column))).toBe(true);
-      expect(results.every((entry) => entry.where.includes("`id`") || column === "`id`") ||
-        !results.some((entry) => entry.where.includes("`id`") && column !== "`id`")).toBe(true);
+      expect(results.every((entry) => JSON.stringify(entry.params) === JSON.stringify(params))).toBe(true);
     }
   });
 
@@ -598,6 +719,42 @@ describe("Model primary-key resolver across methods (A12)", () => {
     }
   });
 
+  it("uses a declared join column as an overridden primaryKey own column", async () => {
+    const runs: Array<[string, () => Promise<unknown>, boolean]> = [
+      ["find", () => IdJoinOverride.find(7), false],
+      ["findOrFail", () => IdJoinOverride.findOrFail(7), true],
+      ["findOneById", () => IdJoinOverride.findOneById(7), false],
+      ["findByIds", () => IdJoinOverride.findByIds([7]), false],
+    ];
+    for (const [method, run, throws] of runs) {
+      reset();
+      if (throws) await refused(run());
+      else await run();
+      expect(executed, method).toHaveLength(1);
+      expect(whereOf(lastQuery().sql), method).toContain("`otherId`");
+      expect(lastQuery().params, method).toEqual([7]);
+    }
+    for (const method of ["update", "delete"] as const) {
+      for (const criteria of [7, [7]]) {
+        reset();
+        const error = await refused(
+          method === "update"
+            ? IdJoinOverride.update(criteria as never, data() as never)
+            : IdJoinOverride.delete(criteria as never),
+        );
+        expect(executed, `${method} ${JSON.stringify(criteria)}`).toEqual([]);
+        expect(error, `${method} ${JSON.stringify(criteria)}`).toBeInstanceOf(ModelError);
+        expect(error.message, `${method} ${JSON.stringify(criteria)}`).toContain(
+          'IdJoinOverride primaryKey "otherId" is not the mapped primary key "id"',
+        );
+      }
+    }
+    reset();
+    await expect(IdJoinOverride.findOneById({ id: 3 } as never)).resolves.toBeNull();
+    expect(whereOf(lastQuery().sql)).toContain("`id`");
+    expect(lastQuery().params).toEqual([3]);
+  });
+
   it("refuses primitive ids on composite and ambiguous keys and unknown primaryKey names", async () => {
     for (const model of [IdComposite]) {
       for (const method of ["find", "findOrFail", "findOneById", "findByIds", "update", "delete"] as const) {
@@ -616,7 +773,7 @@ describe("Model primary-key resolver across methods (A12)", () => {
         expect(error.message, `${model.name}.${method}`).toContain(`has a composite primary key (id, locale)`);
       }
     }
-    for (const model of [IdEmbeddedAmbiguous]) {
+    for (const model of [IdEmbeddedAmbiguous, IdEmbeddedJoinAmbiguous]) {
       for (const method of ["find", "findOrFail", "findOneById", "findByIds", "update", "delete"] as const) {
         reset();
         const run = () => {
@@ -677,7 +834,7 @@ describe("Model.findOneById and findByIds id kinds (A12)", () => {
     expect(whereOf(lastQuery().sql)).toContain("`targetId`");
     expect(lastQuery().params).toEqual([9]);
     await expect(IdRelation.findByIds([{ targetId: 9 }, { target: { id: 10 } }])).resolves.toEqual([]);
-    expect(lastQuery().sql).toContain("OR");
+    expect(lastQuery().sql).toContain("`IdRelation`.`targetId` IN (?, ?)");
     expect(lastQuery().params).toEqual([9, 10]);
 
     await expect(IdComposite.findOneById({ id: 1, locale: "en" })).resolves.toBeNull();
@@ -691,6 +848,41 @@ describe("Model.findOneById and findByIds id kinds (A12)", () => {
     await expect(IdOverride.findOneById({ id: 1 })).resolves.toBeNull();
     expect(whereOf(lastQuery().sql)).toContain("`id`");
     expect(lastQuery().params).toEqual([1]);
+  });
+
+  it("binds generated bigint keys as their fitted value, with and without a transformer", async () => {
+    reset();
+    await expect(IdBigInt.findByIds([1, 2, 3])).resolves.toEqual([]);
+    expect(lastQuery().sql).toContain("`IdBigInt`.`id` IN (?, ?, ?)");
+    expect(lastQuery().params).toEqual([1, 2, 3]);
+    reset();
+    await expect(IdBigInt.findOneById({ id: 5 } as never)).resolves.toBeNull();
+    expect(lastQuery().params).toEqual([5]);
+    reset();
+    await expect(IdBigInt.findOneById(row(IdBigInt, { id: 6 }) as never)).resolves.toBeNull();
+    expect(lastQuery().params).toEqual([6]);
+
+    reset();
+    await expect(IdBigIntTransformer.findByIds([1, 2])).resolves.toEqual([]);
+    expect(lastQuery().sql).toContain("`IdBigIntTransformer`.`id` IN (?, ?)");
+    expect(lastQuery().params).toEqual([1001, 1002]);
+    expect(bigIntCalls).toEqual([1, 2]);
+    reset();
+    await expect(IdBigIntTransformer.find(3)).resolves.toBeNull();
+    expect(lastQuery().params).toEqual([1003]);
+    expect(bigIntCalls).toEqual([3]);
+    reset();
+    await expect(IdBigIntTransformer.findOneById(4)).resolves.toBeNull();
+    expect(lastQuery().params).toEqual([1004]);
+    expect(bigIntCalls).toEqual([4]);
+    reset();
+    await expect(IdBigIntTransformer.findByIds([{ id: 5 }, row(IdBigIntTransformer, { id: 6 })])).resolves.toEqual([]);
+    expect(lastQuery().params).toEqual([1005, 1006]);
+    expect(bigIntCalls).toEqual([5, 6]);
+    reset();
+    await expect(IdBigIntTransformer.findByIds([7])).resolves.toEqual([]);
+    expect(lastQuery().params).toEqual([1007]);
+    expect(bigIntCalls).toEqual([7]);
   });
 
   it("accepts Date, binary and boolean primitives where each method supports them", async () => {
@@ -757,7 +949,7 @@ describe("Model.findOneById and findByIds id kinds (A12)", () => {
     expect(lastQuery().params).toEqual([1]);
     reset();
     await expect(IdOverride.findByIds([entity, { id: 2 }] as never)).resolves.toEqual([]);
-    expect(lastQuery().sql).toContain("OR");
+    expect(lastQuery().sql).toContain("`IdOverride`.`id` IN (?, ?)");
     expect(lastQuery().params).toEqual([1, 2]);
 
     reset();
@@ -851,6 +1043,8 @@ describe("Model.findOneById and findByIds id kinds (A12)", () => {
       { label: "number on date", model: IdDate, id: 42 },
       { label: "number on binary", model: IdBinary, id: 42 },
       { label: "transformer throws", model: IdTransformer, id: "throw" },
+      { label: "transformer throws in id map", model: IdTransformer, id: { id: "throw" } },
+      { label: "transformer throws on entity", model: IdTransformer, id: row(IdTransformer, { id: "throw" }) },
       { label: "transformer wrong type", model: IdTransformer, id: 1 },
       { label: "object missing part", model: IdComposite, id: { id: 1 } },
       { label: "object wrong part", model: IdComposite, id: { id: 1, locale: 2 } },
@@ -916,6 +1110,185 @@ describe("Model.findOneById and findByIds id kinds (A12)", () => {
     expect(badListError.message).toContain("findByIds()");
     expect(badListError.message).toContain('"name"');
   });
+
+  it("rejects with a throwing getter on an id map and reads each value once", async () => {
+    const leaf = () => ({ get id(): number { throw new Error("id map getter"); } });
+    const nested = () => ({ key: { get a(): number { throw new Error("nested getter"); } } });
+    const relation = () => ({ get target(): { id: number } { throw new Error("relation getter"); } });
+    const cases: Array<[typeof Model, () => object, string]> = [
+      [IdNumber, leaf, "id map getter"],
+      [IdEmbeddedName, nested, "nested getter"],
+      [IdRelation, relation, "relation getter"],
+    ];
+    for (const [model, make, message] of cases) {
+      for (const method of ["findOneById", "findByIds"] as const) {
+        reset();
+        const call = method === "findOneById"
+          ? model.findOneById(make() as never)
+          : model.findByIds([make()] as never);
+        const error = await refused(call);
+        expect(error.message, `${method} ${message}`).toContain(message);
+        expect(executed, `${method} ${message}`).toEqual([]);
+      }
+    }
+    const throwingEntity = row(IdNumber, {});
+    Object.defineProperty(throwingEntity, "id", {
+      get(): number {
+        throw new Error("entity getter");
+      },
+    });
+    for (const method of ["findOneById", "findByIds"] as const) {
+      reset();
+      const call = method === "findOneById"
+        ? IdNumber.findOneById(throwingEntity as never)
+        : IdNumber.findByIds([throwingEntity] as never);
+      const error = await refused(call);
+      expect(error.message, method).toContain("entity getter");
+      expect(executed, method).toEqual([]);
+    }
+
+    let reads = 0;
+    const once = { get id(): number { reads += 1; return 5; } };
+    reset();
+    await expect(IdNumber.findOneById(once as never)).resolves.toBeNull();
+    expect(reads).toBe(1);
+    expect(lastQuery().params).toEqual([5]);
+    reads = 0;
+    reset();
+    await expect(IdNumber.findByIds([once] as never)).resolves.toEqual([]);
+    expect(reads).toBe(1);
+    expect(lastQuery().params).toEqual([5]);
+
+    let targetReads = 0;
+    let relationIdReads = 0;
+    const nestedRelation = {
+      get target() {
+        targetReads += 1;
+        return {
+          get id() {
+            relationIdReads += 1;
+            return 8;
+          },
+        };
+      },
+    };
+    reset();
+    await expect(IdRelation.findOneById(nestedRelation as never)).resolves.toBeNull();
+    expect(targetReads).toBe(1);
+    expect(relationIdReads).toBe(1);
+    expect(lastQuery().params).toEqual([8]);
+
+    let entityReads = 0;
+    const countedEntity = row(IdNumber, {});
+    Object.defineProperty(countedEntity, "id", {
+      get(): number {
+        entityReads += 1;
+        return 9;
+      },
+    });
+    reset();
+    await expect(IdNumber.findOneById(countedEntity as never)).resolves.toBeNull();
+    expect(entityReads).toBe(1);
+    expect(lastQuery().params).toEqual([9]);
+  });
+
+  it("treats one id-map column named twice with different values as a miss", async () => {
+    for (const method of ["findOneById", "findByIds"] as const) {
+      reset();
+      const conflict = method === "findOneById"
+        ? IdRelation.findOneById({ targetId: 1, target: { id: 2 } } as never)
+        : IdRelation.findByIds([{ targetId: 1, target: { id: 2 } }] as never);
+      const result = await conflict;
+      expect(result, `${method} conflict`).toEqual(method === "findOneById" ? null : []);
+      expect(executed, `${method} conflict`).toEqual([]);
+
+      reset();
+      const same = method === "findOneById"
+        ? IdRelation.findOneById({ targetId: 1, target: { id: 1 } } as never)
+        : IdRelation.findByIds([{ targetId: 1, target: { id: 1 } }] as never);
+      await expect(same, `${method} same value`).resolves.toEqual(method === "findOneById" ? null : []);
+      expect(executed, `${method} same value`).toHaveLength(1);
+      expect(lastQuery().params, `${method} same value`).toEqual([1]);
+    }
+    reset();
+    await expect(
+      IdRelation.findByIds([{ targetId: 1, target: { id: 2 } }, { target: { id: 3 } }] as never),
+    ).resolves.toEqual([]);
+    expect(lastQuery().params).toEqual([3]);
+    expect(executed).toHaveLength(1);
+  });
+
+  it("handles long findByIds lists in one query without counting its own branches", async () => {
+    const timed = async <T>(run: () => Promise<T>): Promise<{ ms: number; result: T }> => {
+      const start = performance.now();
+      const result = await run();
+      return { ms: performance.now() - start, result };
+    };
+    const placeholders = (sql: string): number => (sql.match(/\?/g) ?? []).length;
+
+    const instances = Array.from({ length: 20_000 }, (_, index) => row(IdNumber, { id: index }));
+    reset();
+    const oursInstances = await timed(() => IdNumber.findByIds(instances as never));
+    const instanceQuery = lastQuery();
+    expect(executed).toHaveLength(1);
+    expect(oursInstances.result).toEqual([]);
+    expect(instanceQuery.sql).toContain("`IdNumber`.`id` IN (");
+    expect(placeholders(instanceQuery.sql)).toBe(20_000);
+    expect(instanceQuery.params).toHaveLength(20_000);
+    expect(instanceQuery.params[0]).toBe(0);
+    expect(instanceQuery.params.at(-1)).toBe(19_999);
+    reset();
+    const plainInstances = await timed(() => dataSource.getRepository(IdNumber).findByIds(instances as never));
+    expect(executed).toHaveLength(1);
+    expect(plainInstances.result).toEqual([]);
+    expect(lastQuery().params).toEqual(instanceQuery.params);
+    expect(lastQuery().sql).toContain("`IdNumber`.`id` IN (");
+    expect(oursInstances.ms).toBeLessThan(15_000);
+    expect(plainInstances.ms).toBeLessThan(15_000);
+
+    const compositeMaps = Array.from({ length: 10_000 }, (_, index) => ({ id: index, locale: "en" }));
+    reset();
+    const oursComposite = await timed(() => IdComposite.findByIds(compositeMaps as never));
+    const compositeQuery = lastQuery();
+    expect(executed).toHaveLength(1);
+    expect(oursComposite.result).toEqual([]);
+    expect(compositeQuery.sql).toContain(" OR ");
+    expect(compositeQuery.sql).toContain("`IdComposite`.`id` = ?");
+    expect(compositeQuery.sql).toContain("`IdComposite`.`locale` = ?");
+    expect(compositeQuery.params).toHaveLength(20_000);
+    expect(compositeQuery.params.slice(0, 4)).toEqual([0, "en", 1, "en"]);
+    reset();
+    const plainComposite = await timed(() => dataSource.getRepository(IdComposite).findByIds(compositeMaps as never));
+    expect(executed).toHaveLength(1);
+    expect(plainComposite.result).toEqual([]);
+    expect(lastQuery().params).toEqual(compositeQuery.params);
+    expect(oursComposite.ms).toBeLessThan(15_000);
+    expect(plainComposite.ms).toBeLessThan(120_000);
+
+    const embeddedMaps = Array.from({ length: 10_000 }, (_, index) => ({ key: { a: index } }));
+    reset();
+    const oursEmbedded = await timed(() => IdEmbeddedName.findByIds(embeddedMaps as never));
+    const embeddedQuery = lastQuery();
+    expect(executed).toHaveLength(1);
+    expect(oursEmbedded.result).toEqual([]);
+    expect(embeddedQuery.sql).toContain("`IdEmbeddedName`.`keyA` IN (");
+    expect(embeddedQuery.sql).not.toContain(" OR ");
+    expect(placeholders(embeddedQuery.sql)).toBe(10_000);
+    expect(embeddedQuery.params).toHaveLength(10_000);
+    expect(embeddedQuery.params[0]).toBe(0);
+    expect(embeddedQuery.params.at(-1)).toBe(9_999);
+    reset();
+    const plainEmbedded = await timed(() =>
+      dataSource.getRepository(IdEmbeddedName).findByIds(embeddedMaps as never)
+    );
+    expect(executed).toHaveLength(1);
+    expect(plainEmbedded.result).toEqual([]);
+    expect(lastQuery().params).toEqual(embeddedQuery.params);
+    expect(lastQuery().sql).toContain(" OR ");
+    expect(embeddedQuery.sql.length).toBeLessThan(lastQuery().sql.length);
+    expect(oursEmbedded.ms).toBeLessThan(15_000);
+    expect(plainEmbedded.ms).toBeLessThan(120_000);
+  }, 120_000);
 
   it("passes long and unicode string ids through unchanged", async () => {
     const long = "a".repeat(100_000);
@@ -1079,6 +1452,39 @@ describe("Model options, json transformer and update order fixes (A12)", () => {
       }
     } finally {
       for (const restore of restores) restore();
+    }
+  });
+
+  it("lets a throwing options getter through for own and class getters", async () => {
+    class ThrowingOptions {
+      readonly where = { id: 1 };
+      get take(): number {
+        throw new Error("class option getter");
+      }
+    }
+    const own = () => ({
+      where: { id: 1 },
+      get order(): unknown {
+        throw new Error("own option getter");
+      },
+    });
+    const methods: Array<[string, (model: typeof Model, options: unknown) => Promise<unknown>]> = [
+      ["find", (model, options) => model.find(options as never)],
+      ["findOne", (model, options) => model.findOne(options as never)],
+      ["findOneOrFail", (model, options) => model.findOneOrFail(options as never)],
+      ["findAndCount", (model, options) => model.findAndCount(options as never)],
+      ["exists", (model, options) => model.exists(options as never)],
+      ["count", (model, options) => model.count(options as never)],
+    ];
+    for (const [method, run] of methods) {
+      reset();
+      const ownError = await refused(run(IdNumber, own()));
+      expect(ownError.message, `${method} own`).toContain("own option getter");
+      expect(executed, `${method} own`).toEqual([]);
+      reset();
+      const classError = await refused(run(IdNumber, new ThrowingOptions()));
+      expect(classError.message, `${method} class`).toContain("class option getter");
+      expect(executed, `${method} class`).toEqual([]);
     }
   });
 

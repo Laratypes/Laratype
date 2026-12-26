@@ -781,7 +781,12 @@ interface WhereState {
   nodes: number;
   /** Finder where fragments refuse the reserved Raw() parameter names; writes check them in their own compiler. */
   readonly checkRawParameters?: boolean;
+  /** A where built by an id lookup from already checked ids: its own branches do not count against the caller budget. */
+  readonly internal?: boolean;
 }
+
+/** Where objects built by the id lookups from caller ids; only those are exempt from the caller node budget. */
+const internalLookupWheres = new WeakSet<object>();
 
 /**
  * Refuses a finder where's Raw() parameters whose names TypeORM or the write compiler also uses
@@ -818,6 +823,7 @@ const checkOperatorRawParameters = (operator: FindOperator<unknown>, state: Wher
  * rewritten once per use and could otherwise expand exponentially while staying under the depth cap.
  */
 const enterWhereNode = (state: WhereState): void => {
+  if (state.internal === true) return;
   state.nodes += 1;
   if (state.nodes > MAX_WHERE_NODES) throw new Error(whereTooLarge);
 };
@@ -1598,7 +1604,13 @@ const rewriteWhereRoot = (where: unknown, metadata: EntityMetadata): unknown => 
     || Buffer.isBuffer(where) || ArrayBuffer.isView(where)) {
     throw new Error(whereNotObject("", where));
   }
-  const state: WhereState = { seen: new WeakSet(), leaves: new WeakSet(), nodes: 0, checkRawParameters: true };
+  const state: WhereState = {
+    seen: new WeakSet(),
+    leaves: new WeakSet(),
+    nodes: 0,
+    checkRawParameters: true,
+    internal: internalLookupWheres.has(where),
+  };
   const rewritten = rewriteWhere(where, metadata, state, 1, "", "", 0);
   if (!hasSetCondition(rewritten, state.leaves)) throw new Error(emptyWhere);
   return rewritten;
@@ -1635,12 +1647,7 @@ const copyGuardedOptions = <O extends object>(options: O): Record<string, unknow
         configurable: true,
       });
     } else if (descriptor.get !== undefined) {
-      let value: unknown;
-      try {
-        value = (options as Record<string | symbol, unknown>)[key];
-      } catch {
-        continue;
-      }
+      const value = (options as Record<string | symbol, unknown>)[key];
       Object.defineProperty(guarded, key, {
         value,
         enumerable: descriptor.enumerable,
@@ -1665,11 +1672,7 @@ const copyGuardedOptions = <O extends object>(options: O): Record<string, unknow
       if ("value" in descriptor) {
         value = descriptor.value;
       } else if (descriptor.get !== undefined) {
-        try {
-          value = (options as Record<string, unknown>)[key];
-        } catch {
-          continue;
-        }
+        value = (options as Record<string, unknown>)[key];
       } else {
         continue;
       }
@@ -1767,6 +1770,16 @@ interface PrimaryIdTarget {
 }
 
 /**
+ * An own column for the primary-key resolver: a normal column or a declared column used as a relation's join column.
+ * A virtual relation join column (no declared property) is not an own column.
+ */
+const ownOrJoinColumn = (metadata: EntityMetadata, name: string): ColumnMetadata | undefined =>
+  metadata.columns.find(
+    (column) =>
+      column.propertyName === name && column.propertyPath === name && column.isVirtual !== true,
+  );
+
+/**
  * The column a primitive id names: find, findOrFail, findOneById, findByIds, update and delete all resolve it here
  * (docs/v1/database.md › Model). A composite primary key is refused before `primaryKey` is read, whatever a model
  * overrides it to, because one primitive id would filter only one part of the key. `primaryKey` may be the mapped
@@ -1790,12 +1803,12 @@ const resolvePrimaryIdColumn = (model: typeof Model, metadata: EntityMetadata): 
     return { property, column: mapped, mapped: true, mappedProperty: mapped.propertyName };
   }
   if (property === mapped.propertyName) {
-    if (mapped.embeddedMetadata !== undefined && ownColumn(metadata, property) !== undefined) {
+    if (mapped.embeddedMetadata !== undefined && ownOrJoinColumn(metadata, property) !== undefined) {
       throw new ModelError(errors.primaryKeyAmbiguous(metadata.targetName, property, mappedPath));
     }
     return { property, column: mapped, mapped: true, mappedProperty: mapped.propertyName };
   }
-  const own = ownColumn(metadata, property);
+  const own = ownOrJoinColumn(metadata, property);
   if (own !== undefined) {
     return { property, column: own, mapped: false, mappedProperty: mapped.propertyName };
   }
@@ -2468,7 +2481,7 @@ interface LookupColumnValue {
 /** A node in the allowed key tree of an id map: the primary columns and their embedded and relation paths. */
 interface LookupKeyNode {
   readonly children: Map<string, LookupKeyNode>;
-  primary: boolean;
+  column?: ColumnMetadata;
 }
 
 const isPrimitiveLookupId = (value: unknown): value is string | number | bigint | boolean | Date | Buffer | Uint8Array =>
@@ -2484,32 +2497,28 @@ const isPrimitiveLookupId = (value: unknown): value is string | number | bigint 
 const isLookupModelInstance = (model: typeof Model, value: object): boolean => {
   const prototype = (model as unknown as { prototype?: unknown }).prototype;
   if (prototype === null || (typeof prototype !== "object" && typeof prototype !== "function")) return false;
-  try {
-    return Object.prototype.isPrototypeOf.call(prototype, value);
-  } catch {
-    return false;
-  }
+  return Object.prototype.isPrototypeOf.call(prototype, value);
 };
 
-const addLookupKeyPath = (root: LookupKeyNode, path: string, primary: boolean): void => {
+const addLookupKeyPath = (root: LookupKeyNode, path: string, column: ColumnMetadata): void => {
   if (path === "") return;
   let node = root;
   for (const part of path.split(".")) {
     let child = node.children.get(part);
     if (child === undefined) {
-      child = { children: new Map(), primary: false };
+      child = { children: new Map() };
       node.children.set(part, child);
     }
     node = child;
   }
-  if (primary) node.primary = true;
+  node.column = column;
 };
 
 const buildLookupKeyTree = (metadata: EntityMetadata, columns: readonly ColumnMetadata[]): LookupKeyNode => {
-  const root: LookupKeyNode = { children: new Map(), primary: false };
+  const root: LookupKeyNode = { children: new Map() };
   for (const column of columns) {
     const path = column.propertyPath ?? column.propertyName;
-    addLookupKeyPath(root, path, true);
+    addLookupKeyPath(root, path, column);
     const relation = column.relationMetadata;
     if (relation !== undefined) {
       const referenced = column.referencedColumn ?? relation.joinColumns?.[0]?.referencedColumn;
@@ -2517,7 +2526,7 @@ const buildLookupKeyTree = (metadata: EntityMetadata, columns: readonly ColumnMe
       const parentPrefix = column.embeddedMetadata !== undefined && path.includes(".")
         ? `${path.slice(0, path.lastIndexOf("."))}.`
         : "";
-      addLookupKeyPath(root, `${parentPrefix}${relation.propertyName}.${referencedPath}`, true);
+      addLookupKeyPath(root, `${parentPrefix}${relation.propertyName}.${referencedPath}`, column);
     }
   }
   return root;
@@ -2536,117 +2545,184 @@ const lookupMapKeys = (value: object): string[] => {
     // An array's own `length` is an internal slot, not a key; its indices are outside the primary columns
     for (const key of Object.keys(value)) add(key);
   } else {
-    let own: string[] = [];
-    try {
-      own = Object.getOwnPropertyNames(value);
-    } catch {
-      own = [];
-    }
-    for (const key of own) add(key);
+    for (const key of Object.getOwnPropertyNames(value)) add(key);
   }
   for (const key in value as Record<string, unknown>) add(key);
-  let prototype: object | null = null;
-  try {
-    prototype = Object.getPrototypeOf(value);
-  } catch {
-    prototype = null;
-  }
+  let prototype: object | null = Object.getPrototypeOf(value);
   while (prototype !== null && prototype !== Object.prototype && prototype !== Array.prototype) {
-    let names: string[] = [];
-    try {
-      names = Object.getOwnPropertyNames(prototype);
-    } catch {
-      break;
-    }
-    for (const key of names) {
+    for (const key of Object.getOwnPropertyNames(prototype)) {
       if (key === "constructor") continue;
-      let descriptor: PropertyDescriptor | undefined;
-      try {
-        descriptor = Object.getOwnPropertyDescriptor(prototype, key);
-      } catch {
-        continue;
-      }
+      const descriptor = Object.getOwnPropertyDescriptor(prototype, key);
       if (descriptor === undefined) continue;
       if (descriptor.get === undefined && typeof descriptor.value === "function") continue;
       add(key);
     }
-    try {
-      prototype = Object.getPrototypeOf(prototype);
-    } catch {
-      break;
-    }
+    prototype = Object.getPrototypeOf(prototype);
   }
   return keys;
 };
 
-const validateLookupIdMap = (
+/** Whether two ways of naming the same id-map column carry the same value. */
+const sameLookupMapValue = (left: unknown, right: unknown): boolean => {
+  if (Object.is(left, right)) return true;
+  if (left instanceof Date && right instanceof Date) {
+    return Object.is(Date.prototype.getTime.call(left), Date.prototype.getTime.call(right));
+  }
+  if (Buffer.isBuffer(left) && Buffer.isBuffer(right)) return left.equals(right);
+  if (left instanceof Uint8Array && right instanceof Uint8Array) {
+    if (left.length !== right.length) return false;
+    for (let index = 0; index < left.length; index += 1) {
+      if (left[index] !== right[index]) return false;
+    }
+    return true;
+  }
+  return false;
+};
+
+/**
+ * Fits one already-read id value to its column: a value that does not fit and a `transformer.to` that throws are
+ * misses; only the transformer call is caught, so a throwing getter on the input keeps rejecting.
+ */
+const fitLookupValue = (raw: unknown, column: ColumnMetadata): LookupColumnValue | undefined => {
+  if (raw === null || raw === undefined) return undefined;
+  if (column.transformer !== undefined) {
+    let transformed: unknown;
+    try {
+      transformed = transformTo(column.transformer, raw);
+    } catch {
+      return undefined;
+    }
+    if (isJsonColumn(column)) return { column, bound: transformed };
+    const fit = fitColumnDatabaseValue(transformed, column);
+    if (!fit.ok) return undefined;
+    return { column, bound: fit.value };
+  }
+  const fit = fitColumnValue(raw, column);
+  if (!fit.ok) return undefined;
+  return { column, bound: fit.value };
+};
+
+interface LookupIdMapRead {
+  readonly raw: Map<ColumnMetadata, unknown>;
+  missing: boolean;
+}
+
+/**
+ * Reads every key of an id map once: checks the key against the primary-column tree, records its value for the leaf
+ * column, and recurses into embedded/relation containers. A getter that throws propagates; a conflicting duplicate
+ * value for one column or a missing container marks the id as a miss.
+ */
+const readLookupIdMapNode = (
   value: object,
-  tree: LookupKeyNode,
+  node: LookupKeyNode,
   path: string,
   method: LookupMethod,
   metadata: EntityMetadata,
-): void => {
+  read: LookupIdMapRead,
+): boolean => {
+  let found = false;
   for (const key of lookupMapKeys(value)) {
     const fullPath = path === "" ? key : `${path}.${key}`;
-    const child = tree.children.get(key);
+    const child = node.children.get(key);
     if (child === undefined) {
       throw new ModelError(errors.idLookupKey(method, metadata.targetName, key, fullPath));
     }
-    if (child.primary && child.children.size === 0) continue;
-    let entry: unknown;
-    try {
-      entry = (value as Record<string, unknown>)[key];
-    } catch {
+    const entry = (value as Record<string, unknown>)[key];
+    if (child.column !== undefined && child.children.size === 0) {
+      if (entry === null || entry === undefined) {
+        read.missing = true;
+        continue;
+      }
+      if (read.raw.has(child.column)) {
+        if (!sameLookupMapValue(read.raw.get(child.column), entry)) read.missing = true;
+      } else {
+        read.raw.set(child.column, entry);
+      }
+      found = true;
       continue;
     }
-    if (entry === null || typeof entry !== "object") continue;
-    if (entry instanceof Date || Buffer.isBuffer(entry) || ArrayBuffer.isView(entry)) continue;
-    validateLookupIdMap(entry, child, fullPath, method, metadata);
+    if (
+      entry === null
+      || entry === undefined
+      || typeof entry !== "object"
+      || entry instanceof Date
+      || Buffer.isBuffer(entry)
+      || ArrayBuffer.isView(entry)
+    ) {
+      read.missing = true;
+      continue;
+    }
+    const childFound = readLookupIdMapNode(entry, child, fullPath, method, metadata, read);
+    if (!childFound) read.missing = true;
+    else found = true;
   }
+  return found;
 };
 
-const readLookupPrimaryValues = (
+const readLookupIdMapValues = (
   metadata: EntityMetadata,
   source: object,
   method: LookupMethod,
-  validateKeys: boolean,
 ): LookupColumnValue[] | undefined => {
   const primaryColumns = metadata.primaryColumns ?? [];
   if (primaryColumns.length === 0) {
     throw new ModelError(errors.noPrimaryKey(metadata.targetName));
   }
-  if (validateKeys) {
-    validateLookupIdMap(source, buildLookupKeyTree(metadata, primaryColumns), "", method, metadata);
-  }
+  const read: LookupIdMapRead = { raw: new Map(), missing: false };
+  const found = readLookupIdMapNode(
+    source,
+    buildLookupKeyTree(metadata, primaryColumns),
+    "",
+    method,
+    metadata,
+    read,
+  );
+  if (!found) read.missing = true;
+  if (read.missing) return undefined;
   const values: LookupColumnValue[] = [];
   for (const column of primaryColumns) {
-    let raw: unknown;
-    try {
-      raw = typeof column.getEntityValue === "function"
-        ? column.getEntityValue(source)
-        : (source as Record<string, unknown>)[column.propertyName];
-    } catch {
-      return undefined;
-    }
-    if (raw === null || raw === undefined) return undefined;
-    let fit: ReturnType<typeof fitColumnValue>;
-    try {
-      fit = fitColumnValue(raw, column);
-    } catch {
-      return undefined;
-    }
-    if (!fit.ok) return undefined;
-    values.push({ column, bound: fit.value });
+    if (!read.raw.has(column)) return undefined;
+    const fitted = fitLookupValue(read.raw.get(column), column);
+    if (fitted === undefined) return undefined;
+    values.push(fitted);
   }
   return values;
 };
 
-const lookupColumnValueMap = (column: ColumnMetadata, value: unknown): Record<string, unknown> => {
-  const create = (column as unknown as { createValueMap?: (value: unknown) => unknown }).createValueMap;
-  if (typeof create === "function") {
-    return create.call(column, value) as Record<string, unknown>;
+const readLookupEntityValues = (metadata: EntityMetadata, source: object): LookupColumnValue[] | undefined => {
+  const primaryColumns = metadata.primaryColumns ?? [];
+  if (primaryColumns.length === 0) {
+    throw new ModelError(errors.noPrimaryKey(metadata.targetName));
   }
-  return { [column.propertyName]: value };
+  const values: LookupColumnValue[] = [];
+  for (const column of primaryColumns) {
+    const raw = typeof column.getEntityValue === "function"
+      ? column.getEntityValue(source)
+      : (source as Record<string, unknown>)[column.propertyName];
+    const fitted = fitLookupValue(raw, column);
+    if (fitted === undefined) return undefined;
+    values.push(fitted);
+  }
+  return values;
+};
+
+/** Builds a where map from the column's metadata path, never from createValueMap()'s value conversion. */
+const lookupColumnValueMap = (column: ColumnMetadata, value: unknown): Record<string, unknown> => {
+  const path = column.propertyPath ?? column.propertyName;
+  const parts = path.split(".");
+  const root: Record<string, unknown> = {};
+  let target = root;
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index]!;
+    if (index === parts.length - 1) {
+      Object.defineProperty(target, part, { value, enumerable: true, writable: true, configurable: true });
+    } else {
+      const child: Record<string, unknown> = {};
+      Object.defineProperty(target, part, { value: child, enumerable: true, writable: true, configurable: true });
+      target = child;
+    }
+  }
+  return root;
 };
 
 /** Merges column-shaped id maps (embedded keys keep their nested object) without prototype setters. */
@@ -2702,6 +2778,7 @@ const lookupMapWhere = (
     const condition = lookupConditionValue(column, bound, state);
     mergeLookupMaps(where, lookupColumnValueMap(column, condition));
   }
+  internalLookupWheres.add(where);
   return where;
 };
 
@@ -2712,14 +2789,7 @@ const resolvePrimitiveLookup = (
   id: unknown,
 ): LookupColumnValue | undefined => {
   const target = resolvePrimaryIdColumn(model, metadata);
-  let fit: ReturnType<typeof fitColumnValue>;
-  try {
-    fit = fitColumnValue(id, target.column);
-  } catch {
-    return undefined;
-  }
-  if (!fit.ok) return undefined;
-  return { column: target.column, bound: fit.value };
+  return fitLookupValue(id, target.column);
 };
 
 /** Reads an entity instance by its mapped primary key, or an id map by its mapped primary key columns. */
@@ -2729,7 +2799,9 @@ const resolveObjectLookup = (
   id: object,
   method: LookupMethod,
 ): LookupColumnValue[] | undefined =>
-  readLookupPrimaryValues(metadata, id, method, !isLookupModelInstance(model, id));
+  isLookupModelInstance(model, id)
+    ? readLookupEntityValues(metadata, id)
+    : readLookupIdMapValues(metadata, id, method);
 
 const fillableGuard = (input: Record<string, any>, fillable: string[]) => {
   const result: Record<string, any> = {};
@@ -2819,16 +2891,9 @@ export default class Model extends BaseEntity {
   static async find(idOrOptions?: any): Promise<any> {
     if (typeof idOrOptions === "string" || typeof idOrOptions === "number" || typeof idOrOptions === "bigint") {
       const metadata = this.getRepository().metadata;
-      const target = resolvePrimaryIdColumn(this as unknown as typeof Model, metadata);
-      let fit: ReturnType<typeof fitColumnValue>;
-      try {
-        fit = fitColumnValue(idOrOptions, target.column);
-      } catch {
-        // A transformer that throws on the key is a miss, as in findByRouteKey(); the query below still rejects on error
-        return null;
-      }
-      if (!fit.ok) return null;
-      const where = lookupMapWhere([{ column: target.column, bound: fit.value }], { next: 0 });
+      const resolved = resolvePrimitiveLookup(this as unknown as typeof Model, metadata, idOrOptions);
+      if (resolved === undefined) return null;
+      const where = lookupMapWhere([resolved], { next: 0 });
       return this.findOne({ where } as FindOneOptions<Model>);
     }
     return super.find(guardOptionsWhere(idOrOptions, this.getRepository().metadata));
@@ -3201,9 +3266,10 @@ async function guardedDelete<T extends BaseEntity>(this: ModelClass<T>, criteria
 }
 
 /**
- * `findByIds(ids)` (A12 #477): primitive ids for one resolved column go into one `In` condition, entity instances
- * and id maps become OR branches over the mapped primary key columns, and ids that do not fit are left out. A non-array
- * rejects with `TypeError`; an empty result set resolves `[]` without a query.
+ * `findByIds(ids)` (A12 #477): on a single primary key every id (primitive, entity instance or id map) that names the
+ * same column goes into one `In` condition; a composite key's id maps become OR branches over the mapped primary key
+ * columns, and ids that do not fit are left out. A non-array rejects with `TypeError`; an empty result set resolves
+ * `[]` without a query.
  */
 async function guardedFindByIds<T extends BaseEntity>(this: ModelClass<T>, ids: any[]): Promise<T[]> {
   const repository = this.getRepository();
@@ -3212,6 +3278,13 @@ async function guardedFindByIds<T extends BaseEntity>(this: ModelClass<T>, ids: 
   if (!Array.isArray(ids)) {
     throw new TypeError(errors.findByIdsIds(metadata.targetName, ids));
   }
+  const singleKey = (metadata.primaryColumns ?? []).length === 1;
+  const singleValues = new Map<ColumnMetadata, unknown[]>();
+  const addSingleValue = (value: LookupColumnValue): void => {
+    const bounds = singleValues.get(value.column);
+    if (bounds === undefined) singleValues.set(value.column, [value.bound]);
+    else bounds.push(value.bound);
+  };
   const primitiveBounds: unknown[] = [];
   let primitiveColumn: ColumnMetadata | undefined;
   let primitiveResolved = false;
@@ -3224,22 +3297,30 @@ async function guardedFindByIds<T extends BaseEntity>(this: ModelClass<T>, ids: 
         primitiveColumn = resolvePrimaryIdColumn(model, metadata).column;
         primitiveResolved = true;
       }
-      let fit: ReturnType<typeof fitColumnValue>;
-      try {
-        fit = fitColumnValue(id, primitiveColumn!);
-      } catch {
-        continue;
+      const fitted = fitLookupValue(id, primitiveColumn!);
+      if (fitted === undefined) continue;
+      if (singleKey) {
+        addSingleValue(fitted);
+      } else {
+        primitiveBounds.push(fitted.bound);
       }
-      if (!fit.ok) continue;
-      primitiveBounds.push(fit.value);
       continue;
     }
     if (typeof id !== "object") continue;
     const values = resolveObjectLookup(model, metadata, id as object, "findByIds");
-    if (values !== undefined) mapEntries.push(values);
+    if (values === undefined) continue;
+    if (singleKey && values.length === 1) {
+      addSingleValue(values[0]!);
+    } else {
+      mapEntries.push(values);
+    }
   }
   const state: LookupParameterState = { next: 0 };
   const branches: unknown[] = [];
+  for (const [column, bounds] of singleValues) {
+    const condition = lookupListConditionValue(column, bounds, state);
+    branches.push(mergeLookupMaps({}, lookupColumnValueMap(column, condition)));
+  }
   if (primitiveBounds.length > 0 && primitiveColumn !== undefined) {
     const condition = lookupListConditionValue(primitiveColumn, primitiveBounds, state);
     branches.push(mergeLookupMaps({}, lookupColumnValueMap(primitiveColumn, condition)));
@@ -3248,7 +3329,8 @@ async function guardedFindByIds<T extends BaseEntity>(this: ModelClass<T>, ids: 
     branches.push(lookupMapWhere(values, state));
   }
   if (branches.length === 0) return [];
-  const where = branches.length === 1 ? branches[0] : branches;
+  const where = branches.length === 1 ? branches[0]! : branches;
+  internalLookupWheres.add(where as object);
   const finder = this as unknown as { find(options: unknown): Promise<T[]> };
   return finder.find({ where });
 }
