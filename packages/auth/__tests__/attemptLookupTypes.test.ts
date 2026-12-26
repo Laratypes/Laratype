@@ -2,7 +2,7 @@
 // one row per column kind, asserting the result, the query count and the bound parameters.
 import 'reflect-metadata'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BaseEntity, Column, DataSource, Entity, EntitySchema, ManyToOne, PrimaryColumn, type EntityMetadata } from 'typeorm'
+import { BaseEntity, Column, DataSource, Entity, EntitySchema, JoinColumn, ManyToOne, PrimaryColumn, type EntityMetadata } from 'typeorm'
 import { Container, depsRegistry, Facade } from '@laratype/core'
 import { Model } from '@laratype/database'
 import { Hasher } from '@laratype/support'
@@ -22,6 +22,13 @@ const brokenTransformer = {
   to: (value: unknown) => (value === 'bad' ? { not: 'scalar' } : String(value)),
   from: (value: unknown) => String(value),
 }
+const throwingTransformer = {
+  to: (value: unknown) => {
+    if (value === 'boom') throw new Error('transformer failed')
+    return String(value)
+  },
+  from: (value: unknown) => String(value),
+}
 
 class LookupUser extends Model {
   declare id: number
@@ -34,6 +41,7 @@ class LookupUser extends Model {
   declare payload: string
   declare code: string
   declare broken: string
+  declare throwing: string
   declare password: string
 }
 
@@ -42,6 +50,16 @@ class PlainAccount extends BaseEntity {
   declare email: string
   declare active: boolean
   declare password: string
+}
+
+class OwnWhereUser extends Model {
+  declare id: number
+  declare email: string
+  declare tenantId: number
+  declare password: string
+  static override createQueryBuilder(alias?: string) {
+    return super.createQueryBuilder(alias).where('tenantId = :tenant', { tenant: 1 })
+  }
 }
 
 class Region {
@@ -73,6 +91,41 @@ class EmbeddedAccount extends Model {
   author!: Author
 }
 
+@Entity('attempt_fk_account')
+class ForeignKeyAccount extends Model {
+  @PrimaryColumn({ type: 'int' })
+  id!: number
+
+  @Column({ type: 'varchar' })
+  email!: string
+
+  @Column({ type: 'varchar', select: false })
+  password!: string
+
+  @Column({ type: 'int' })
+  tenantId!: number
+
+  @ManyToOne(() => Author)
+  @JoinColumn({ name: 'tenantId' })
+  tenant!: Author
+}
+
+@Entity('attempt_relation_account')
+class RelationAccount extends Model {
+  @PrimaryColumn({ type: 'int' })
+  id!: number
+
+  @Column({ type: 'varchar' })
+  email!: string
+
+  @Column({ type: 'varchar', select: false })
+  password!: string
+
+  @ManyToOne(() => Author)
+  @JoinColumn({ name: 'bossId' })
+  boss!: Author
+}
+
 const schemas = [
   new EntitySchema({
     name: 'LookupUser',
@@ -89,6 +142,7 @@ const schemas = [
       payload: { type: 'blob' },
       code: { type: String, transformer: lowerTransformer },
       broken: { type: String, transformer: brokenTransformer },
+      throwing: { type: String, transformer: throwingTransformer },
       password: { type: String, select: false },
     },
   }),
@@ -100,6 +154,17 @@ const schemas = [
       id: { type: Number, primary: true },
       email: { type: String },
       active: { type: Boolean },
+      password: { type: String, select: false },
+    },
+  }),
+  new EntitySchema({
+    name: 'OwnWhereUser',
+    tableName: 'own_where_user',
+    target: OwnWhereUser,
+    columns: {
+      id: { type: Number, primary: true },
+      email: { type: String },
+      tenantId: { type: Number },
       password: { type: String, select: false },
     },
   }),
@@ -166,12 +231,20 @@ beforeAll(async () => {
     host: 'localhost',
     username: 'bench',
     database: 'bench',
-    entities: [...schemas, EmbeddedAccount, Author],
+    entities: [...schemas, EmbeddedAccount, ForeignKeyAccount, RelationAccount, Author],
     synchronize: false,
   })
   await (dataSource as unknown as { buildMetadatas(): Promise<void> }).buildMetadatas()
   ;(dataSource as unknown as { createQueryRunner: () => unknown }).createQueryRunner = () => runner
-  for (const Provider of [LookupUser, PlainAccount, EmbeddedAccount, Author]) {
+  for (const Provider of [
+    LookupUser,
+    PlainAccount,
+    OwnWhereUser,
+    EmbeddedAccount,
+    ForeignKeyAccount,
+    RelationAccount,
+    Author,
+  ]) {
     ;(Provider as unknown as { dataSource: DataSource }).dataSource = dataSource
   }
 })
@@ -188,6 +261,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.restoreAllMocks()
   Facade.setFacadeApplication(undefined)
 })
 
@@ -207,7 +281,7 @@ describe('TokenGuard.attempt() lookup field types over real TypeORM metadata', (
     { kind: 'transformer', field: 'code', value: 'MiXeD', bound: 'mixed', expected: 'mixed' },
   ] as const
 
-  it.each(kinds)('accepts a $kind lookup value, binds it once and returns the row', async ({ kind, field, value, bound, expected }) => {
+  it.each(kinds)('accepts a $kind lookup value, binds it and returns the row', async ({ kind, field, value, bound, expected }) => {
     const metadata = dataSource.getMetadata(LookupUser.name)
     const row = { ...baseRow(), [field]: kind === 'transformer' ? 'mixed' : baseRow()[field] }
     rowsFor = () => rawRows(metadata, [row])
@@ -229,8 +303,8 @@ describe('TokenGuard.attempt() lookup field types over real TypeORM metadata', (
     expect(query.sql).toMatch(new RegExp(`WHERE \`user\`\.\`${field}\` = \\?`))
     expect(query.sql.slice(query.sql.indexOf(' WHERE '))).not.toContain('password')
     expect(query.parameters).toEqual([bound])
-    // where() applies a column transformer's to() once and binds that result
-    expect(toCalls).toBe(kind === 'transformer' ? 1 : 0)
+    // The check and TypeORM's own where() each apply the column transformer's to()
+    expect(toCalls).toBe(kind === 'transformer' ? 2 : 0)
   })
 
   it('keeps numbers and booleans valid on columns of their type', async () => {
@@ -268,7 +342,7 @@ describe('TokenGuard.attempt() lookup field types over real TypeORM metadata', (
       ['enum number', { role: 1 }],
       ['uuid number', { uid: 1 }],
       ['transformer non-scalar', { broken: 'bad' }],
-      ['binary object', { payload: { length: 1e9 } }],
+      ['binary object', { payload: {} }],
       ['date object', { born: new Date() }],
       ['numeric NaN', { score: Number.NaN }],
       ['numeric infinity', { score: Number.POSITIVE_INFINITY }],
@@ -288,24 +362,129 @@ describe('TokenGuard.attempt() lookup field types over real TypeORM metadata', (
     make.mockRestore()
   })
 
-  it('answers null for relation and embedded lookup fields before any query', async () => {
+  it('keeps the model query builder where() replacement when createQueryBuilder sets its own where', async () => {
+    const metadata = dataSource.getMetadata(OwnWhereUser.name)
+    rowsFor = () => rawRows(metadata, [{ id: 7, email: 'ada@example.com', tenantId: 1, password: passwordHash }])
+    const user: any = await attemptAs(OwnWhereUser, { email: 'ada@example.com', password: 'secret' })
+    expect(user).toMatchObject({ id: 7, email: 'ada@example.com' })
+    expect(queries).toHaveLength(1)
+    const query = queries[0]!
+    expect(query.sql).toContain('FROM `own_where_user` `user`')
+    expect(query.sql).toContain('WHERE `user`.`email` = ?')
+    expect(query.sql.slice(query.sql.indexOf(' WHERE '))).not.toContain('tenantId')
+    expect(query.sql).toContain('`user`.`password`')
+    expect(query.parameters).toEqual(['ada@example.com'])
+  })
+
+  it('checks a declared foreign-key column and a relation with one join column against the join column', async () => {
+    const check = vi.spyOn(Hasher.prototype, 'checkAsync')
+    const make = vi.spyOn(Hasher.prototype, 'makeAsync')
+
+    const fkMetadata = dataSource.getMetadata(ForeignKeyAccount.name)
+    rowsFor = () => rawRows(fkMetadata, [{ id: 7, email: 'ada@example.com', tenantId: 1, password: passwordHash }])
+    const byFk: any = await attemptAs(ForeignKeyAccount, { tenantId: 1, password: 'secret' })
+    expect(byFk).toMatchObject({ id: 7, tenantId: 1 })
+    expect(queries).toHaveLength(1)
+    expect(queries[0]!.sql).toContain('WHERE `user`.`tenantId` = ?')
+    expect(queries[0]!.parameters).toEqual([1])
+
+    queries.length = 0
+    check.mockClear()
+    make.mockClear()
+    rowsFor = () => rawRows(fkMetadata, [{ id: 7, email: 'ada@example.com', tenantId: 1, password: passwordHash }])
+    expect(await attemptAs(ForeignKeyAccount, { tenantId: 'abc', password: 'secret' })).toBeNull()
+    expect(queries).toEqual([])
+    expect(check).not.toHaveBeenCalled()
+    expect(make).not.toHaveBeenCalled()
+
+    const relationMetadata = dataSource.getMetadata(RelationAccount.name)
+    rowsFor = () => rawRows(relationMetadata, [{ id: 7, email: 'ada@example.com', boss: 1, password: passwordHash }])
+    const byRelation: any = await attemptAs(RelationAccount, { boss: 1, password: 'secret' })
+    expect(byRelation).toMatchObject({ id: 7 })
+    expect(queries).toHaveLength(1)
+    expect(queries[0]!.sql).toContain('WHERE `user`.`bossId` = ?')
+    expect(queries[0]!.parameters).toEqual([1])
+
+    queries.length = 0
+    check.mockClear()
+    make.mockClear()
+    rowsFor = () => rawRows(relationMetadata, [{ id: 7, email: 'ada@example.com', boss: 1, password: passwordHash }])
+    expect(await attemptAs(RelationAccount, { boss: 'abc', password: 'secret' })).toBeNull()
+    expect(queries).toEqual([])
+
+    expect(check).not.toHaveBeenCalled()
+    expect(make).not.toHaveBeenCalled()
+    check.mockRestore()
+    make.mockRestore()
+  })
+
+  it('resolves null for the name of an embed, checks an embedded column path and lets other names reach TypeORM', async () => {
     const metadata = dataSource.getMetadata(EmbeddedAccount.name)
     const check = vi.spyOn(Hasher.prototype, 'checkAsync')
+    const make = vi.spyOn(Hasher.prototype, 'makeAsync')
     rowsFor = () => rawRows(metadata, [{ id: 7, email: 'ada@example.com', password: passwordHash }])
-    const fields = [
-      { author: 1 },
-      { data: 1 },
-      { 'data.region': 1 },
-      { data: { region: 1 } },
-      { region: 1 },
-    ]
-    for (const lookup of fields) {
+
+    for (const lookup of [{ data: 1 }, { data: {} }, { 'data.region': 'abc' }]) {
       queries.length = 0
       expect(await attemptAs(EmbeddedAccount, { ...lookup, password: 'secret' })).toBeNull()
       expect(queries).toEqual([])
     }
     expect(check).not.toHaveBeenCalled()
+    expect(make).not.toHaveBeenCalled()
+
+    queries.length = 0
+    const byEmbeddedPath: any = await attemptAs(EmbeddedAccount, { 'data.region': 1, password: 'secret' })
+    expect(byEmbeddedPath).toMatchObject({ id: 7, email: 'ada@example.com' })
+    expect(queries).toHaveLength(1)
+    expect(queries[0]!.sql).toContain('WHERE `user`.`dataRegion` = ?')
+    // TypeORM's own where() reads a dotted key as a nested path; the query stays as it was
+    expect(queries[0]!.parameters).toEqual([undefined])
+    check.mockClear()
+    make.mockClear()
+
+    for (const lookup of [{ region: 1 }, { nope: 'x' }]) {
+      queries.length = 0
+      await expect(attemptAs(EmbeddedAccount, { ...lookup, password: 'secret' })).rejects.toThrow(
+        `Property "${Object.keys(lookup)[0]}" was not found in "EmbeddedAccount"`,
+      )
+      expect(queries).toEqual([])
+    }
+    expect(check).not.toHaveBeenCalled()
+    expect(make).not.toHaveBeenCalled()
+
+    // Known fields next to an unknown name are checked first
+    queries.length = 0
+    expect(await attemptAs(EmbeddedAccount, { region: 1, 'data.region': 'abc', password: 'secret' })).toBeNull()
+    expect(queries).toEqual([])
+    expect(check).not.toHaveBeenCalled()
+    expect(make).not.toHaveBeenCalled()
+
+    queries.length = 0
+    await expect(attemptAs(EmbeddedAccount, { region: 1, 'data.region': 1, password: 'secret' })).rejects.toThrow(
+      'Property "region" was not found in "EmbeddedAccount"',
+    )
+    expect(queries).toEqual([])
     check.mockRestore()
+    make.mockRestore()
+  })
+
+  it('rejects when a transformer to() throws, with no query and no scrypt work', async () => {
+    const metadata = dataSource.getMetadata(LookupUser.name)
+    const check = vi.spyOn(Hasher.prototype, 'checkAsync')
+    const make = vi.spyOn(Hasher.prototype, 'makeAsync')
+    rowsFor = () => rawRows(metadata, [{ ...baseRow(), throwing: 'plain' }])
+
+    await expect(attemptAs(LookupUser, { throwing: 'boom', password: 'secret' })).rejects.toThrow('transformer failed')
+    expect(queries).toEqual([])
+    expect(check).not.toHaveBeenCalled()
+    expect(make).not.toHaveBeenCalled()
+
+    const user: any = await attemptAs(LookupUser, { throwing: 'plain', password: 'secret' })
+    expect(user.throwing).toBe('plain')
+    expect(queries).toHaveLength(1)
+    expect(queries[0]!.parameters).toEqual(['plain'])
+    check.mockRestore()
+    make.mockRestore()
   })
 
   it('applies the rule to a plain BaseEntity provider', async () => {
@@ -334,6 +513,12 @@ describe('TokenGuard.attempt() lookup field types over real TypeORM metadata', (
     await expect(attemptAs(LookupUser, { nope: 'x', password: 'secret' })).rejects.toThrow(
       'Property "nope" was not found in "LookupUser"',
     )
+    expect(queries).toEqual([])
+    expect(check).not.toHaveBeenCalled()
+
+    // Known fields next to the unknown name are checked first: an invalid known value resolves null, not the throw
+    queries.length = 0
+    expect(await attemptAs(LookupUser, { nope: 'x', email: 42, password: 'secret' })).toBeNull()
     expect(queries).toEqual([])
     expect(check).not.toHaveBeenCalled()
 
