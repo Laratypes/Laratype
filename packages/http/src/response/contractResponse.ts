@@ -7,6 +7,7 @@ import ResponseSupport from "../supports/Response";
 import JsonResource from "../resource/json/JsonResource";
 import ResponseKernel from "./Response";
 import { isBodyHeader, isRedirectHeader } from "./bodyHeaders";
+import { cancelResponseBody, isNativeResponse } from "./nativeResponse";
 import { isProduction } from "../supports/runtime";
 
 const fail = (route: string, message: string): never => {
@@ -49,8 +50,26 @@ const isSuccess = (status: number) => status >= 200 && status <= 299;
  * endpoint's. The `Location` and `Content-Location` of a `201 Created` are the exception: they name the created
  * resource, not the body (RFC 9110 §15.3.2, §8.7). An endpoint cannot declare a 3xx (its status is checked to be 2xx),
  * so a redirect is a 0.5 `Response`, sent as it is above.
+ *
+ * A native web `Response` from the handler is refused before validation or serialization: the contract stays the
+ * authority. A middleware answering the request before the handler may return one, and it is sent as it is.
  */
-export const resolveContractResponse = async (ctx: Context, result: unknown, endpoint: AnyEndpoint, route: string) => {
+export const resolveContractResponse = async (
+  ctx: Context,
+  result: unknown,
+  endpoint: AnyEndpoint,
+  route: string,
+  fromHandler = true,
+) => {
+  if (isNativeResponse(result)) {
+    if (!fromHandler) {
+      return ResponseKernel.resolveResponse(ctx, result);
+    }
+    cancelResponseBody(result);
+    throw new Error(
+      `[@laratype/http] ${route}: a contract handler cannot return a native Response: return the data that the endpoint declares, throw a contract error for an error answer, use the 0.5 Response helper for extra headers or a redirect, or use an ad-hoc route to send a native Response`,
+    );
+  }
   const support = result instanceof ResponseSupport ? result : undefined;
   const set = support?.getHttpStatus();
   if (support && (support.getRedirectUrl() || (set !== undefined && !isSuccess(set)))) {
