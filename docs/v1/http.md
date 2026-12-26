@@ -26,7 +26,7 @@ Decision record: S1 [#84](https://github.com/Laratypes/Laratype/issues/84), [DEC
 | [Response from the contract](#response-from-the-contract) | proposed: PR [#404](https://github.com/Laratypes/Laratype/pull/404) @ 23875e4e (H4 [#107](https://github.com/Laratypes/Laratype/issues/107), H32 [#312](https://github.com/Laratypes/Laratype/issues/312)) |
 | [The 0.5 response](#the-05-response) | proposed: PR [#404](https://github.com/Laratypes/Laratype/pull/404) @ 23875e4e (H32 [#312](https://github.com/Laratypes/Laratype/issues/312)); H45 [#342](https://github.com/Laratypes/Laratype/issues/342) proposed: PR [#345](https://github.com/Laratypes/Laratype/pull/345) @ [04fb575](https://github.com/Laratypes/Laratype/commit/04fb575); string body `text/plain` and `nosniff` merged @ e8633c9 (PR [#384](https://github.com/Laratypes/Laratype/pull/384)) (H41 [#336](https://github.com/Laratypes/Laratype/issues/336), breaking) |
 | [Node adapter: stream errors](#node-adapter-stream-errors) | proposed: PR [#454](https://github.com/Laratypes/Laratype/pull/454) @ b8427f90 (H25 [#276](https://github.com/Laratypes/Laratype/issues/276), H28 [#292](https://github.com/Laratypes/Laratype/issues/292)) |
-| [Native Response](#native-response) | proposed: PR <leader fills> @ 302e755d |
+| [Native Response](#native-response) | proposed: [#481](https://github.com/Laratypes/Laratype/issues/481) (H51) @ 302e755d |
 | [Exceptions](#exceptions) | proposed: PR [#404](https://github.com/Laratypes/Laratype/pull/404) @ 23875e4e (H29 [#295](https://github.com/Laratypes/Laratype/issues/295), X3 [#392](https://github.com/Laratypes/Laratype/issues/392), H32 [#312](https://github.com/Laratypes/Laratype/issues/312)); error handling merged (#267, #272, #275); contract errors PR #307 @ 1d24eb0 (#108) |
 | [Typed middleware](#typed-middleware) | merged @ 112ec823 (PR [#352](https://github.com/Laratypes/Laratype/pull/352)) |
 | [Model binding](#model-binding) | proposed: PR [#420](https://github.com/Laratypes/Laratype/pull/420) @ 076be51a (H14 [#163](https://github.com/Laratypes/Laratype/issues/163), M2: implicit binding, `.withoutImplicitBinding()`, `.scopeBindings()`, generated `Register['models']`) over H7 [#118](https://github.com/Laratypes/Laratype/issues/118) (PR [#379](https://github.com/Laratypes/Laratype/pull/379) @ 1821cd59) |
@@ -824,7 +824,7 @@ None: the helper is internal to `sauf`.
 ## Native Response
 
 ### Status
-proposed: PR <leader fills> @ 302e755d
+proposed: [#481](https://github.com/Laratypes/Laratype/issues/481) (H51) @ 302e755d
 
 ### Public API
 No new API: a native `Response` is resolved by `ResponseKernel.resolveResponse` ([`packages/http/src/response/Response.ts` @ 302e755d7f9ef6f9077e03956ef4ab9e078b82a4](https://github.com/Laratypes/Laratype/blob/302e755d7f9ef6f9077e03956ef4ab9e078b82a4/packages/http/src/response/Response.ts)) and by [`resolveContractResponse` @ 302e755d7f9ef6f9077e03956ef4ab9e078b82a4](https://github.com/Laratypes/Laratype/blob/302e755d7f9ef6f9077e03956ef4ab9e078b82a4/packages/http/src/response/contractResponse.ts); the brand and lightweight-cache helpers are internal ([`nativeResponse.ts` @ 302e755d7f9ef6f9077e03956ef4ab9e078b82a4](https://github.com/Laratypes/Laratype/blob/302e755d7f9ef6f9077e03956ef4ab9e078b82a4/packages/http/src/response/nativeResponse.ts)).
