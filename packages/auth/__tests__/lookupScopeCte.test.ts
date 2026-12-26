@@ -2,9 +2,9 @@
 // Real TypeORM metadata and query builders run the SQL on an in-memory node:sqlite database.
 import 'reflect-metadata'
 import { createRequire } from 'node:module'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import jsonwebtoken from 'jsonwebtoken'
-import { BaseEntity, DataSource, EntitySchema, In, type SelectQueryBuilder } from 'typeorm'
+import { BaseEntity, DataSource, EntitySchema, In, SelectQueryBuilder } from 'typeorm'
 import { Model } from '@laratype/database'
 import { Container, depsRegistry, Facade } from '@laratype/core'
 import { Hasher, ModelBindingRegistry } from '@laratype/support'
@@ -48,8 +48,8 @@ type Scope = (qb: Builder) => Builder
 const teams = (where: object = { id: 1 }): Builder =>
   CteTeam.getRepository().createQueryBuilder('team').select('team.id', 'id').where(where)
 
-const namedTeams = (name: string): Builder =>
-  CteTeam.getRepository().createQueryBuilder('team').select('team.id', 'id').where(`team.id = :${name}`, { [name]: 1 })
+const namedTeams = (name: string, value = 1): Builder =>
+  CteTeam.getRepository().createQueryBuilder('team').select('team.id', 'id').where(`team.id = :${name}`, { [name]: value })
 
 const inAllowed: Scope = (qb) => qb.andWhere(`${qb.alias}.teamId IN (SELECT id FROM allowed)`)
 
@@ -176,7 +176,22 @@ const checkedScopes: Record<string, [Scope, UserShape?]> = {
 const checked = Object.fromEntries(Object.entries(checkedScopes).map(
   ([name, [scope, shape]]) => [name, makeFixture(name, scope, 'user', shape)],
 ))
-const all = [...Object.values(userScoped), ...Object.values(tokenScoped), ...Object.values(checked)]
+const ownWhere: Scope = (qb) => qb.where({ teamId: 1 })
+const sharedNames: Record<string, Scope> = {
+  ownAndCte: (qb) => ownWhere(qb).addCommonTableExpression(teams({ id: 2 }), 'allowed'),
+  ownStringAndCte: (qb) =>
+    qb.where(`${qb.alias}.teamId = :team`, { team: 1 }).addCommonTableExpression(namedTeams('team', 2), 'allowed'),
+  twoCtes: (qb) => qb.addCommonTableExpression(teams(), 'allowed').addCommonTableExpression(teams({ id: 2 }), 'again'),
+}
+const sameValue: Scope = (qb) =>
+  inAllowed(qb.where(`${qb.alias}.teamId = :team`, { team: 1 }).addCommonTableExpression(namedTeams('team'), 'allowed'))
+const fixturesFor = (scoped: 'user' | 'token') => Object.fromEntries(
+  Object.entries({ ...sharedNames, sameValue }).map(([name, scope]) => [name, makeFixture(`shared_${name}`, scope, scoped)]),
+)
+const sharedUser = fixturesFor('user')
+const sharedToken = fixturesFor('token')
+const plain = makeFixture('plain', (qb) => qb.where(`${qb.alias}.teamId = 1`), 'user')
+const all = [userScoped, tokenScoped, checked, sharedUser, sharedToken, { plain }].flatMap((group) => Object.values(group))
 
 let dataSource: DataSource
 let passwordHash = ''
@@ -231,6 +246,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.restoreAllMocks()
   Facade.setFacadeApplication(undefined)
 })
 
@@ -336,5 +352,36 @@ describe('the verify() scope check', () => {
     const credentials = { id: 3, password: 'secret' }
     expect(await guardFor(checked.softDeleted!.User).attempt(credentials)).toBeNull()
     expect(await guardFor(checked.withDeleted!.User).attempt(credentials)).not.toBeNull()
+  })
+})
+
+describe('a model query whose conditions share a parameter name', () => {
+  const refusal = 'two conditions share a parameter name'
+
+  it.each(Object.keys(sharedNames))('refuses every lookup when the values differ: %s', async (name) => {
+    const { User } = sharedUser[name]!
+    const guard = guardFor(User)
+    await expect(guard.attempt({ id: 1, password: 'secret' })).rejects.toThrow(refusal)
+    await expect(guard.verify(sign(1, User.name))).rejects.toThrow(refusal)
+    await expect(verifyByRecord(sharedToken[name]!, 1)).rejects.toThrow(refusal)
+  })
+
+  it('keeps one name with one value', async () => {
+    const { User } = sharedUser.sameValue!
+    expect(await guardFor(User).attempt({ id: 1, password: 'secret' })).not.toBeNull()
+    expect(await guardFor(User).verify(sign(2, User.name))).toBe(false)
+    expect(await verifyByRecord(sharedToken.sameValue!, 1)).not.toBe(false)
+  })
+
+  it('accepts distinct names on every lookup of the same model', async () => {
+    const guard = guardFor(userScoped.cte!.User)
+    expect(await guard.attempt({ id: 1, password: 'secret' })).not.toBeNull()
+    expect(await guard.attempt({ id: 1, password: 'secret' })).not.toBeNull()
+  })
+
+  it('generates the SQL once for a model query without a common table expression', async () => {
+    const getQuery = vi.spyOn(SelectQueryBuilder.prototype, 'getQuery')
+    await guardFor(plain.User).attempt({ id: 1, password: 'secret' })
+    expect(getQuery).toHaveBeenCalledTimes(1)
   })
 })

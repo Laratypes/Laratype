@@ -11,7 +11,9 @@ export interface LookupQueryBuilder {
   expressionMap?: {
     wheres?: unknown[];
     parameters?: Record<string, unknown>;
-    commonTableExpressions?: Array<{ queryBuilder: string | { expressionMap?: { queryType?: string } } }>;
+    commonTableExpressions?: Array<{
+      queryBuilder: string | { expressionMap?: { queryType?: string }; getParameters?(): Record<string, unknown> };
+    }>;
   };
   getQuery?(): string;
   getParameters?(): Record<string, unknown>;
@@ -22,7 +24,9 @@ export type LookupCondition =
   | { kind: "sql"; sql: string; parameters?: Record<string, unknown> };
 
 /** The parameters the model's own query builder already holds, including its own named parameters. */
-const parametersOf = (builder: LookupQueryBuilder): Record<string, unknown> => {
+const parametersOf = (
+  builder: { expressionMap?: { parameters?: Record<string, unknown> }; getParameters?(): Record<string, unknown> },
+): Record<string, unknown> => {
   if (typeof builder.getParameters === "function") {
     try {
       return builder.getParameters();
@@ -33,10 +37,17 @@ const parametersOf = (builder: LookupQueryBuilder): Record<string, unknown> => {
   return builder.expressionMap?.parameters ?? {};
 };
 
+const sameValue = (left: unknown, right: unknown): boolean =>
+  Object.is(left, right)
+  || (left instanceof Date && right instanceof Date && left.getTime() === right.getTime())
+  || (Array.isArray(left) && Array.isArray(right) && left.length === right.length
+    && left.every((value, index) => sameValue(value, right[index])));
+
 /**
  * TypeORM merges the parameters of a common table expression into the outer query only while it generates the SQL, so
- * the SQL is generated once before the lookup parameters get their names. An insert, update or delete builder creates
- * new names on every generation, so no lookup name is safe next to it.
+ * the SQL is generated once before the lookup parameters get their names. A name holds one value in the merged query, so
+ * the model query is refused when its conditions and common table expressions give one name different values. An
+ * insert, update or delete builder creates new names on every generation, so no lookup name is safe next to it.
  */
 const mergeCteParameters = (builder: LookupQueryBuilder): void => {
   const expressions = builder.expressionMap?.commonTableExpressions;
@@ -48,7 +59,19 @@ const mergeCteParameters = (builder: LookupQueryBuilder): void => {
       "[@laratype/auth] A login lookup cannot use a model query with an insert, update or delete common table expression.",
     );
   }
+  const own = { ...builder.expressionMap?.parameters };
   builder.getQuery?.();
+  const merged = parametersOf(builder);
+  const brought = [own, ...expressions.map(({ queryBuilder }) =>
+    typeof queryBuilder === "string" ? {} : parametersOf(queryBuilder))];
+  const replaced = brought.some((parameters) =>
+    Object.entries(parameters).some(([name, value]) => !sameValue(value, merged[name])));
+  if (replaced) {
+    throw new InternalException(
+      "[@laratype/auth] A login lookup cannot use a model query in which two conditions share a parameter name; "
+      + "give each parameter its own name.",
+    );
+  }
 };
 
 /** Keeps the model's own WHERE clauses as one parenthesized condition before the lookup condition follows with AND. */
