@@ -425,7 +425,7 @@ describe("Model.write criteria over real SQL (A11)", () => {
       { label: "Date id", model: WriteDateKey, criteria: () => new Date("2026-01-01T00:00:00Z"), outcome: "accept", comparePlain: false, verify: (_sql, params, method) => { expect(criteriaParams(method, params)[0]).toBeInstanceOf(Date); } },
       { label: "binary key Buffer", model: WriteBinaryKey, criteria: () => Buffer.from([1, 2]), outcome: "accept", comparePlain: false, verify: (_sql, params, method) => expect(criteriaParams(method, params)[0]).toEqual(Buffer.from([1, 2])) },
       { label: "binary key Uint8Array", model: WriteBinaryKey, criteria: () => new Uint8Array([1, 2]), outcome: "accept", comparePlain: false },
-      { label: "transformer key", model: WriteTransformerKey, criteria: () => "7", outcome: "accept", comparePlain: false, verify: (_sql, params, method) => { expect(criteriaParams(method, params)).toEqual(["key-7"]); expect(keyCalls).toBe(1); } },
+      { label: "transformer key", model: WriteTransformerKey, criteria: () => "7", outcome: "accept", comparePlain: true, verify: (_sql, params, method) => { expect(criteriaParams(method, params)).toEqual(["key-7"]); expect(keyCalls).toBe(1); } },
       { label: "relation target transformer", model: WriteOwner, criteria: () => ({ target: { id: "7" } }), outcome: "accept", comparePlain: false, verify: (_sql, params, method) => { expect(criteriaParams(method, params)).toEqual(["item-7"]); expect(itemCalls).toBe(1); } },
       { label: "string column number", model: WriteUser, criteria: () => ({ name: 42 }), outcome: "refuse", code: "COLUMN_VALUE_TYPE", message: '"name" is a string column' },
       { label: "numeric column bad string", model: WriteUser, criteria: () => ({ age: "abc" }), outcome: "refuse", code: "COLUMN_VALUE_TYPE" },
@@ -716,6 +716,27 @@ describe("Model id lookups and preload over real SQL (A11)", () => {
     reset();
     await expect(WriteDateKey.findByIds([date, 42 as never])).resolves.toEqual([]);
     expect(lastQuery().params).toEqual([date]);
+  });
+
+  it("checks an overridden primaryKey on findByIds and findOneById", async () => {
+    reset();
+    await expect(WriteOverride.findOneById("ada")).resolves.toBeNull();
+    expect(lastQuery().sql).toContain("`WriteOverride`.`slug` = ?");
+    expect(lastQuery().sql).toContain("LIMIT 1");
+    expect(lastQuery().params).toEqual(["ada"]);
+
+    reset();
+    await expect(WriteOverride.findOneById(1 as never)).resolves.toBeNull();
+    expect(executed).toEqual([]);
+
+    reset();
+    await expect(WriteOverride.findByIds(["ada", 1, "bob"])).resolves.toEqual([]);
+    expect(lastQuery().sql).toContain("`WriteOverride`.`slug` IN (?, ?)");
+    expect(lastQuery().params).toEqual(["ada", "bob"]);
+
+    reset();
+    await expect(WriteOverride.findByIds([{ slug: "ada" }, { id: 1 }])).resolves.toEqual([]);
+    expect(lastQuery().params).toEqual(["ada"]);
   });
 
   it("preload resolves undefined for a primary key that does not fit before any query", async () => {

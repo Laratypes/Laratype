@@ -10,6 +10,7 @@ import {
   type FindOneOptions,
   FindOperator,
   type FindOptionsWhere,
+  In,
   Raw,
   type SaveOptions,
   type UpdateResult,
@@ -1608,6 +1609,20 @@ const bindWriteColumnValue = (
 const renderWriteBranch = (conditions: readonly string[]): string =>
   conditions.length === 1 ? conditions[0]! : `(${conditions.join(" AND ")})`;
 
+/** The primitive-id write condition, matching TypeORM's IN list or its transformer bracket form. */
+const renderPrimaryIdCondition = (
+  column: ColumnMetadata,
+  values: readonly unknown[],
+  ctx: WriteSqlContext,
+): string => {
+  const sqlColumn = ctx.escape(column.databaseName);
+  const parameters = values.map((value) => ctx.add(value));
+  if (column.transformer !== undefined || column.relationMetadata !== undefined || column.embeddedMetadata !== undefined) {
+    return `(${parameters.map((parameter) => `(${sqlColumn} = ${parameter})`).join(" OR ")})`;
+  }
+  return `${sqlColumn} IN (${parameters.join(", ")})`;
+};
+
 /** One SQL condition leaf from a FindOperator whose values are already in their database representation. */
 const compileWriteOperator = (
   operator: FindOperator<unknown>,
@@ -1630,13 +1645,15 @@ const compileWriteOperator = (
     return `(${children.map((child) => compileWriteOperator(child, sqlColumn, ctx)).join(type === "and" ? " AND " : " OR ")})`;
   }
   if (type === "between") {
-    const values = operator.value as unknown[];
-    return `${sqlColumn} BETWEEN ${ctx.add(values[0])} AND ${ctx.add(values[1])}`;
+    const parameters: string[] = [];
+    for (const value of operator.value as Iterable<unknown>) parameters.push(ctx.add(value));
+    return `${sqlColumn} BETWEEN ${parameters[0]} AND ${parameters[1]}`;
   }
   if (type === "in") {
-    const values = Array.isArray(operator.value) ? operator.value : [];
-    if (values.length === 0) return "0=1";
-    return `${sqlColumn} IN (${values.map((value) => ctx.add(value)).join(", ")})`;
+    const parameters: string[] = [];
+    for (const value of operator.value as Iterable<unknown>) parameters.push(ctx.add(value));
+    if (parameters.length === 0) return "0=1";
+    return `${sqlColumn} IN (${parameters.join(", ")})`;
   }
   const value = operator.value;
   if (type === "jsonContains" && value !== null && typeof value === "object") {
@@ -2052,7 +2069,7 @@ const compileWriteCriteria = (
         values.push(bindWriteColumnValue(criteria[index], column, property, property, true));
       }
       return {
-        sql: `${ctx.escape(column.databaseName)} IN (${values.map((value) => ctx.add(value)).join(", ")})`,
+        sql: renderPrimaryIdCondition(column, values, ctx),
         parameters: ctx.params,
       };
     }
@@ -2118,26 +2135,46 @@ const compileWriteCriteria = (
   const { property, column } = writePrimaryColumn(model, metadata);
   const value = bindWriteColumnValue(criteria, column, property, property, true);
   return {
-    sql: `${ctx.escape(column.databaseName)} IN (${ctx.add(value)})`,
+    sql: renderPrimaryIdCondition(column, [value], ctx),
     parameters: ctx.params,
   };
 };
 
-/** The clean id map for one id key, or `undefined` when it does not fit its column (a miss or omitted id). */
-const resolveIdKey = (metadata: EntityMetadata, id: unknown): Record<string, unknown> | undefined => {
+/** A single-key Model's overridden `primaryKey` column when it differs from the database primary column. */
+const overrideIdColumn = (model: typeof Model, metadata: EntityMetadata): ColumnMetadata | undefined => {
+  if (metadata.primaryColumns.length !== 1) return undefined;
+  const primary = metadata.primaryColumns[0]!;
+  let property: string;
   try {
+    property = model.primaryKey;
+  } catch {
+    return undefined;
+  }
+  if (property === primary.propertyName) return undefined;
+  const column = ownColumn(metadata, property);
+  return column !== undefined && column !== primary ? column : undefined;
+};
+
+/** The clean id map for one id key, or `undefined` when it does not fit its column (a miss or omitted id). */
+const resolveIdKey = (
+  metadata: EntityMetadata,
+  id: unknown,
+  singleColumn?: ColumnMetadata,
+): Record<string, unknown> | undefined => {
+  try {
+    const columns = singleColumn === undefined ? metadata.primaryColumns : [singleColumn];
     const isMap = id !== null && typeof id === "object" && isPlainObject(id);
     if (isMap) {
       const map: Record<string, unknown> = {};
-      for (const column of metadata.primaryColumns) {
+      for (const column of columns) {
         const value = column.getEntityValue(id as object);
         if (!fitColumnValue(value, column).ok) return undefined;
         map[column.propertyName] = value;
       }
       return map;
     }
-    if (metadata.primaryColumns.length !== 1) return undefined;
-    const column = metadata.primaryColumns[0]!;
+    if (columns.length !== 1) return undefined;
+    const column = columns[0]!;
     if (!fitColumnValue(id, column).ok) return undefined;
     return { [column.propertyName]: id };
   } catch {
@@ -2623,12 +2660,18 @@ async function guardedFindByIds<T extends BaseEntity>(this: ModelClass<T>, ids: 
   if (!Array.isArray(ids)) {
     throw new TypeError(errors.findByIdsIds(metadata.targetName, ids));
   }
+  const override = overrideIdColumn(this as unknown as typeof Model, metadata);
   const valid: Record<string, unknown>[] = [];
   for (let index = 0; index < ids.length; index += 1) {
-    const key = resolveIdKey(metadata, ids[index]);
+    const key = resolveIdKey(metadata, ids[index], override);
     if (key !== undefined) valid.push(key);
   }
   if (valid.length === 0) return [];
+  if (override !== undefined) {
+    const values = valid.map((key) => key[override.propertyName]);
+    const finder = repository as unknown as { find(options: unknown): Promise<T[]> };
+    return finder.find({ where: { [override.propertyName]: In(values) } });
+  }
   const finder = repository as unknown as { findByIds(keys: unknown[]): Promise<T[]> };
   return finder.findByIds(valid);
 }
@@ -2636,8 +2679,14 @@ async function guardedFindByIds<T extends BaseEntity>(this: ModelClass<T>, ids: 
 /** `findOneById(id)` with a key that does not fit resolved `null` before any query (A11). */
 async function guardedFindOneById<T extends BaseEntity>(this: ModelClass<T>, id: any): Promise<T | null> {
   const repository = this.getRepository();
-  const key = resolveIdKey(repository.metadata, id);
+  const metadata = repository.metadata;
+  const override = overrideIdColumn(this as unknown as typeof Model, metadata);
+  const key = resolveIdKey(metadata, id, override);
   if (key === undefined) return null;
+  if (override !== undefined) {
+    const finder = repository as unknown as { findOne(options: unknown): Promise<T | null> };
+    return finder.findOne({ where: { [override.propertyName]: key[override.propertyName] } });
+  }
   const finder = repository as unknown as { findOneById(key: unknown): Promise<T | null> };
   return finder.findOneById(key);
 }
