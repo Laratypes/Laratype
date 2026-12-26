@@ -1,10 +1,9 @@
-// A10 #464: TokenGuard.verify() loads the user through Model.find(id) with real primary-key metadata, so a numeric
-// token id finds a string key, a decimal string finds a numeric key, an id that cannot fit is a miss before any query
-// and a repository error still rejects.
+// A10 #464: TokenGuard.verify() uses findOneBy over real TypeORM metadata and a fake query runner, so each key type,
+// refusal and error runs through the guarded lookup with its actual SQL and query count.
 import 'reflect-metadata'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import jsonwebtoken from 'jsonwebtoken'
-import { DataSource, EntitySchema } from 'typeorm'
+import { BaseEntity, DataSource, EntitySchema, type EntityMetadata } from 'typeorm'
 import { Model } from '@laratype/database'
 import { Container, depsRegistry, Facade } from '@laratype/core'
 import { ModelBindingRegistry } from '@laratype/support'
@@ -12,59 +11,169 @@ import { TokenGuard } from '../src'
 
 const KEY = 'a10-token-guard-key'
 
+const keyTransformer = {
+  to: (value: unknown) => String(value),
+  from: (value: unknown) => String(value),
+}
+
+class PlainUser extends BaseEntity {
+  declare id: number
+  declare name: string
+}
+
+class CompositeUser extends Model {
+  declare id: number
+  declare tenantId: string
+  declare name: string
+}
+
+class OverrideUser extends Model {
+  declare id: number
+  declare slug: string
+  declare name: string
+  static override get primaryKey(): string {
+    return 'slug'
+  }
+}
+
+class IntUser extends Model {
+  declare id: number
+  declare name: string
+}
+
 class StringUser extends Model {
   declare id: string
-  declare email: string
+  declare name: string
 }
 
-class NumericUser extends Model {
+class TransformerUser extends Model {
+  declare id: string
+  declare name: string
+}
+
+class BooleanUser extends Model {
+  declare id: boolean
+  declare name: string
+}
+
+class CustomLookupUser {
   declare id: number
-  declare email: string
+  declare name: string
+  static getRepository = () => ({ metadata: { primaryColumns: [{ propertyName: 'id' }] } })
+  static findOneBy = vi.fn(async (where: { id?: unknown }) =>
+    where.id === 7 ? Object.assign(new CustomLookupUser(), { id: 7, name: 'Grace' }) : null)
 }
 
-const stringUserSchema = new EntitySchema({
-  name: 'StringUser',
-  tableName: 'string_user',
-  target: StringUser,
-  columns: {
-    id: { type: String, primary: true },
-    email: { type: String },
+const schemas = [
+  new EntitySchema({
+    name: 'PlainUser',
+    tableName: 'plain_user',
+    target: PlainUser,
+    columns: { id: { type: Number, primary: true }, name: { type: String } },
+  }),
+  new EntitySchema({
+    name: 'CompositeUser',
+    tableName: 'composite_user',
+    target: CompositeUser,
+    columns: {
+      id: { type: Number, primary: true },
+      tenantId: { type: String, primary: true },
+      name: { type: String },
+    },
+  }),
+  new EntitySchema({
+    name: 'OverrideUser',
+    tableName: 'override_user',
+    target: OverrideUser,
+    columns: {
+      id: { type: Number, primary: true },
+      slug: { type: String },
+      name: { type: String },
+    },
+  }),
+  new EntitySchema({
+    name: 'IntUser',
+    tableName: 'int_user',
+    target: IntUser,
+    columns: { id: { type: Number, primary: true }, name: { type: String } },
+  }),
+  new EntitySchema({
+    name: 'StringUser',
+    tableName: 'string_user',
+    target: StringUser,
+    columns: { id: { type: String, primary: true }, name: { type: String } },
+  }),
+  new EntitySchema({
+    name: 'TransformerUser',
+    tableName: 'transformer_user',
+    target: TransformerUser,
+    columns: {
+      id: { type: String, primary: true, transformer: keyTransformer },
+      name: { type: String },
+    },
+  }),
+  new EntitySchema({
+    name: 'BooleanUser',
+    tableName: 'boolean_user',
+    target: BooleanUser,
+    columns: { id: { type: Boolean, primary: true }, name: { type: String } },
+  }),
+]
+
+interface QueryRecord {
+  sql: string
+  parameters: unknown[]
+}
+
+const queries: QueryRecord[] = []
+let rowsFor: (sql: string, parameters: unknown[]) => Array<Record<string, unknown>> = () => []
+let queryFailure: Error | undefined
+let dataSource: DataSource
+
+const runner = {
+  isTransactionActive: false,
+  broadcaster: { broadcast: async () => {} },
+  release: async () => {},
+  query: async (sql: string, parameters: unknown[] = [], useStructuredResult = false) => {
+    queries.push({ sql, parameters })
+    if (queryFailure) throw queryFailure
+    const records = rowsFor(sql, parameters)
+    return useStructuredResult ? { records, raw: records, affected: 0 } : records
   },
-})
-
-const numericUserSchema = new EntitySchema({
-  name: 'NumericUser',
-  tableName: 'numeric_user',
-  target: NumericUser,
-  columns: {
-    id: { type: Number, primary: true },
-    email: { type: String },
-  },
-})
-
-interface Controls {
-  lookups: Array<{ where?: Record<string, unknown> }>
-  row: unknown
-  error?: Error
 }
 
-const controls: Record<'StringUser' | 'NumericUser', Controls> = {
-  StringUser: { lookups: [], row: null },
-  NumericUser: { lookups: [], row: null },
+const rawRows = (metadata: EntityMetadata, rows: Array<Record<string, unknown>>) =>
+  rows.map((row) => {
+    const raw: Record<string, unknown> = {}
+    for (const [property, value] of Object.entries(row)) {
+      const column = metadata.findColumnWithPropertyName(property)
+      if (column) raw[`${metadata.name}_${column.databaseName}`] = value
+    }
+    return raw
+  })
+
+const serveRows = (Provider: { name: string }, rows: Array<Record<string, unknown>>) => {
+  const raw = rawRows(dataSource.getMetadata(Provider.name), rows)
+  rowsFor = (_sql, parameters) => {
+    const parameter = parameters[0]
+    return raw.filter((row) => Object.values(row).some((value) => String(value) === String(parameter)))
+  }
 }
 
-const signToken = (id: unknown, type: 'StringUser' | 'NumericUser', guard = 'api') =>
-  jsonwebtoken.sign({ guard, payload: { id, type } }, KEY)
+const signToken = (id: unknown, type: string, present = true) =>
+  jsonwebtoken.sign({ guard: 'api', payload: present ? { id, type } : { type } }, KEY)
 
-const tokenRecord = (overrides: Record<string, unknown> = {}) => {
+const guardFor = (provider: unknown, tokenModel?: unknown) =>
+  new TokenGuard('api', { provider, verification: 'jwt' } as any, tokenModel as any)
+
+const tokenRecord = (type: string, id: unknown) => {
   const record: any = {
     token: 'stored.token',
     expires_at: new Date(Date.now() + 60_000),
     verification_type: 'jwt',
-    tokenable_type: 'StringUser',
-    tokenable_id: '7',
+    tokenable_type: type,
+    tokenable_id: id,
     save: vi.fn(),
-    ...overrides,
   }
   const tokenModel = {
     createQueryBuilder: () => {
@@ -75,10 +184,24 @@ const tokenRecord = (overrides: Record<string, unknown> = {}) => {
   return { record, tokenModel }
 }
 
-const guardFor = (provider: typeof Model, tokenModel?: unknown) =>
-  new TokenGuard('api', { provider, verification: 'jwt' } as any, tokenModel as any)
+const verifyAs = async (Provider: any, id: unknown, viaRecord: boolean) => {
+  if (!viaRecord) {
+    const result = await guardFor(Provider).verify(signToken(id, Provider.name))
+    return { result, record: undefined as any }
+  }
+  const { record, tokenModel } = tokenRecord(Provider.name, id)
+  const result = await guardFor(Provider, tokenModel).verify(signToken(id, Provider.name))
+  return { result, record }
+}
 
-let dataSource: DataSource
+const expectOneQuery = (Provider: { name: string }, pattern: RegExp, parameters: unknown[]) => {
+  expect(queries).toHaveLength(1)
+  const query = queries[0]!
+  const table = dataSource.getMetadata(Provider.name).tableName
+  expect(query.sql).toContain(`FROM \`${table}\` \`${Provider.name}\``)
+  expect(query.sql).toMatch(pattern)
+  expect(query.parameters).toEqual(parameters)
+}
 
 beforeAll(async () => {
   dataSource = new DataSource({
@@ -86,36 +209,25 @@ beforeAll(async () => {
     host: 'localhost',
     username: 'bench',
     database: 'bench',
-    entities: [stringUserSchema, numericUserSchema],
+    entities: schemas,
     synchronize: false,
   })
   await (dataSource as unknown as { buildMetadatas(): Promise<void> }).buildMetadatas()
-  for (const ModelClass of [StringUser, NumericUser] as const) {
-    const repository = dataSource.getRepository(ModelClass.name)
-    const control = controls[ModelClass.name]
-    const stub = {
-      metadata: repository.metadata,
-      manager: repository.manager,
-      findOne: async (options: { where?: Record<string, unknown> }) => {
-        control.lookups.push(options)
-        if (control.error) throw control.error
-        return control.row
-      },
-    }
-    ;(ModelClass as unknown as { getRepository: () => unknown }).getRepository = () => stub
+  ;(dataSource as unknown as { createQueryRunner: () => unknown }).createQueryRunner = () => runner
+  for (const Provider of [PlainUser, CompositeUser, OverrideUser, IntUser, StringUser, TransformerUser, BooleanUser]) {
+    ;(Provider as unknown as { dataSource: DataSource }).dataSource = dataSource
   }
 })
 
 beforeEach(() => {
   globalThis.__laratype_config = { key: KEY }
-  for (const control of Object.values(controls)) {
-    control.lookups.length = 0
-    control.row = null
-    delete control.error
-  }
+  queries.length = 0
+  rowsFor = () => []
+  queryFailure = undefined
+  CustomLookupUser.findOneBy.mockClear()
   const container = new Container({ deps: depsRegistry })
   const registry = new ModelBindingRegistry()
-  registry.models = { StringUser, NumericUser }
+  registry.models = { PlainUser, CompositeUser, OverrideUser, IntUser, StringUser, TransformerUser, BooleanUser, CustomLookupUser }
   container.instance(ModelBindingRegistry, registry)
   Facade.setFacadeApplication(container)
 })
@@ -128,124 +240,165 @@ afterAll(() => {
   delete (globalThis as { __laratype_config?: unknown }).__laratype_config
 })
 
-describe('TokenGuard.verify() primary-key lookup types (A10)', () => {
-  it('looks a numeric token id up as String(id) on a string key (no token record)', async () => {
-    controls.StringUser.row = Object.assign(new StringUser(), { id: '7', email: 'ada@example.test' })
-    const guard = guardFor(StringUser)
+describe('TokenGuard.verify() lookups over real TypeORM metadata (A10)', () => {
+  it('keeps a plain BaseEntity lookup with an empty table and several rows on both paths', async () => {
+    for (const viaRecord of [false, true]) {
+      queries.length = 0
+      serveRows(PlainUser, [])
+      const empty = await verifyAs(PlainUser, 7, viaRecord)
+      expect(empty.result).toBe(false)
+      if (empty.record) expect(empty.record.save).not.toHaveBeenCalled()
+      expect(queries).toHaveLength(1)
+      expect(queries[0]!.sql).toContain('FROM `plain_user` `PlainUser`')
+      expect(queries[0]!.sql).toMatch(/`PlainUser`\.`id` = \?/)
+      expect(queries[0]!.parameters).toEqual([7])
 
-    await expect(guard.verify(signToken(7, 'StringUser'))).resolves.toMatchObject({
-      id: '7',
-      email: 'ada@example.test',
-    })
-    expect(controls.StringUser.lookups).toHaveLength(1)
-    expect(controls.StringUser.lookups[0]?.where).toEqual({ id: '7' })
-  })
-
-  it('tries find(id) first and retries find(String(id)) only after a null finite numeric id', async () => {
-    const stringFind = vi.spyOn(StringUser, 'find')
-    const numericFind = vi.spyOn(NumericUser, 'find')
-    try {
-      controls.NumericUser.row = Object.assign(new NumericUser(), { id: 7, email: 'grace@example.test' })
-      await guardFor(NumericUser).verify(signToken(7, 'NumericUser'))
-      expect(numericFind.mock.calls.map(([id]) => id)).toEqual([7])
-
-      numericFind.mockClear()
-      controls.NumericUser.row = Object.assign(new NumericUser(), { id: 7, email: 'grace@example.test' })
-      await guardFor(NumericUser).verify(signToken('7', 'NumericUser'))
-      expect(numericFind.mock.calls.map(([id]) => id)).toEqual(['7'])
-
-      numericFind.mockClear()
-      controls.NumericUser.row = null
-      await expect(guardFor(NumericUser).verify(signToken(7, 'NumericUser'))).resolves.toBe(false)
-      expect(numericFind.mock.calls.map(([id]) => id)).toEqual([7, '7'])
-
-      controls.StringUser.row = Object.assign(new StringUser(), { id: '7', email: 'ada@example.test' })
-      await guardFor(StringUser).verify(signToken(7, 'StringUser'))
-      expect(stringFind.mock.calls.map(([id]) => id)).toEqual([7, '7'])
-      expect(controls.StringUser.lookups).toHaveLength(1)
-      expect(controls.StringUser.lookups[0]?.where).toEqual({ id: '7' })
-    } finally {
-      stringFind.mockRestore()
-      numericFind.mockRestore()
+      queries.length = 0
+      serveRows(PlainUser, [
+        { id: 1, name: 'Ada' },
+        { id: 7, name: 'Grace' },
+        { id: 8, name: 'Lin' },
+      ])
+      const found = await verifyAs(PlainUser, 7, viaRecord)
+      expect(found.result).toMatchObject({ id: 7, name: 'Grace' })
+      if (found.record) expect(found.record.save).toHaveBeenCalledOnce()
+      expect(queries).toHaveLength(1)
+      expect(queries[0]!.parameters).toEqual([7])
     }
   })
 
-  it('keeps a decimal string token id on a numeric key (no token record)', async () => {
-    controls.NumericUser.row = Object.assign(new NumericUser(), { id: 7, email: 'grace@example.test' })
-    const guard = guardFor(NumericUser)
-
-    await expect(guard.verify(signToken('7', 'NumericUser'))).resolves.toMatchObject({
-      id: 7,
-      email: 'grace@example.test',
-    })
-    expect(controls.NumericUser.lookups).toHaveLength(1)
-    expect(controls.NumericUser.lookups[0]?.where).toEqual({ id: '7' })
-  })
-
-  it('answers false with no query for an id that cannot fit a numeric key (no token record)', async () => {
-    const guard = guardFor(NumericUser)
-
-    for (const id of ['abc', { id: 7 }, true]) {
-      await expect(guard.verify(signToken(id, 'NumericUser'))).resolves.toBe(false)
+  it('keeps a composite-key Model lookup on its first primary column and ignores an override of primaryKey', async () => {
+    for (const viaRecord of [false, true]) {
+      queries.length = 0
+      serveRows(CompositeUser, [
+        { id: 1, tenantId: 't1', name: 'Ada' },
+        { id: 7, tenantId: 't2', name: 'Grace' },
+      ])
+      const found = await verifyAs(CompositeUser, 7, viaRecord)
+      expect(found.result).toMatchObject({ id: 7, tenantId: 't2', name: 'Grace' })
+      expect(queries).toHaveLength(1)
+      expect(queries[0]!.sql).toContain('FROM `composite_user` `CompositeUser`')
+      expect(queries[0]!.sql).toMatch(/`CompositeUser`\.`id` = \?/)
+      expect(queries[0]!.parameters).toEqual([7])
     }
-    expect(controls.NumericUser.lookups).toEqual([])
-  })
 
-  it('rejects when the lookup query fails (no token record)', async () => {
-    controls.NumericUser.error = new Error('database down')
-    const guard = guardFor(NumericUser)
-
-    await expect(guard.verify(signToken(7, 'NumericUser'))).rejects.toThrow('database down')
-    expect(controls.NumericUser.lookups).toHaveLength(1)
-  })
-
-  it('looks a numeric tokenable_id up as String(id) on a string key (token record)', async () => {
-    controls.StringUser.row = Object.assign(new StringUser(), { id: '7', email: 'ada@example.test' })
-    const { record, tokenModel } = tokenRecord({ tokenable_type: 'StringUser', tokenable_id: 7 })
-    const guard = guardFor(StringUser, tokenModel)
-
-    await expect(guard.verify(signToken(7, 'StringUser'))).resolves.toMatchObject({
-      id: '7',
-      email: 'ada@example.test',
-    })
-    expect(controls.StringUser.lookups).toHaveLength(1)
-    expect(controls.StringUser.lookups[0]?.where).toEqual({ id: '7' })
-    expect(record.save).toHaveBeenCalledOnce()
-    expect(record.last_used_at).toBeInstanceOf(Date)
-  })
-
-  it('keeps a decimal string tokenable_id on a numeric key (token record)', async () => {
-    controls.NumericUser.row = Object.assign(new NumericUser(), { id: 7, email: 'grace@example.test' })
-    const { record, tokenModel } = tokenRecord({ tokenable_type: 'NumericUser', tokenable_id: '7' })
-    const guard = guardFor(NumericUser, tokenModel)
-
-    await expect(guard.verify(signToken('7', 'NumericUser'))).resolves.toMatchObject({
-      id: 7,
-      email: 'grace@example.test',
-    })
-    expect(controls.NumericUser.lookups).toHaveLength(1)
-    expect(controls.NumericUser.lookups[0]?.where).toEqual({ id: '7' })
-    expect(record.save).toHaveBeenCalledOnce()
-  })
-
-  it('answers false with no query and no save for an id that cannot fit a numeric key (token record)', async () => {
-    for (const id of ['abc', { id: 7 }, true]) {
-      const { record, tokenModel } = tokenRecord({ tokenable_type: 'NumericUser', tokenable_id: id })
-      const guard = guardFor(NumericUser, tokenModel)
-
-      await expect(guard.verify(signToken('7', 'NumericUser'))).resolves.toBe(false)
-      expect(record.save).not.toHaveBeenCalled()
+    for (const viaRecord of [false, true]) {
+      queries.length = 0
+      serveRows(OverrideUser, [{ id: 7, slug: 'ada', name: 'Wrong' }])
+      const refused = await verifyAs(OverrideUser, 'ada', viaRecord)
+      expect(refused.result).toBe(false)
+      if (refused.record) expect(refused.record.save).not.toHaveBeenCalled()
+      expect(queries).toEqual([])
     }
-    expect(controls.NumericUser.lookups).toEqual([])
   })
 
-  it('rejects and does not save the record when the lookup query fails (token record)', async () => {
-    controls.NumericUser.error = new Error('database down')
-    const { record, tokenModel } = tokenRecord({ tokenable_type: 'NumericUser', tokenable_id: 7 })
-    const guard = guardFor(NumericUser, tokenModel)
+  it('looks up int and string keys with the guarded findOneBy and retries a numeric id on a string key once', async () => {
+    for (const viaRecord of [false, true]) {
+      queries.length = 0
+      serveRows(IntUser, [
+        { id: 1, name: 'Ada' },
+        { id: 7, name: 'Grace' },
+        { id: 8, name: 'Lin' },
+      ])
+      const found = await verifyAs(IntUser, 7, viaRecord)
+      expect(found.result).toMatchObject({ id: 7, name: 'Grace' })
+      expectOneQuery(IntUser, /`IntUser`\.`id` = \?/, [7])
 
-    await expect(guard.verify(signToken(7, 'NumericUser'))).rejects.toThrow('database down')
-    expect(controls.NumericUser.lookups).toHaveLength(1)
-    expect(record.save).not.toHaveBeenCalled()
+      queries.length = 0
+      serveRows(StringUser, [
+        { id: '1', name: 'Ada' },
+        { id: '7', name: 'Grace' },
+        { id: '8', name: 'Lin' },
+      ])
+      const byString = await verifyAs(StringUser, 7, viaRecord)
+      expect(byString.result).toMatchObject({ id: '7', name: 'Grace' })
+      expectOneQuery(StringUser, /`StringUser`\.`id` = \?/, ['7'])
+
+      queries.length = 0
+      serveRows(IntUser, [{ id: 1, name: 'Ada' }, { id: 7, name: 'Grace' }])
+      const decimal = await verifyAs(IntUser, '7', viaRecord)
+      expect(decimal.result).toMatchObject({ id: 7, name: 'Grace' })
+      expectOneQuery(IntUser, /`IntUser`\.`id` = \?/, ['7'])
+    }
+  })
+
+  it('does not retry after an empty result, including a transformer key with a deleted user', async () => {
+    for (const viaRecord of [false, true]) {
+      queries.length = 0
+      serveRows(IntUser, [{ id: 1, name: 'Ada' }])
+      const missing = await verifyAs(IntUser, 7, viaRecord)
+      expect(missing.result).toBe(false)
+      if (missing.record) expect(missing.record.save).not.toHaveBeenCalled()
+      expect(queries).toHaveLength(1)
+      expect(queries[0]!.parameters).toEqual([7])
+
+      queries.length = 0
+      serveRows(TransformerUser, [])
+      const deleted = await verifyAs(TransformerUser, 7, viaRecord)
+      expect(deleted.result).toBe(false)
+      if (deleted.record) expect(deleted.record.save).not.toHaveBeenCalled()
+      expectOneQuery(TransformerUser, /`TransformerUser`\.`id` = \?/, ['7'])
+    }
+  })
+
+  it('denies an id that does not fit or has another type before any query, and denies a second refusal', async () => {
+    for (const viaRecord of [false, true]) {
+      for (const id of ['abc', true, { id: 7 }, null]) {
+        queries.length = 0
+        serveRows(IntUser, [{ id: 7, name: 'Grace' }])
+        const { result, record } = await verifyAs(IntUser, id, viaRecord)
+        expect(result, `${String(id)}`).toBe(false)
+        if (record) expect(record.save).not.toHaveBeenCalled()
+        expect(queries, `${String(id)}`).toEqual([])
+      }
+      queries.length = 0
+      const absent = await guardFor(IntUser).verify(signToken(undefined, 'IntUser', false))
+      expect(absent).toBe(false)
+      expect(queries).toEqual([])
+
+      queries.length = 0
+      serveRows(BooleanUser, [{ id: '7', name: 'Wrong' }])
+      const secondRefusal = await verifyAs(BooleanUser, 7, viaRecord)
+      expect(secondRefusal.result).toBe(false)
+      if (secondRefusal.record) expect(secondRefusal.record.save).not.toHaveBeenCalled()
+      expect(queries).toEqual([])
+    }
+  })
+
+  it('keeps a findOneBy override working on both paths', async () => {
+    for (const viaRecord of [false, true]) {
+      CustomLookupUser.findOneBy.mockClear()
+      const found = await verifyAs(CustomLookupUser, 7, viaRecord)
+      expect(found.result).toMatchObject({ id: 7, name: 'Grace' })
+      expect(CustomLookupUser.findOneBy).toHaveBeenCalledWith({ id: 7 })
+      expect(CustomLookupUser.findOneBy).toHaveBeenCalledTimes(1)
+      if (found.record) expect(found.record.save).toHaveBeenCalledOnce()
+    }
+  })
+
+  it('rejects a database error on the first lookup and on the retry', async () => {
+    for (const viaRecord of [false, true]) {
+      queries.length = 0
+      serveRows(IntUser, [{ id: 7, name: 'Grace' }])
+      queryFailure = new Error('database down')
+      const firstRecord = viaRecord ? tokenRecord(IntUser.name, 7) : undefined
+      await expect(
+        guardFor(IntUser, firstRecord?.tokenModel).verify(signToken(7, IntUser.name)),
+      ).rejects.toThrow('database down')
+      if (firstRecord) expect(firstRecord.record.save).not.toHaveBeenCalled()
+      expect(queries).toHaveLength(1)
+      expect(queries[0]!.parameters).toEqual([7])
+
+      queries.length = 0
+      serveRows(StringUser, [{ id: '7', name: 'Grace' }])
+      queryFailure = new Error('database down on retry')
+      const retriedRecord = viaRecord ? tokenRecord(StringUser.name, 7) : undefined
+      await expect(
+        guardFor(StringUser, retriedRecord?.tokenModel).verify(signToken(7, StringUser.name)),
+      ).rejects.toThrow('database down on retry')
+      if (retriedRecord) expect(retriedRecord.record.save).not.toHaveBeenCalled()
+      expect(queries).toHaveLength(1)
+      expect(queries[0]!.parameters).toEqual(['7'])
+    }
   })
 })
