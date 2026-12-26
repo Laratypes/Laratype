@@ -5,6 +5,7 @@ import {
   type ColumnValueReason,
   fitColumnValue,
   formatValue,
+  isBinaryColumn,
   isScalarValue,
   ownColumn,
   valueType,
@@ -86,6 +87,9 @@ const columnTypeMessage = (column: string, reason: ColumnValueReason, value: unk
   if (reason === "boolean") {
     return `[@laratype/database] where() takes a boolean value for ${formatValue(column)} (a boolean, 0, 1, "0" or "1"), got ${valueType(value)}`;
   }
+  if (reason === "binary") {
+    return `[@laratype/database] where() takes a string, a Buffer or a Uint8Array for ${formatValue(column)}, got ${valueType(value)}`;
+  }
   return `[@laratype/database] where() takes a Date or a string for ${formatValue(column)}, got ${valueType(value)}`;
 };
 
@@ -104,6 +108,9 @@ const columnTypeInMessage = (
   }
   if (reason === "boolean") {
     return `[@laratype/database] where() takes a boolean value for ${formatValue(column)} in ${formatValue(operator)} (a boolean, 0, 1, "0" or "1"), got ${valueType(value)} at index ${index}`;
+  }
+  if (reason === "binary") {
+    return `[@laratype/database] where() takes a string, a Buffer or a Uint8Array for ${formatValue(column)} in ${formatValue(operator)}, got ${valueType(value)} at index ${index}`;
   }
   return `[@laratype/database] where() takes a Date or a string for ${formatValue(column)} in ${formatValue(operator)}, got ${valueType(value)} at index ${index}`;
 };
@@ -195,7 +202,7 @@ export default class ModelQueryBuilder<T extends object = object> {
       const conditions: [ColumnMetadata, unknown][] = [];
       for (const [name, value] of Object.entries(columnOrWhere as Record<string, unknown>)) {
         const property = this.column(name, "where");
-        this.assertValue(property.propertyName, value);
+        this.assertValue(property, value);
         conditions.push([property, this.checkedScalar(property, value)]);
       }
       for (const [property, value] of conditions) {
@@ -206,7 +213,7 @@ export default class ModelQueryBuilder<T extends object = object> {
 
     const column = this.column(columnOrWhere, "where");
     if (rest.length === 1) {
-      this.assertValue(column.propertyName, rest[0]);
+      this.assertValue(column, rest[0]);
       // The facade builds the equality condition itself: TypeORM's object form would apply transformer.to again
       this.pushComparison(column.propertyName, "=", this.checkedScalar(column, rest[0]));
       return this;
@@ -222,7 +229,7 @@ export default class ModelQueryBuilder<T extends object = object> {
       const values = this.inValues(column, operator, value);
       this.pushIn(column, operator, values);
     } else {
-      this.assertValue(column.propertyName, value);
+      this.assertValue(column, value);
       this.pushComparison(column.propertyName, operator, this.checkedScalar(column, value));
     }
     return this;
@@ -295,10 +302,10 @@ export default class ModelQueryBuilder<T extends object = object> {
   }
 
   /** A where value: no null/undefined, and only a scalar TypeORM binds as a parameter. */
-  private assertValue(column: string, value: unknown): void {
-    this.assertDefined(column, value);
-    if (!isScalarValue(value)) {
-      throw new ModelError(errors.scalarValue(column, value));
+  private assertValue(column: ColumnMetadata, value: unknown): void {
+    this.assertDefined(column.propertyName, value);
+    if (!isScalarValue(value) && !(value instanceof Uint8Array && isBinaryColumn(column))) {
+      throw new ModelError(errors.scalarValue(column.propertyName, value));
     }
   }
 
@@ -319,7 +326,7 @@ export default class ModelQueryBuilder<T extends object = object> {
     for (let index = 0; index < length; index++) {
       const element = value[index];
       this.assertDefined(column.propertyName, element);
-      if (!isScalarValue(element)) {
+      if (!isScalarValue(element) && !(element instanceof Uint8Array && isBinaryColumn(column))) {
         throw new ModelError(errors.inElement(column.propertyName, operator, element, index));
       }
       values.push(this.checkedScalar(column, element, operator, index));
@@ -359,7 +366,7 @@ export default class ModelQueryBuilder<T extends object = object> {
       }
       throw withColumnValueType(new ModelError(errors.columnType(column.propertyName, fit.reason, fit.value)));
     }
-    if (!isScalarValue(fit.value)) {
+    if (!isScalarValue(fit.value) && !(fit.value instanceof Uint8Array && isBinaryColumn(column))) {
       if (operator !== undefined && index !== undefined) {
         throw withColumnValueType(new ModelError(
           errors.transformerInElement(column.propertyName, operator, valueType(fit.value), index),
