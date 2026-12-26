@@ -336,6 +336,15 @@ const errors = {
     `[@laratype/database] ${method}() cannot filter by the relation "${path}": "${key}" cannot be an array`,
   writeEmbedNoCondition: (method: string, path: string): string =>
     `[@laratype/database] ${method}() cannot filter by the embed "${path}": it yields no condition`,
+  writeParameterReserved: (method: string, name: string): string =>
+    `[@laratype/database] ${method}() cannot bind the Raw() parameter ${formatValue(name)}:`
+    + ' parameter names starting with "laratype_write_" are reserved',
+  writeParameterConflict: (method: string, name: string): string =>
+    `[@laratype/database] ${method}() cannot bind the Raw() parameter ${formatValue(name)}:`
+    + " another Raw() in the same criteria sets it to a different value",
+  writePrimaryKeyOverride: (model: string, property: string, mapped: string): string =>
+    `[@laratype/database] ${model} primaryKey ${formatValue(property)} is not the mapped primary key ${formatValue(mapped)}:`
+    + " a write by id needs the mapped primary key, so pass a where object",
 };
 
 /**
@@ -1556,21 +1565,36 @@ type CapturedWriteValue =
   | { readonly kind: "value"; readonly value: unknown; readonly raw: unknown }
   | { readonly kind: "operator"; readonly operator: FindOperator<unknown>; readonly raw: FindOperator<unknown> };
 
-const createWriteSql = (metadata: EntityMetadata): WriteSqlContext => {
+const WRITE_PARAMETER_PREFIX = "laratype_write_";
+
+const createWriteSql = (metadata: EntityMetadata, method: WriteMethod): WriteSqlContext => {
   const driver = metadata.connection.driver;
   const params: Record<string, unknown> = {};
+  const rawParams = new Map<string, unknown>();
   let index = 0;
   return {
     escape: (name) => driver.escape(name),
     params,
     driverType: driver.options.type,
     add(value) {
-      const name = `laratype_write_${index++}`;
+      const name = `${WRITE_PARAMETER_PREFIX}${index++}`;
       params[name] = value;
       return `:${name}`;
     },
     addParams(parameters) {
-      for (const [key, value] of Object.entries(parameters)) params[key] = value;
+      const entries = Object.entries(parameters);
+      for (const [key, value] of entries) {
+        if (key.startsWith(WRITE_PARAMETER_PREFIX)) {
+          throw new Error(errors.writeParameterReserved(method, key));
+        }
+        if (rawParams.has(key) && !Object.is(rawParams.get(key), value)) {
+          throw new Error(errors.writeParameterConflict(method, key));
+        }
+      }
+      for (const [key, value] of entries) {
+        rawParams.set(key, value);
+        params[key] = value;
+      }
     },
   };
 };
@@ -1585,7 +1609,8 @@ const isPrimitiveIdCandidate = (value: unknown): boolean =>
 
 /**
  * The column a primitive write filters on: a composite primary key is refused before `primaryKey` is read, whatever a
- * model overrides `primaryKey` to, because one primitive id would filter only one part of the key.
+ * model overrides `primaryKey` to, because one primitive id would filter only one part of the key. On a single-key
+ * model a write by id requires `primaryKey` to name the mapped primary column; another override is refused.
  */
 const writePrimaryColumn = (model: typeof Model, metadata: EntityMetadata): { property: string; column: ColumnMetadata } => {
   const primaryColumns = metadata.primaryColumns;
@@ -1597,15 +1622,18 @@ const writePrimaryColumn = (model: typeof Model, metadata: EntityMetadata): { pr
       errors.compositePrimaryKey(metadata.targetName, primaryColumns.map((column) => column.propertyName)),
     );
   }
+  const mapped = primaryColumns[0]!;
   const property = model.primaryKey;
-  const column = primaryColumns.find((candidate) => candidate.propertyName === property)
-    ?? ownColumn(metadata, property)
-    ?? primaryColumns[0];
-  if (column === undefined) {
-    throw new ModelError(errors.noPrimaryKey(metadata.targetName));
+  if (property !== mapped.propertyName) {
+    throw new ModelError(errors.writePrimaryKeyOverride(metadata.targetName, property, mapped.propertyName));
   }
-  return { property, column };
+  return { property: mapped.propertyName, column: mapped };
 };
+
+const writeErrorMessage = (text: string, method?: WriteMethod): string =>
+  method === undefined
+    ? text
+    : text.replace("[@laratype/database] findOneBy()", `[@laratype/database] ${method}()`);
 
 /** Fits a value to its column, returns the transformed database value, and marks every refusal for a key with the code. */
 const bindWriteColumnValue = (
@@ -1619,10 +1647,7 @@ const bindWriteColumnValue = (
   const fit = fitColumnValue(value, column);
   if (fit.ok) return fit.value;
   if (codeAlways) {
-    const message = (text: string): string =>
-      method === undefined
-        ? text
-        : text.replace("[@laratype/database] findOneBy()", `[@laratype/database] ${method}()`);
+    const message = (text: string): string => writeErrorMessage(text, method);
     if (fit.reason === "non-scalar") {
       if (column.transformer !== undefined) {
         throw withColumnValueType(new Error(message(errors.transformerNotScalar(path, fit.value))));
@@ -1957,7 +1982,7 @@ const compileWriteRelation = (
       state.method,
       label,
     );
-    const validationCtx = createWriteSql(relation.inverseEntityMetadata);
+    const validationCtx = createWriteSql(relation.inverseEntityMetadata, state.method);
     const conditions = compileWriteBranch(
       value as Record<string, unknown>,
       relation.inverseEntityMetadata,
@@ -2161,7 +2186,7 @@ const compileWriteCriteria = (
   criteria: unknown,
   method: WriteMethod,
 ): { sql: string; parameters: Record<string, unknown> } => {
-  const ctx = createWriteSql(metadata);
+  const ctx = createWriteSql(metadata, method);
   const state: WriteState = { seen: new WeakSet(), leaves: new WeakSet(), nodes: 0, method, model };
   if (Array.isArray(criteria)) {
     if (criteria.length === 0) throw new Error(emptyWhere);
@@ -2169,7 +2194,11 @@ const compileWriteCriteria = (
       const { property, column } = writePrimaryColumn(model, metadata);
       const values: unknown[] = [];
       for (let index = 0; index < criteria.length; index += 1) {
-        values.push(bindWriteColumnValue(criteria[index], column, property, property, true, method));
+        const entry = criteria[index];
+        if (entry === null || entry === undefined) {
+          throw withColumnValueType(new Error(writeErrorMessage(columnNotPrimitive(property), method)));
+        }
+        values.push(bindWriteColumnValue(entry, column, property, property, true, method));
       }
       return {
         sql: renderPrimaryIdCondition(column, values, ctx),

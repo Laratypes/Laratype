@@ -15,6 +15,7 @@ import {
   Raw,
 } from "typeorm";
 import Model from "../src/eloquent/Model";
+import ModelError from "../src/exceptions/ModelError";
 
 let prefixCalls = 0;
 const prefixTransformer = {
@@ -42,6 +43,18 @@ const keyTransformer = {
     keyCalls += 1;
     if (typeof value !== "string") throw new TypeError("expected a string");
     return `key-${value}`;
+  },
+  from: (value: unknown) => value,
+};
+
+let tolerantKeyCalls: unknown[] = [];
+const tolerantKeyTransformer = {
+  to: (value: unknown) => {
+    tolerantKeyCalls.push(value);
+    if (value === null || value === undefined) return 99;
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (typeof value === "string" && /^-?\d+$/.test(value)) return Number(value);
+    throw new TypeError("expected a number");
   },
   from: (value: unknown) => value,
 };
@@ -138,6 +151,12 @@ class WriteBinaryKey extends Model {
 class WriteTransformerKey extends Model {
   static override readonly fillable = ["name"];
   declare id: string;
+  declare name: string;
+}
+
+class WriteLooseKey extends Model {
+  static override readonly fillable = ["name"];
+  declare id: number;
   declare name: string;
 }
 
@@ -313,6 +332,16 @@ const transformerKeySchema = new EntitySchema({
   },
 });
 
+const looseKeySchema = new EntitySchema({
+  name: "WriteLooseKey",
+  tableName: "write_loose_key",
+  target: WriteLooseKey,
+  columns: {
+    id: { type: Number, primary: true, transformer: tolerantKeyTransformer },
+    name: { type: String },
+  },
+});
+
 const targetSchema = new EntitySchema({
   name: "WriteTarget",
   tableName: "write_target",
@@ -438,6 +467,7 @@ const reset = () => {
   prefixCalls = 0;
   itemCalls = 0;
   keyCalls = 0;
+  tolerantKeyCalls = [];
   emptyArrayCalls = 0;
 };
 
@@ -466,6 +496,7 @@ beforeAll(async () => {
       dateKeySchema,
       binaryKeySchema,
       transformerKeySchema,
+      looseKeySchema,
       targetSchema,
       ownerSchema,
       embeddedKeySchema,
@@ -498,6 +529,7 @@ beforeAll(async () => {
     WriteDateKey,
     WriteBinaryKey,
     WriteTransformerKey,
+    WriteLooseKey,
     WriteTarget,
     WriteOwner,
     WriteEmbeddedKey,
@@ -645,7 +677,9 @@ describe("Model.write criteria over real SQL (A11)", () => {
       { label: "composite key", model: WriteLocale, criteria: () => ({ id: 1, locale: "en" }), outcome: "accept", comparePlain: true },
       { label: "composite key OR", model: WriteLocale, criteria: () => [{ id: 1, locale: "en" }, { id: 2, locale: "fr" }], outcome: "accept", comparePlain: true },
       { label: "overridden primaryKey object", model: WriteOverride, criteria: () => ({ slug: "ada" }), outcome: "accept", comparePlain: true },
-      { label: "overridden primaryKey id", model: WriteOverride, criteria: () => "ada", outcome: "accept", comparePlain: false, verify: (sql, params, method) => { expect(sql).toContain("`slug` IN (?)"); expect(criteriaParams(method, params)).toEqual(["ada"]); } },
+      { label: "overridden primaryKey id map", model: WriteOverride, criteria: () => ({ id: 1 }), outcome: "accept", comparePlain: true },
+      { label: "overridden primaryKey id", model: WriteOverride, criteria: () => "ada", outcome: "refuse", message: 'WriteOverride primaryKey "slug" is not the mapped primary key "id"' },
+      { label: "overridden primaryKey id list", model: WriteOverride, criteria: () => ["ada", "bob"], outcome: "refuse", message: "pass a where object" },
       { label: "Date id", model: WriteDateKey, criteria: () => new Date("2026-01-01T00:00:00Z"), outcome: "accept", comparePlain: false, verify: (_sql, params, method) => { expect(criteriaParams(method, params)[0]).toBeInstanceOf(Date); } },
       { label: "binary key Buffer", model: WriteBinaryKey, criteria: () => Buffer.from([1, 2]), outcome: "accept", comparePlain: false, verify: (_sql, params, method) => expect(criteriaParams(method, params)[0]).toEqual(Buffer.from([1, 2])) },
       { label: "binary key Uint8Array", model: WriteBinaryKey, criteria: () => new Uint8Array([1, 2]), outcome: "accept", comparePlain: false },
@@ -700,6 +734,258 @@ describe("Model.write criteria over real SQL (A11)", () => {
         }
       }
     }
+  });
+
+  it("refuses reserved and conflicting Raw() parameter names while keeping equal and distinct names", async () => {
+    type RawCell = {
+      readonly label: string;
+      readonly criteria: () => unknown;
+      readonly outcome: "accept" | "refuse";
+      readonly parameter?: string;
+      readonly verify?: (sql: string, params: unknown[], method: Method) => void;
+    };
+    const cells: RawCell[] = [
+      {
+        label: "reserved parameter after generated write parameter",
+        criteria: () => ({
+          age: 1,
+          name: Raw((alias) => `${alias} = :laratype_write_0`, { laratype_write_0: "raw" }),
+        }),
+        outcome: "refuse",
+        parameter: "laratype_write_0",
+      },
+      {
+        label: "reserved parameter before generated write parameter",
+        criteria: () => ({
+          name: Raw((alias) => `${alias} = :laratype_write_0`, { laratype_write_0: "raw" }),
+          age: 1,
+        }),
+        outcome: "refuse",
+        parameter: "laratype_write_0",
+      },
+      {
+        label: "reserved parameter with another parameter first",
+        criteria: () => ({
+          name: Raw((alias) => `${alias} = :laratype_write_0`, {
+            other: "keep",
+            laratype_write_0: "raw",
+          }),
+        }),
+        outcome: "refuse",
+        parameter: "laratype_write_0",
+      },
+      {
+        label: "reserved parameter with another parameter last",
+        criteria: () => ({
+          name: Raw((alias) => `${alias} = :laratype_write_0`, {
+            laratype_write_0: "raw",
+            other: "keep",
+          }),
+        }),
+        outcome: "refuse",
+        parameter: "laratype_write_0",
+      },
+      {
+        label: "reserved parameter inside And",
+        criteria: () => ({
+          name: And(
+            Raw((alias) => `${alias} = :laratype_write_0`, { laratype_write_0: "and" }),
+            Raw((alias) => `${alias} != 'z'`),
+          ),
+        }),
+        outcome: "refuse",
+        parameter: "laratype_write_0",
+      },
+      {
+        label: "reserved parameter inside Or",
+        criteria: () => ({
+          name: Or(
+            Raw((alias) => `${alias} = :laratype_write_0`, { laratype_write_0: "or" }),
+            Raw((alias) => `${alias} = 'z'`),
+          ),
+        }),
+        outcome: "refuse",
+        parameter: "laratype_write_0",
+      },
+      {
+        label: "reserved parameter inside Not",
+        criteria: () => ({
+          name: Not(Raw((alias) => `${alias} = :laratype_write_0`, { laratype_write_0: "not" })),
+        }),
+        outcome: "refuse",
+        parameter: "laratype_write_0",
+      },
+      {
+        label: "reserved parameter on a relation join column",
+        criteria: () => ({
+          manager: {
+            id: Raw((alias) => `${alias} = :laratype_write_0`, { laratype_write_0: 7 }),
+          },
+        }),
+        outcome: "refuse",
+        parameter: "laratype_write_0",
+      },
+      {
+        label: "conflicting same-name parameters in two OR branches",
+        criteria: () => [
+          { name: Raw((alias) => `${alias} = :shared`, { shared: "first" }) },
+          { code: Raw((alias) => `${alias} = :shared`, { shared: "second" }) },
+        ],
+        outcome: "refuse",
+        parameter: "shared",
+      },
+      {
+        label: "two Raws with the same name and different values",
+        criteria: () => ({
+          name: Raw((alias) => `${alias} = :dup`, { dup: "one" }),
+          code: Raw((alias) => `${alias} = :dup`, { dup: "two" }),
+        }),
+        outcome: "refuse",
+        parameter: "dup",
+      },
+      {
+        label: "two Raws with the same name and equal values",
+        criteria: () => ({
+          name: Raw((alias) => `${alias} = :same`, { same: "same" }),
+          code: Raw((alias) => `${alias} = :same`, { same: "same" }),
+        }),
+        outcome: "accept",
+        verify: (sql, params, method) => {
+          expect(sql).toContain("`name` = ?");
+          expect(sql).toContain("`code` = ?");
+          expect(method === "update" ? params.slice(1) : params).toEqual(["same", "same"]);
+        },
+      },
+      {
+        label: "two Raws with different names",
+        criteria: () => ({
+          name: Raw((alias) => `${alias} = :left`, { left: "L" }),
+          code: Raw((alias) => `${alias} = :right`, { right: "R" }),
+        }),
+        outcome: "accept",
+        verify: (sql, params, method) => {
+          expect(sql).toContain("`name` = ?");
+          expect(sql).toContain("`code` = ?");
+          expect(method === "update" ? params.slice(1) : params).toEqual(["L", "R"]);
+        },
+      },
+    ];
+
+    for (const method of methods) {
+      for (const cell of cells) {
+        reset();
+        const criteria = cell.criteria();
+        if (cell.outcome === "refuse") {
+          const error = await refused(callWrite(WriteUser, method, criteria, data()));
+          expect(executed, `${method} ${cell.label}`).toEqual([]);
+          expect(error.message, `${method} ${cell.label}`).toContain(
+            `[@laratype/database] ${method}() cannot bind the Raw() parameter`,
+          );
+          if (cell.parameter !== undefined) {
+            expect(error.message, `${method} ${cell.label}`).toContain(`"${cell.parameter}"`);
+          }
+          continue;
+        }
+        await callWrite(WriteUser, method, criteria, data());
+        expect(executed, `${method} ${cell.label}`).toHaveLength(1);
+        cell.verify?.(lastQuery().sql, lastQuery().params, method);
+      }
+    }
+
+    reset();
+    await WriteUser.update(
+      { name: Raw((alias) => `${alias} = :orm_param_0`, { orm_param_0: "raw" }) },
+      { name: "set" },
+    );
+    expect(executed).toHaveLength(1);
+    expect(lastQuery().sql.match(/\?/g)).toHaveLength(2);
+    expect(lastQuery().params).toEqual(["set", "raw"]);
+  });
+
+  it("refuses null, undefined and holes in id lists before the primary key transformer, and keeps other key paths ordered", async () => {
+    const holeBetween = (): unknown[] => {
+      const list: unknown[] = [1, 2, 3];
+      delete list[1];
+      return list;
+    };
+    const holesOnly = (): unknown[] => {
+      const list: unknown[] = [1, 2, 3];
+      delete list[0];
+      delete list[1];
+      delete list[2];
+      return list;
+    };
+    const refusedLists: Array<{ label: string; criteria: unknown }> = [
+      { label: "null only", criteria: [null] },
+      { label: "undefined only", criteria: [undefined] },
+      { label: "null after id", criteria: [1, null] },
+      { label: "undefined after id", criteria: [1, undefined] },
+      { label: "hole between ids", criteria: holeBetween() },
+      { label: "holes only", criteria: holesOnly() },
+    ];
+    for (const method of methods) {
+      for (const cell of refusedLists) {
+        reset();
+        const error = await refused(callWrite(WriteLooseKey, method, cell.criteria, data()));
+        expect(executed, `${method} ${cell.label}`).toEqual([]);
+        expect(error.code, `${method} ${cell.label}`).toBe("COLUMN_VALUE_TYPE");
+        expect(error.message.startsWith(`[@laratype/database] ${method}():`), `${method} ${cell.label}`).toBe(true);
+        expect(tolerantKeyCalls, `${method} ${cell.label}`).not.toContain(null);
+        expect(tolerantKeyCalls, `${method} ${cell.label}`).not.toContain(undefined);
+      }
+
+      reset();
+      await callWrite(WriteLooseKey, method, ["1", "2"], data());
+      expect(executed, `${method} valid list`).toHaveLength(1);
+      expect(tolerantKeyCalls, `${method} valid list`).toEqual(["1", "2"]);
+      const validParams = method === "update" ? lastQuery().params.slice(1) : lastQuery().params;
+      expect(validParams, `${method} valid list`).toEqual([1, 2]);
+
+      for (const value of [null, undefined]) {
+        reset();
+        await expect(callWrite(WriteLooseKey, method, value, data())).rejects.toThrow();
+        expect(executed).toEqual([]);
+        expect(tolerantKeyCalls).toEqual([]);
+
+        for (const criteria of [{ id: value }, [{ id: value }]]) {
+          reset();
+          await expect(callWrite(WriteLooseKey, method, criteria, data())).rejects.toThrow();
+          expect(executed).toEqual([]);
+          expect(tolerantKeyCalls).toEqual([]);
+        }
+
+        reset();
+        await expect(callWrite(WriteOwner, method, { target: { id: value } }, data())).rejects.toThrow();
+        expect(executed).toEqual([]);
+        expect(itemCalls).toBe(0);
+      }
+    }
+  });
+
+  it("refuses primitive writes when primaryKey is not the mapped column while find keeps its lookup", async () => {
+    for (const method of methods) {
+      for (const criteria of ["ada", ["ada", "bob"]]) {
+        reset();
+        const error = await refused(callWrite(WriteOverride, method, criteria, data()));
+        expect(executed, `${method} ${JSON.stringify(criteria)}`).toEqual([]);
+        expect(error, `${method} ${JSON.stringify(criteria)}`).toBeInstanceOf(ModelError);
+        expect(error.message, `${method} ${JSON.stringify(criteria)}`).toContain(
+          'WriteOverride primaryKey "slug" is not the mapped primary key "id"',
+        );
+        expect(error.message, `${method} ${JSON.stringify(criteria)}`).toContain("pass a where object");
+      }
+    }
+
+    reset();
+    await expect(WriteOverride.find("ada")).resolves.toBeNull();
+    expect(executed).toHaveLength(1);
+    expect(lastQuery().sql).toContain("`slug` = ?");
+    expect(lastQuery().params).toEqual(["ada"]);
+
+    reset();
+    await expect(WriteOverride.findOrFail("ada")).rejects.toMatchObject({ name: "ModelNotFoundException" });
+    expect(executed).toHaveLength(1);
+    expect(lastQuery().params).toEqual(["ada"]);
   });
 
   it("checks relation keys, Raw precedence, composite keys, empty arrays and bad id lists against findOneBy conditions", async () => {
