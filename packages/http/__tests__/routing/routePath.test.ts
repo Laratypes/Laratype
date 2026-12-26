@@ -255,8 +255,12 @@ describe('route paths that are accepted keep serving', () => {
     ['a{2,}', 'aaaa'],
     ['a{2,4}?', 'aa'],
     ['\\x31', '1'],
+    ['[\\x30-\\x39]+', '123'],
+    ['\\u0041', 'A'],
     ['a\\x2fraw', 'a/raw'],
     ['zzz\\u002fa', 'zzz/a'],
+    ['a*', 'aaa'],
+    ['public|draft', 'public'],
   ]
 
   it('proves every ordinary regex from docs/v1, examples and tests on both routers', async () => {

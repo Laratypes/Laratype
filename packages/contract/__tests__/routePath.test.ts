@@ -241,8 +241,12 @@ describe('route path check', () => {
       'a{2,}',
       'a{2,4}?',
       '\\x31',
+      '[\\x30-\\x39]+',
+      '\\u0041',
       'a\\x2fraw',
       'zzz\\u002fa',
+      'a*',
+      'public|draft',
     ]
     for (const pattern of ordinary) {
       expect(() => get(`/x/:p{${pattern}}`), pattern).not.toThrow()
