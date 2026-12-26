@@ -1,7 +1,6 @@
 // A lookup keeps its own parameter values when the model's query brings in parameters of its own, at any depth.
 // Real TypeORM metadata and query builders run the SQL on an in-memory node:sqlite database.
 import 'reflect-metadata'
-import { createRequire } from 'node:module'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import jsonwebtoken from 'jsonwebtoken'
 import { BaseEntity, DataSource, EntitySchema, In, SelectQueryBuilder } from 'typeorm'
@@ -9,33 +8,9 @@ import { Model } from '@laratype/database'
 import { Container, depsRegistry, Facade } from '@laratype/core'
 import { Hasher, ModelBindingRegistry } from '@laratype/support'
 import { TokenGuard } from '../src'
+import { SqliteDatabase } from './fixtures/sqlite'
 
 const KEY = 'login-scope-cte-key'
-const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite')
-
-/** The part of the `better-sqlite3` API TypeORM calls, over node:sqlite. */
-class SqliteDatabase {
-  private readonly db = new DatabaseSync(':memory:')
-  exec(sql: string) {
-    this.db.exec(sql)
-  }
-  pragma(source: string) {
-    return this.db.prepare(`PRAGMA ${source}`).all()
-  }
-  prepare(sql: string) {
-    const statement = this.db.prepare(sql)
-    const bind = (values: unknown[]) => values.map((value) => (typeof value === 'boolean' ? Number(value) : value)) as any[]
-    return {
-      reader: statement.columns().length > 0,
-      all: (...values: unknown[]) => statement.all(...bind(values)).map((row) => ({ ...row })),
-      run: (...values: unknown[]) => statement.run(...bind(values)),
-    }
-  }
-  close() {
-    this.db.close()
-  }
-}
-
 class CteTeam extends BaseEntity {
   declare id: number
   declare name: string
@@ -105,11 +80,7 @@ interface UserShape {
 
 const makeFixture = (name: string, scope: Scope, scoped: 'user' | 'token', shape: UserShape = {}): Fixture => {
   class User extends Model {}
-  class Token extends Model {
-    override async save(): Promise<this> {
-      return this
-    }
-  }
+  class Token extends Model {}
   const userName = `CteUser_${name}_${scoped}`
   const tokenName = `CteToken_${name}_${scoped}`
   Object.defineProperty(User, 'name', { value: userName })

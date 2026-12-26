@@ -71,10 +71,21 @@ class Admin extends ModelFixture {
   static override rows: Admin[] = []
 }
 
+const tokenRepository = {
+  metadata: {
+    primaryColumns: [{ propertyName: 'id' }],
+    getEntityIdMap: (row: { id?: unknown }) => (row.id === undefined ? undefined : { id: row.id }),
+    findColumnWithPropertyName: (name: string) => ({ propertyName: name }),
+  },
+}
+
 /** The PersonalAccessToken model: a token must have a live record. */
 class PersonalAccessToken {
   static rows: any[] = []
-  static insert = vi.fn(async (row: any) => { PersonalAccessToken.rows.push({ ...row, save: vi.fn() }) })
+  static insert = vi.fn(async (row: any) => { PersonalAccessToken.rows.push({ id: PersonalAccessToken.rows.length + 1, ...row }) })
+  /** verify() writes the used record through the repository */
+  static update = vi.fn(async (_key: { id: number }, _values: Record<string, unknown>) => {})
+  static getRepository = () => ({ ...tokenRepository, update: PersonalAccessToken.update })
   static createQueryBuilder = () => {
     let params: { token: string, expires_at: Date }
     const query = {
@@ -196,6 +207,7 @@ beforeEach(() => {
   User.rows = []
   Admin.rows = []
   PersonalAccessToken.rows = []
+  PersonalAccessToken.update.mockClear()
 })
 
 afterEach(() => {
@@ -1044,7 +1056,6 @@ describe('TokenGuard', () => {
       verification_type: 'jwt',
       tokenable_type: 'SuperAdmin',
       tokenable_id: 9,
-      save: vi.fn(),
     })
 
     const guard = new TokenGuard('admin', authConfig.guards.admin, PersonalAccessToken as any)
@@ -1121,14 +1132,16 @@ describe('TokenGuard', () => {
     models.Account = Account
 
     const record: any = {
+      id: 1,
       token: 'stored.token',
       expires_at: new Date(Date.now() + 60_000),
       verification_type: 'jwt',
       tokenable_type: 'Account',
       tokenable_id: 'acc-2',
-      save: vi.fn(),
     }
+    const update = vi.fn()
     const tokenModel = {
+      getRepository: () => ({ ...tokenRepository, update }),
       createQueryBuilder: () => {
         const query = { where: () => query, getOne: async () => record }
         return query
@@ -1138,7 +1151,7 @@ describe('TokenGuard', () => {
     const token = jsonwebtoken.sign({ guard: 'api', payload: { id: 'acc-2', type: 'Account' } }, KEY)
 
     await expect(guard.verify(token)).resolves.toMatchObject({ uuid: 'acc-2', email: 'grace@example.com' })
-    expect(record.save).toHaveBeenCalledOnce()
+    expect(update).toHaveBeenCalledExactlyOnceWith({ id: 1 }, { last_used_at: expect.any(Date) })
   })
 
   it('refuses a token record of a model that is not the provider or a subclass', async () => {
@@ -1150,7 +1163,6 @@ describe('TokenGuard', () => {
       verification_type: 'jwt',
       tokenable_type: 'Admin',
       tokenable_id: admin.id,
-      save: vi.fn(),
     })
 
     const guard = new TokenGuard('api', authConfig.guards.api, PersonalAccessToken as any)
@@ -1250,7 +1262,7 @@ describe('auth flows of examples/basic', () => {
     const response = await me(app, token)
     expect(response.status).toBe(200)
     expect((await response.json()).user).toMatchObject({ id: ada.id, email: ada.email })
-    expect(PersonalAccessToken.rows[0].save).toHaveBeenCalledOnce()
+    expect(PersonalAccessToken.update).toHaveBeenCalledExactlyOnceWith({ id: 1 }, { last_used_at: expect.any(Date) })
   })
 
   it('runs a strategy through the (name, callback) form of Passport.authenticate()', async () => {

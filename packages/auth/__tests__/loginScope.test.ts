@@ -25,14 +25,6 @@ class ScopeTeam extends BaseEntity {
 
 class ScopeTokenBase extends Model {
   declare last_used_at: Date
-  static saveCalls?: number
-  static lastUsedAt?: Date
-  override async save(): Promise<this> {
-    const ModelClass = this.constructor as unknown as { saveCalls?: number; lastUsedAt?: Date }
-    ModelClass.saveCalls = (ModelClass.saveCalls ?? 0) + 1
-    ModelClass.lastUsedAt = this.last_used_at
-    return this
-  }
 }
 
 /** A token model whose override uses the alias argument, as an app's scoped token model can. */
@@ -215,6 +207,8 @@ const allClasses = [
 
 interface QueryRecord { sql: string; parameters: unknown[] }
 let queries: QueryRecord[] = []
+/** The `last_used_at` writes on a token table, kept apart from the lookups the tests count. */
+let tokenWrites: QueryRecord[] = []
 let tables: Record<string, Array<Record<string, unknown>>> = {}
 let dataSource: DataSource
 let fixtures: Fixture[] = []
@@ -476,7 +470,7 @@ const runner = {
   broadcaster: { broadcast: async () => {} },
   release: async () => {},
   query: async (sql: string, parameters: unknown[] = [], useStructuredResult = false) => {
-    queries.push({ sql, parameters })
+    ;(/^UPDATE `\w*token\w*`/.test(sql) ? tokenWrites : queries).push({ sql, parameters })
     const trimmed = sql.trimStart()
     const records = /^(UPDATE|DELETE|INSERT)\b/i.test(trimmed) ? [] : evaluateSelect(sql, parameters)
     if (useStructuredResult) return { records, raw: records, affected: records.length }
@@ -538,8 +532,7 @@ const tokenModelFor = (fixture: Fixture) => fixture.Token
 
 const performTokenVerify = async (fixture: Fixture, id: number, viaRecord: boolean) => {
   const Token = tokenModelFor(fixture)
-  Token.saveCalls = 0
-  Token.lastUsedAt = undefined
+  tokenWrites = []
   const token = sign(id, fixture.User.name)
   const guard = guardFor(fixture.User, viaRecord ? Token : undefined)
   if (viaRecord) {
@@ -590,6 +583,7 @@ beforeAll(async () => {
 beforeEach(() => {
   globalThis.__laratype_config = { key: KEY }
   queries = []
+  tokenWrites = []
   tables = {}
   const container = new Container({ deps: depsRegistry })
   container.instance(Hasher, new Hasher())
@@ -703,8 +697,8 @@ describe('the model query scope of TokenGuard login and token verification', () 
     queries = []
     const withRecordInside = await performTokenVerify(fixture, 7, true)
     expect(withRecordInside.result).toMatchObject({ id: 7, email: 'ada@example.com' })
-    expect(withRecordInside.Token.saveCalls).toBe(1)
-    expect(withRecordInside.Token.lastUsedAt).toBeInstanceOf(Date)
+    expect(tokenWrites).toHaveLength(1)
+    expect(tokenWrites[0]!.sql).toContain('SET `last_used_at` = ?')
     expect(queries).toHaveLength(kind === 'none' ? 2 : 3)
     expect(queries[0]!.sql).toContain(`FROM \`${fixture.tokenTable}\``)
     expect(queries[0]!.sql).toContain('token = ?')
@@ -718,7 +712,7 @@ describe('the model query scope of TokenGuard login and token verification', () 
       queries = []
       const withRecordOutside = await performTokenVerify(fixture, 8, true)
       expect(withRecordOutside.result).toBe(false)
-      expect(withRecordOutside.Token.saveCalls).toBe(0)
+      expect(tokenWrites).toEqual([])
       expect(queries).toHaveLength(3)
       expectScopeSql(queries[2]!.sql, kind)
 
@@ -729,10 +723,10 @@ describe('the model query scope of TokenGuard login and token verification', () 
         tokenRecordRow(fixture.User.name, { id: 2, token, tenantId: 2, active: false, teamId: 2, tokenable_id: 7 }),
       ]
       const Token = fixture.Token
-      Token.saveCalls = 0
+      tokenWrites = []
       const declined = await guardFor(fixture.User, Token).verify(token)
       expect(declined).toBe(false)
-      expect(Token.saveCalls).toBe(0)
+      expect(tokenWrites).toEqual([])
       expect(queries).toHaveLength(1)
       expectScopeSql(queries[0]!.sql, kind)
     }
@@ -763,12 +757,12 @@ describe('the model query scope of TokenGuard login and token verification', () 
     expect(queries).toEqual([])
 
     const Token = fixture.Token
-    Token.saveCalls = 0
+    tokenWrites = []
     const compositeToken = sign(7, fixture.CompositeUser.name)
     tables[fixture.tokenTable] = [tokenRecordRow(fixture.CompositeUser.name, { token: compositeToken, tokenable_id: 7 })]
     queries = []
     await expect(guardFor(fixture.CompositeUser, Token).verify(compositeToken)).rejects.toThrow(refusal)
-    expect(Token.saveCalls).toBe(0)
+    expect(tokenWrites).toEqual([])
     expect(queries).toHaveLength(1)
   })
 
@@ -850,10 +844,10 @@ describe('the model query scope of TokenGuard login and token verification', () 
       .where('token = :token and expires_at > :expires_at', { token, expires_at: new Date() })
       .getQueryAndParameters()[0]
     queries = []
-    fixture.Token.saveCalls = 0
+    tokenWrites = []
     const result = await guardFor(fixture.User, fixture.Token).verify(token)
     expect(result).toMatchObject({ id: 7, email: 'ada@example.com' })
-    expect(fixture.Token.saveCalls).toBe(1)
+    expect(tokenWrites).toHaveLength(1)
     expect(queries).toHaveLength(2)
     expect(queries[0]!.sql).toBe(expectedSql)
     expect(queries[0]!.sql).toContain(`FROM \`${fixture.tokenTable}\` \`${fixture.Token.name}\``)
@@ -875,21 +869,21 @@ describe('the model query scope of TokenGuard login and token verification', () 
         tokenRecordRow(fixture.User.name, { token: revokedToken, tokenable_id: 7, revoked: 1 }),
       ],
     }
-    Token.saveCalls = 0
+    tokenWrites = []
     queries = []
     const live = await guardFor(fixture.User, Token).verify(liveToken)
     expect(live).toMatchObject({ id: 7, email: 'ada@example.com' })
-    expect(Token.saveCalls).toBe(1)
+    expect(tokenWrites).toHaveLength(1)
     expect(queries).toHaveLength(2)
     expect(queries[0]!.sql).toContain(`FROM \`${tokenTable}\` \`${Token.name}\``)
     expect(queries[0]!.sql).toContain('`revoked` = 0')
     expect(queries[0]!.sql).not.toContain('undefined')
 
-    Token.saveCalls = 0
+    tokenWrites = []
     queries = []
     const revoked = await guardFor(fixture.User, Token).verify(revokedToken)
     expect(revoked).toBe(false)
-    expect(Token.saveCalls).toBe(0)
+    expect(tokenWrites).toEqual([])
     expect(queries).toHaveLength(1)
     expect(queries[0]!.sql).toContain('`revoked` = 0')
     expect(queries[0]!.sql).not.toContain('undefined')

@@ -215,6 +215,24 @@ const overridesCreateQueryBuilder = (model: PrimaryKeyModel): boolean => {
 };
 
 /**
+ * Records that `record` was just used: one update of `last_used_at` only, addressed by the token model's full primary
+ * key. A token model without that column has nothing to write.
+ */
+const markUsed = async (tokenModel: typeof Model, record: unknown): Promise<void> => {
+  const repository = tokenModel.getRepository();
+  if (!repository.metadata.findColumnWithPropertyName("last_used_at")) return;
+  const key = primaryKeyWhere(tokenModel, record);
+  // An update without the whole key could reach other records
+  if (!key) {
+    throw new InternalException(
+      `[@laratype/auth] Model ${tokenModel.name} read a token record without its primary key; `
+      + "a token model's query must select every primary column.",
+    );
+  }
+  await repository.update(key, { last_used_at: new Date() } as any);
+};
+
+/**
  * When the model overrides createQueryBuilder(), checks that the row findOneBy() loaded is still in that query scope:
  * one more query by the row's full primary key through the same helper. A model without the override gets no query.
  */
@@ -282,7 +300,7 @@ export default class TokenGuard<User = any> {
   /**
    * The user `token` belongs to, or `false` when it is unknown, expired, was issued for another guard or model, or
    * does not verify. A provider model (or the token's model) that does not have exactly one top-level primary column
-   * throws `InternalException`.
+   * throws `InternalException`. A stored token that verifies updates only its record's `last_used_at`.
    * The token record lookup applies the token model's query scope alongside `token` and `expires_at`. The user lookup
    * stays `findOneBy()`; when the user model overrides `createQueryBuilder()`, the found row is also checked by one more
    * query through the same helper by its full primary key, and a row outside that scope or without a complete key
@@ -355,8 +373,7 @@ export default class TokenGuard<User = any> {
       return false;
     }
 
-    verifyRecord.last_used_at = new Date();
-    await verifyRecord.save();
+    await markUsed(this.tokenModel!, verifyRecord);
 
     return user as User;
   }
