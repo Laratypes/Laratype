@@ -254,7 +254,7 @@ The async credential cast (`save()` / `update()` / `updateFor()`) rejects, befor
 - `[@laratype/database] paginate() takes a perPage of 1 to 100, got <value>`
 - `[@laratype/database] paginate() takes a page and perPage whose offset is a safe integer, got page <page> and perPage <perPage>`
 
-A column value type refusal — the string, numeric, boolean and date/time column messages for `findOneBy()` and `where()`, and the transformer result messages for a non-scalar or non-array result — sets the stable `code: "COLUMN_VALUE_TYPE"` on the thrown error; the message is unchanged. No other refusal carries that code: an empty where, an unknown operator, a too deep where, transformer `And()`/`Or()`/`Raw(sql)`, and the shape, relation and credential rules have no code.
+A column value type refusal — the string, numeric, boolean and date/time column messages for `findOneBy()`, the guarded finders and `where()`, also for a scalar in a relation operator, and the transformer result messages for a non-scalar or non-array result — sets the stable `code: "COLUMN_VALUE_TYPE"` on the thrown error; the message is unchanged. No other refusal carries that code: an empty where, an unknown operator, a too deep where, transformer `And()`/`Or()`/`Raw(sql)`, a row-count operator, and the where-shape, relation-shape and credential rules have no code.
 
 `ModelNotFoundException` (an `Exception`, so the HTTP filter answers 404):
 - message (logs, tests): `No query results for model [<Model>] <key>`
