@@ -10,6 +10,7 @@ import {
   type FindOneOptions,
   FindOperator,
   type FindOptionsWhere,
+  In,
   Raw,
   type SaveOptions,
   type UpdateResult,
@@ -338,14 +339,40 @@ const errors = {
     `[@laratype/database] ${method}() cannot filter by the embed "${path}": it yields no condition`,
   writeParameterReserved: (method: string, name: string): string =>
     `[@laratype/database] ${method}() cannot bind the Raw() parameter ${formatValue(name)}:`
-    + ' parameter names starting with "laratype_write_" and the parameter "discriminatorColumnValues" are reserved',
+    + ' parameter names starting with "laratype_write_" and the parameters "discriminatorColumnValues" and "__proto__" are reserved',
   writeParameterConflict: (method: string, name: string): string =>
     `[@laratype/database] ${method}() cannot bind the Raw() parameter ${formatValue(name)}:`
     + " another Raw() in the same criteria sets it to a different value",
+  finderRawParameter: (name: string): string =>
+    `[@laratype/database] cannot bind the Raw() parameter ${formatValue(name)}:`
+    + ' the parameters "discriminatorColumnValues" and "__proto__" are reserved',
   writePrimaryKeyOverride: (model: string, property: string, mapped: string): string =>
     `[@laratype/database] ${model} primaryKey ${formatValue(property)} is not the mapped primary key ${formatValue(mapped)}:`
     + " a write by id needs the mapped primary key, so pass a where object",
+  primaryKeyAmbiguous: (model: string, property: string, path: string): string =>
+    `[@laratype/database] ${model} primaryKey ${formatValue(property)} is ambiguous: the embedded primary key is`
+    + ` ${formatValue(path)} and the model also has a column ${formatValue(property)}; set primaryKey to ${formatValue(path)}`,
+  findByIdsIds: (model: string, value: unknown): string =>
+    `[@laratype/database] ${model}.findByIds() takes an array of ids, got ${valueType(value)}`,
+  idLookupKey: (method: string, model: string, key: string, path: string): string => {
+    const label = key === path ? formatValue(key) : `${formatValue(key)} at ${formatValue(path)}`;
+    return `[@laratype/database] ${method}() id map key ${label} is not a primary key column of ${model}:`
+      + " pass only primary key columns in an id map";
+  },
 };
+
+const WRITE_PARAMETER_PREFIX = "laratype_write_";
+/** A parameter TypeORM builds itself for a single-table-inheritance child query (QueryBuilder.getParameters()). */
+const TYPEORM_DISCRIMINATOR_PARAMETER = "discriminatorColumnValues";
+const RESERVED_RAW_PARAMETER_NAMES: ReadonlySet<string> = new Set([TYPEORM_DISCRIMINATOR_PARAMETER, "__proto__"]);
+
+/** One check for Raw() parameter names in writes (prefix reserved too) and in finder where fragments. */
+const isReservedRawParameter = (name: string, includeWritePrefix: boolean): boolean =>
+  RESERVED_RAW_PARAMETER_NAMES.has(name) || (includeWritePrefix && name.startsWith(WRITE_PARAMETER_PREFIX));
+
+/** Every own parameter name, including a non-enumerable `__proto__` defined on the parameters object. */
+const rawParameterNames = (parameters: unknown): string[] =>
+  parameters !== null && typeof parameters === "object" ? Object.getOwnPropertyNames(parameters) : [];
 
 /**
  * The route key property and its column, checked as a configuration (docs/v1/database.md › BindableModel): an own
@@ -752,7 +779,39 @@ interface WhereState {
   readonly leaves: WeakSet<object>;
   /** How many containers the rewrite has visited so far, against the node budget. */
   nodes: number;
+  /** Finder where fragments refuse the reserved Raw() parameter names; writes check them in their own compiler. */
+  readonly checkRawParameters?: boolean;
 }
+
+/**
+ * Refuses a finder where's Raw() parameters whose names TypeORM or the write compiler also uses
+ * (`discriminatorColumnValues`, `__proto__`). The walk is bounded by the where depth cap and visits each operator once.
+ */
+const checkOperatorRawParameters = (operator: FindOperator<unknown>, state: WhereState): void => {
+  if (state.checkRawParameters !== true) return;
+  const seen = new WeakSet<object>();
+  const visit = (current: FindOperator<unknown>, depth: number): void => {
+    if (depth > MAX_WHERE_DEPTH) throw new Error(whereTooDeep);
+    if (seen.has(current)) return;
+    seen.add(current);
+    for (const name of rawParameterNames(current.objectLiteralParameters)) {
+      if (isReservedRawParameter(name, false)) throw new Error(errors.finderRawParameter(name));
+    }
+    const child = current.child;
+    if (child !== undefined) {
+      visit(child, depth + 1);
+      return;
+    }
+    const value = current.value;
+    if (Array.isArray(value)) {
+      for (let index = 0; index < value.length; index += 1) {
+        const element = value[index];
+        if (element instanceof FindOperator) visit(element, depth + 1);
+      }
+    }
+  };
+  visit(operator, 0);
+};
 
 /**
  * Counts a container before it is walked. The depth cap bounds one chain; this bounds a shared sub-where, which is
@@ -1285,12 +1344,18 @@ const rewriteRelationValue = (
   relationDepth: number,
   label: string,
 ): unknown => {
-  if (!Array.isArray(value)) return rewriteRelationElement(value, relation, state, depth, relationDepth, label);
+  if (!Array.isArray(value)) {
+    if (value instanceof FindOperator) checkOperatorRawParameters(value, state);
+    return rewriteRelationElement(value, relation, state, depth, relationDepth, label);
+  }
   if (value.length === 0) throw new Error(nestedEntityKeyOnly);
   const rewritten = new Array<unknown>(value.length);
   for (let index = 0; index < value.length; index += 1) {
     const element = value[index];
-    if (element instanceof FindOperator) throw new Error(errors.relationArrayOperator(label));
+    if (element instanceof FindOperator) {
+      checkOperatorRawParameters(element, state);
+      throw new Error(errors.relationArrayOperator(label));
+    }
     rewritten[index] = rewriteRelationElement(element, relation, state, depth + 1, relationDepth, label);
   }
   for (let index = 0; index < rewritten.length; index += 1) {
@@ -1381,7 +1446,10 @@ const rewriteWhere = (
       }
       return rewritten;
     }
-    if (where instanceof FindOperator) return where;
+    if (where instanceof FindOperator) {
+      checkOperatorRawParameters(where, state);
+      return where;
+    }
     const credentialField = passwordFieldOf(metadata);
     // Any object with an own credential key is refused, a class instance included (the 0.5 top-level check did too)
     if (Object.prototype.hasOwnProperty.call(where, credentialField)) {
@@ -1417,6 +1485,7 @@ const rewriteWhere = (
         continue;
       }
       if (value instanceof FindOperator) {
+        checkOperatorRawParameters(value, state);
         // A json column counts the operator graph but never walks its values; with a transformer it takes the
         // transformer operator rules too (TypeORM runs transformValue there). Any other column checks each value.
         if (column !== undefined && !skipColumnChecks) {
@@ -1436,7 +1505,14 @@ const rewriteWhere = (
         continue;
       }
       if (value instanceof Date || Buffer.isBuffer(value)) {
-        if (column !== undefined && !skipColumnChecks) assertColumnFits(value, column, keyLabel, key);
+        // A json column with a transformer owns its value; TypeORM calls to() once on the value it receives
+        if (
+          column !== undefined
+          && !skipColumnChecks
+          && !(isJsonColumn(column) && column.transformer !== undefined)
+        ) {
+          assertColumnFits(value, column, keyLabel, key);
+        }
         entries.push([key, value]);
         continue;
       }
@@ -1496,7 +1572,13 @@ const rewriteWhere = (
         entries.push([key, value]);
         continue;
       }
-      if (column !== undefined && !skipColumnChecks) assertColumnFits(value, column, keyLabel, key);
+      if (
+        column !== undefined
+        && !skipColumnChecks
+        && !(isJsonColumn(column) && column.transformer !== undefined)
+      ) {
+        assertColumnFits(value, column, keyLabel, key);
+      }
       entries.push([key, value]);
     }
     return Object.fromEntries(entries);
@@ -1516,7 +1598,7 @@ const rewriteWhereRoot = (where: unknown, metadata: EntityMetadata): unknown => 
     || Buffer.isBuffer(where) || ArrayBuffer.isView(where)) {
     throw new Error(whereNotObject("", where));
   }
-  const state: WhereState = { seen: new WeakSet(), leaves: new WeakSet(), nodes: 0 };
+  const state: WhereState = { seen: new WeakSet(), leaves: new WeakSet(), nodes: 0, checkRawParameters: true };
   const rewritten = rewriteWhere(where, metadata, state, 1, "", "", 0);
   if (!hasSetCondition(rewritten, state.leaves)) throw new Error(emptyWhere);
   return rewritten;
@@ -1535,6 +1617,69 @@ const guardFinderWhere = (
   provided ? (rewriteWhereRoot(where, metadata) as FindOptionsWhere<BaseEntity>) : undefined;
 
 /**
+ * Copies a guarded options object without losing an option TypeORM reads from a prototype (a class getter such as
+ * `take`). Own properties keep their descriptors; class getters and prototype data properties become enumerable own
+ * values, because TypeORM's findOne() spreads the options object before reading it. `where` is overridden below.
+ */
+const copyGuardedOptions = <O extends object>(options: O): Record<string, unknown> => {
+  const guarded = Object.create(Object.getPrototypeOf(options)) as Record<string, unknown>;
+  for (const key of Reflect.ownKeys(options)) {
+    if (key === "where") continue;
+    const descriptor = Object.getOwnPropertyDescriptor(options, key);
+    if (descriptor === undefined) continue;
+    if ("value" in descriptor) {
+      Object.defineProperty(guarded, key, {
+        value: descriptor.value,
+        enumerable: descriptor.enumerable,
+        writable: true,
+        configurable: true,
+      });
+    } else if (descriptor.get !== undefined) {
+      let value: unknown;
+      try {
+        value = (options as Record<string | symbol, unknown>)[key];
+      } catch {
+        continue;
+      }
+      Object.defineProperty(guarded, key, {
+        value,
+        enumerable: descriptor.enumerable,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
+  for (
+    let prototype = Object.getPrototypeOf(options);
+    prototype !== null && prototype !== Object.prototype;
+    prototype = Object.getPrototypeOf(prototype)
+  ) {
+    for (const key of Reflect.ownKeys(prototype)) {
+      if (key === "constructor" || key === "where" || typeof key !== "string") continue;
+      if (Object.prototype.hasOwnProperty.call(guarded, key)) continue;
+      const descriptor = Object.getOwnPropertyDescriptor(prototype, key);
+      if (descriptor === undefined || (descriptor.get === undefined && typeof descriptor.value === "function")) {
+        continue;
+      }
+      let value: unknown;
+      if ("value" in descriptor) {
+        value = descriptor.value;
+      } else if (descriptor.get !== undefined) {
+        try {
+          value = (options as Record<string, unknown>)[key];
+        } catch {
+          continue;
+        }
+      } else {
+        continue;
+      }
+      Object.defineProperty(guarded, key, { value, enumerable: true, writable: true, configurable: true });
+    }
+  }
+  return guarded;
+};
+
+/**
  * Guards the options form of find / findOne / findOneOrFail / findAndCount / exists / count: a missing `where` key
  * keeps TypeORM's meaning (all rows for the list forms; findOne's own requirement), while a present `where` key,
  * even `undefined`, goes through the same rewrite as `findOneBy()`.
@@ -1542,7 +1687,14 @@ const guardFinderWhere = (
 const guardOptionsWhere = <O extends object>(options: O, metadata: EntityMetadata): O => {
   if (options === null || typeof options !== "object" || !("where" in options)) return options;
   const where = (options as { where?: unknown }).where;
-  return { ...options, where: rewriteWhereRoot(where, metadata) };
+  const guarded = copyGuardedOptions(options);
+  Object.defineProperty(guarded, "where", {
+    value: rewriteWhereRoot(where, metadata),
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+  return guarded as O;
 };
 
 /** The write methods that filter by criteria (A11); `softDelete` and `restore` live only on TypeORM's Repository. */
@@ -1565,10 +1717,6 @@ type CapturedWriteValue =
   | { readonly kind: "value"; readonly value: unknown; readonly raw: unknown }
   | { readonly kind: "operator"; readonly operator: FindOperator<unknown>; readonly raw: FindOperator<unknown> };
 
-const WRITE_PARAMETER_PREFIX = "laratype_write_";
-/** A parameter TypeORM builds itself for a single-table-inheritance child query (QueryBuilder.getParameters()). */
-const TYPEORM_DISCRIMINATOR_PARAMETER = "discriminatorColumnValues";
-
 const createWriteSql = (metadata: EntityMetadata, method: WriteMethod): WriteSqlContext => {
   const driver = metadata.connection.driver;
   const params: Record<string, unknown> = {};
@@ -1584,11 +1732,13 @@ const createWriteSql = (metadata: EntityMetadata, method: WriteMethod): WriteSql
       return `:${name}`;
     },
     addParams(parameters) {
-      const entries = Object.entries(parameters);
-      for (const [key, value] of entries) {
-        if (key.startsWith(WRITE_PARAMETER_PREFIX) || key === TYPEORM_DISCRIMINATOR_PARAMETER) {
+      for (const key of rawParameterNames(parameters)) {
+        if (isReservedRawParameter(key, true)) {
           throw new Error(errors.writeParameterReserved(method, key));
         }
+      }
+      const entries = Object.entries(parameters);
+      for (const [key, value] of entries) {
         if (rawParams.has(key) && !Object.is(rawParams.get(key), value)) {
           throw new Error(errors.writeParameterConflict(method, key));
         }
@@ -1609,14 +1759,22 @@ const isPrimitiveIdCandidate = (value: unknown): boolean =>
   || Buffer.isBuffer(value)
   || value instanceof Uint8Array;
 
+interface PrimaryIdTarget {
+  readonly property: string;
+  readonly column: ColumnMetadata;
+  readonly mapped: boolean;
+  readonly mappedProperty: string;
+}
+
 /**
- * The column a primitive write filters on: a composite primary key is refused before `primaryKey` is read, whatever a
- * model overrides `primaryKey` to, because one primitive id would filter only one part of the key. On a single-key
- * model a write by id requires `primaryKey` to be the mapped primary column's property name or property path (an
- * embedded key may be named either way); another override is refused.
+ * The column a primitive id names: find, findOrFail, findOneById, findByIds, update and delete all resolve it here
+ * (docs/v1/database.md › Model). A composite primary key is refused before `primaryKey` is read, whatever a model
+ * overrides it to, because one primitive id would filter only one part of the key. `primaryKey` may be the mapped
+ * primary column's property path or, for an embedded key, its property name when no own column has that name; another
+ * own column is a lookup column (writes refuse it); anything else is an unknown property.
  */
-const writePrimaryColumn = (model: typeof Model, metadata: EntityMetadata): { property: string; column: ColumnMetadata } => {
-  const primaryColumns = metadata.primaryColumns;
+const resolvePrimaryIdColumn = (model: typeof Model, metadata: EntityMetadata): PrimaryIdTarget => {
+  const primaryColumns = metadata.primaryColumns ?? [];
   if (primaryColumns.length === 0) {
     throw new ModelError(errors.noPrimaryKey(metadata.targetName));
   }
@@ -1626,11 +1784,31 @@ const writePrimaryColumn = (model: typeof Model, metadata: EntityMetadata): { pr
     );
   }
   const mapped = primaryColumns[0]!;
+  const mappedPath = mapped.propertyPath ?? mapped.propertyName;
   const property = model.primaryKey;
-  if (property !== mapped.propertyName && property !== mapped.propertyPath) {
-    throw new ModelError(errors.writePrimaryKeyOverride(metadata.targetName, property, mapped.propertyName));
+  if (property === mappedPath) {
+    return { property, column: mapped, mapped: true, mappedProperty: mapped.propertyName };
   }
-  return { property, column: mapped };
+  if (property === mapped.propertyName) {
+    if (mapped.embeddedMetadata !== undefined && ownColumn(metadata, property) !== undefined) {
+      throw new ModelError(errors.primaryKeyAmbiguous(metadata.targetName, property, mappedPath));
+    }
+    return { property, column: mapped, mapped: true, mappedProperty: mapped.propertyName };
+  }
+  const own = ownColumn(metadata, property);
+  if (own !== undefined) {
+    return { property, column: own, mapped: false, mappedProperty: mapped.propertyName };
+  }
+  throw new EntityPropertyNotFoundError(property, metadata);
+};
+
+/** The write by id rule: a primitive write needs the mapped primary key, not another own column. */
+const writePrimaryColumn = (model: typeof Model, metadata: EntityMetadata): PrimaryIdTarget => {
+  const target = resolvePrimaryIdColumn(model, metadata);
+  if (!target.mapped) {
+    throw new ModelError(errors.writePrimaryKeyOverride(metadata.targetName, target.property, target.mappedProperty));
+  }
+  return target;
 };
 
 const writeErrorMessage = (text: string, method?: WriteMethod): string =>
@@ -2275,6 +2453,277 @@ const compileWriteCriteria = (
   };
 };
 
+/** The two id-lookup methods whose diagnostics name the method that was called. */
+type LookupMethod = "findOneById" | "findByIds";
+
+interface LookupParameterState {
+  next: number;
+}
+
+interface LookupColumnValue {
+  readonly column: ColumnMetadata;
+  readonly bound: unknown;
+}
+
+/** A node in the allowed key tree of an id map: the primary columns and their embedded and relation paths. */
+interface LookupKeyNode {
+  readonly children: Map<string, LookupKeyNode>;
+  primary: boolean;
+}
+
+const isPrimitiveLookupId = (value: unknown): value is string | number | bigint | boolean | Date | Buffer | Uint8Array =>
+  typeof value === "string"
+  || typeof value === "number"
+  || typeof value === "bigint"
+  || typeof value === "boolean"
+  || value instanceof Date
+  || isValidDate(value)
+  || Buffer.isBuffer(value)
+  || value instanceof Uint8Array;
+
+const isLookupModelInstance = (model: typeof Model, value: object): boolean => {
+  const prototype = (model as unknown as { prototype?: unknown }).prototype;
+  if (prototype === null || (typeof prototype !== "object" && typeof prototype !== "function")) return false;
+  try {
+    return Object.prototype.isPrototypeOf.call(prototype, value);
+  } catch {
+    return false;
+  }
+};
+
+const addLookupKeyPath = (root: LookupKeyNode, path: string, primary: boolean): void => {
+  if (path === "") return;
+  let node = root;
+  for (const part of path.split(".")) {
+    let child = node.children.get(part);
+    if (child === undefined) {
+      child = { children: new Map(), primary: false };
+      node.children.set(part, child);
+    }
+    node = child;
+  }
+  if (primary) node.primary = true;
+};
+
+const buildLookupKeyTree = (metadata: EntityMetadata, columns: readonly ColumnMetadata[]): LookupKeyNode => {
+  const root: LookupKeyNode = { children: new Map(), primary: false };
+  for (const column of columns) {
+    const path = column.propertyPath ?? column.propertyName;
+    addLookupKeyPath(root, path, true);
+    const relation = column.relationMetadata;
+    if (relation !== undefined) {
+      const referenced = column.referencedColumn ?? relation.joinColumns?.[0]?.referencedColumn;
+      const referencedPath = referenced?.propertyPath ?? referenced?.propertyName ?? "id";
+      const parentPrefix = column.embeddedMetadata !== undefined && path.includes(".")
+        ? `${path.slice(0, path.lastIndexOf("."))}.`
+        : "";
+      addLookupKeyPath(root, `${parentPrefix}${relation.propertyName}.${referencedPath}`, true);
+    }
+  }
+  return root;
+};
+
+/** Every key an id map owns or inherits, including a class prototype getter and a non-enumerable own key. */
+const lookupMapKeys = (value: object): string[] => {
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  const add = (key: string): void => {
+    if (seen.has(key)) return;
+    seen.add(key);
+    keys.push(key);
+  };
+  if (Array.isArray(value)) {
+    // An array's own `length` is an internal slot, not a key; its indices are outside the primary columns
+    for (const key of Object.keys(value)) add(key);
+  } else {
+    let own: string[] = [];
+    try {
+      own = Object.getOwnPropertyNames(value);
+    } catch {
+      own = [];
+    }
+    for (const key of own) add(key);
+  }
+  for (const key in value as Record<string, unknown>) add(key);
+  let prototype: object | null = null;
+  try {
+    prototype = Object.getPrototypeOf(value);
+  } catch {
+    prototype = null;
+  }
+  while (prototype !== null && prototype !== Object.prototype && prototype !== Array.prototype) {
+    let names: string[] = [];
+    try {
+      names = Object.getOwnPropertyNames(prototype);
+    } catch {
+      break;
+    }
+    for (const key of names) {
+      if (key === "constructor") continue;
+      let descriptor: PropertyDescriptor | undefined;
+      try {
+        descriptor = Object.getOwnPropertyDescriptor(prototype, key);
+      } catch {
+        continue;
+      }
+      if (descriptor === undefined) continue;
+      if (descriptor.get === undefined && typeof descriptor.value === "function") continue;
+      add(key);
+    }
+    try {
+      prototype = Object.getPrototypeOf(prototype);
+    } catch {
+      break;
+    }
+  }
+  return keys;
+};
+
+const validateLookupIdMap = (
+  value: object,
+  tree: LookupKeyNode,
+  path: string,
+  method: LookupMethod,
+  metadata: EntityMetadata,
+): void => {
+  for (const key of lookupMapKeys(value)) {
+    const fullPath = path === "" ? key : `${path}.${key}`;
+    const child = tree.children.get(key);
+    if (child === undefined) {
+      throw new ModelError(errors.idLookupKey(method, metadata.targetName, key, fullPath));
+    }
+    if (child.primary && child.children.size === 0) continue;
+    let entry: unknown;
+    try {
+      entry = (value as Record<string, unknown>)[key];
+    } catch {
+      continue;
+    }
+    if (entry === null || typeof entry !== "object") continue;
+    if (entry instanceof Date || Buffer.isBuffer(entry) || ArrayBuffer.isView(entry)) continue;
+    validateLookupIdMap(entry, child, fullPath, method, metadata);
+  }
+};
+
+const readLookupPrimaryValues = (
+  metadata: EntityMetadata,
+  source: object,
+  method: LookupMethod,
+  validateKeys: boolean,
+): LookupColumnValue[] | undefined => {
+  const primaryColumns = metadata.primaryColumns ?? [];
+  if (primaryColumns.length === 0) {
+    throw new ModelError(errors.noPrimaryKey(metadata.targetName));
+  }
+  if (validateKeys) {
+    validateLookupIdMap(source, buildLookupKeyTree(metadata, primaryColumns), "", method, metadata);
+  }
+  const values: LookupColumnValue[] = [];
+  for (const column of primaryColumns) {
+    let raw: unknown;
+    try {
+      raw = typeof column.getEntityValue === "function"
+        ? column.getEntityValue(source)
+        : (source as Record<string, unknown>)[column.propertyName];
+    } catch {
+      return undefined;
+    }
+    if (raw === null || raw === undefined) return undefined;
+    let fit: ReturnType<typeof fitColumnValue>;
+    try {
+      fit = fitColumnValue(raw, column);
+    } catch {
+      return undefined;
+    }
+    if (!fit.ok) return undefined;
+    values.push({ column, bound: fit.value });
+  }
+  return values;
+};
+
+const lookupColumnValueMap = (column: ColumnMetadata, value: unknown): Record<string, unknown> => {
+  const create = (column as unknown as { createValueMap?: (value: unknown) => unknown }).createValueMap;
+  if (typeof create === "function") {
+    return create.call(column, value) as Record<string, unknown>;
+  }
+  return { [column.propertyName]: value };
+};
+
+/** Merges column-shaped id maps (embedded keys keep their nested object) without prototype setters. */
+const mergeLookupMaps = (target: Record<string, unknown>, source: Record<string, unknown>): Record<string, unknown> => {
+  for (const [key, value] of Object.entries(source)) {
+    const existing = Object.prototype.hasOwnProperty.call(target, key) ? target[key] : undefined;
+    if (isPlainObject(value) && existing !== undefined && isPlainObject(existing)) {
+      mergeLookupMaps(existing as Record<string, unknown>, value as Record<string, unknown>);
+    } else {
+      Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+    }
+  }
+  return target;
+};
+
+/**
+ * A transformer primary key is bound once from its fitted database value through a Raw() named parameter, so the
+ * guard's type check and TypeORM's query build do not apply `transformer.to` again.
+ */
+const lookupConditionValue = (column: ColumnMetadata, bound: unknown, state: LookupParameterState): unknown => {
+  if (column.transformer === undefined) return bound;
+  const name = `laratype_id_${state.next++}`;
+  return Raw((alias) => `${alias} = :${name}`, { [name]: bound });
+};
+
+const lookupListConditionValue = (
+  column: ColumnMetadata,
+  bounds: readonly unknown[],
+  state: LookupParameterState,
+): unknown => {
+  if (column.transformer === undefined) return In(bounds as unknown[]);
+  const names = bounds.map(() => `laratype_id_${state.next++}`);
+  const parameters: Record<string, unknown> = {};
+  names.forEach((name, index) => {
+    parameters[name] = bounds[index];
+  });
+  return Raw((alias) => `${alias} IN (${names.map((name) => `:${name}`).join(", ")})`, parameters);
+};
+
+const lookupMapWhere = (
+  values: readonly LookupColumnValue[],
+  state: LookupParameterState,
+): Record<string, unknown> => {
+  const where: Record<string, unknown> = {};
+  for (const { column, bound } of values) {
+    const condition = lookupConditionValue(column, bound, state);
+    mergeLookupMaps(where, lookupColumnValueMap(column, condition));
+  }
+  return where;
+};
+
+/** Resolves a primitive id through the shared primary-key resolver, or `undefined` when it does not fit. */
+const resolvePrimitiveLookup = (
+  model: typeof Model,
+  metadata: EntityMetadata,
+  id: unknown,
+): LookupColumnValue | undefined => {
+  const target = resolvePrimaryIdColumn(model, metadata);
+  let fit: ReturnType<typeof fitColumnValue>;
+  try {
+    fit = fitColumnValue(id, target.column);
+  } catch {
+    return undefined;
+  }
+  if (!fit.ok) return undefined;
+  return { column: target.column, bound: fit.value };
+};
+
+/** Reads an entity instance by its mapped primary key, or an id map by its mapped primary key columns. */
+const resolveObjectLookup = (
+  model: typeof Model,
+  metadata: EntityMetadata,
+  id: object,
+  method: LookupMethod,
+): LookupColumnValue[] | undefined =>
+  readLookupPrimaryValues(metadata, id, method, !isLookupModelInstance(model, id));
+
 const fillableGuard = (input: Record<string, any>, fillable: string[]) => {
   const result: Record<string, any> = {};
   for (const key in input) {
@@ -2363,19 +2812,17 @@ export default class Model extends BaseEntity {
   static async find(idOrOptions?: any): Promise<any> {
     if (typeof idOrOptions === "string" || typeof idOrOptions === "number" || typeof idOrOptions === "bigint") {
       const metadata = this.getRepository().metadata;
-      const primaryKey = this.primaryKey;
-      const column = metadata.primaryColumns.find((candidate) => candidate.propertyName === primaryKey)
-        ?? ownColumn(metadata, primaryKey)
-        ?? metadata.primaryColumns[0]!;
+      const target = resolvePrimaryIdColumn(this as unknown as typeof Model, metadata);
       let fit: ReturnType<typeof fitColumnValue>;
       try {
-        fit = fitColumnValue(idOrOptions, column);
+        fit = fitColumnValue(idOrOptions, target.column);
       } catch {
         // A transformer that throws on the key is a miss, as in findByRouteKey(); the query below still rejects on error
         return null;
       }
       if (!fit.ok) return null;
-      return this.findOne({ where: { [primaryKey]: idOrOptions } } as FindOneOptions<Model>);
+      const where = lookupMapWhere([{ column: target.column, bound: fit.value }], { next: 0 });
+      return this.findOne({ where } as FindOneOptions<Model>);
     }
     return super.find(guardOptionsWhere(idOrOptions, this.getRepository().metadata));
   }
@@ -2600,9 +3047,9 @@ export default class Model extends BaseEntity {
   ): Promise<UpdateResult>;
 
   static async update(criteria: any, data: any): Promise<UpdateResult> {
-    const input = await cast(this.name, fillableGuard(data, this.fillable), this.passwordField);
     const repository = this.getRepository();
     const where = compileWriteCriteria(this, repository.metadata, criteria, "update");
+    const input = await cast(this.name, fillableGuard(data, this.fillable), this.passwordField);
     const query = repository.createQueryBuilder().update(repository.metadata.target).set(input);
     query.where(where.sql, where.parameters);
     return query.execute();
@@ -2746,6 +3193,83 @@ async function guardedDelete<T extends BaseEntity>(this: ModelClass<T>, criteria
   return query.execute();
 }
 
+/**
+ * `findByIds(ids)` (A12 #477): primitive ids for one resolved column go into one `In` condition, entity instances
+ * and id maps become OR branches over the mapped primary key columns, and ids that do not fit are left out. A non-array
+ * rejects with `TypeError`; an empty result set resolves `[]` without a query.
+ */
+async function guardedFindByIds<T extends BaseEntity>(this: ModelClass<T>, ids: any[]): Promise<T[]> {
+  const repository = this.getRepository();
+  const metadata = repository.metadata;
+  const model = this as unknown as typeof Model;
+  if (!Array.isArray(ids)) {
+    throw new TypeError(errors.findByIdsIds(metadata.targetName, ids));
+  }
+  const primitiveBounds: unknown[] = [];
+  let primitiveColumn: ColumnMetadata | undefined;
+  let primitiveResolved = false;
+  const mapEntries: LookupColumnValue[][] = [];
+  for (let index = 0; index < ids.length; index += 1) {
+    const id = ids[index];
+    if (id === null || id === undefined) continue;
+    if (isPrimitiveLookupId(id)) {
+      if (!primitiveResolved) {
+        primitiveColumn = resolvePrimaryIdColumn(model, metadata).column;
+        primitiveResolved = true;
+      }
+      let fit: ReturnType<typeof fitColumnValue>;
+      try {
+        fit = fitColumnValue(id, primitiveColumn!);
+      } catch {
+        continue;
+      }
+      if (!fit.ok) continue;
+      primitiveBounds.push(fit.value);
+      continue;
+    }
+    if (typeof id !== "object") continue;
+    const values = resolveObjectLookup(model, metadata, id as object, "findByIds");
+    if (values !== undefined) mapEntries.push(values);
+  }
+  const state: LookupParameterState = { next: 0 };
+  const branches: unknown[] = [];
+  if (primitiveBounds.length > 0 && primitiveColumn !== undefined) {
+    const condition = lookupListConditionValue(primitiveColumn, primitiveBounds, state);
+    branches.push(mergeLookupMaps({}, lookupColumnValueMap(primitiveColumn, condition)));
+  }
+  for (const values of mapEntries) {
+    branches.push(lookupMapWhere(values, state));
+  }
+  if (branches.length === 0) return [];
+  const where = branches.length === 1 ? branches[0] : branches;
+  return this.find({ where } as FindManyOptions<T>);
+}
+
+/**
+ * `findOneById(id)` (A12 #477): a primitive id names the resolved column, an entity instance uses its mapped primary
+ * key, and any other object is an id map read by the mapped primary columns only. A miss resolves `null` before any
+ * query; a key outside the primary columns in an id map rejects.
+ */
+async function guardedFindOneById<T extends BaseEntity>(this: ModelClass<T>, id: any): Promise<T | null> {
+  const repository = this.getRepository();
+  const metadata = repository.metadata;
+  const model = this as unknown as typeof Model;
+  if (id === null || id === undefined) return null;
+  let values: LookupColumnValue[] | undefined;
+  if (isPrimitiveLookupId(id)) {
+    const resolved = resolvePrimitiveLookup(model, metadata, id);
+    if (resolved === undefined) return null;
+    values = [resolved];
+  } else if (typeof id === "object") {
+    values = resolveObjectLookup(model, metadata, id as object, "findOneById");
+    if (values === undefined) return null;
+  } else {
+    return null;
+  }
+  const where = lookupMapWhere(values, { next: 0 });
+  return this.findOne({ where } as FindOneOptions<T>);
+}
+
 /** `preload(entityLike)` with a primary key that does not fit resolved `undefined` before any query (A11). */
 async function guardedPreload<T extends BaseEntity>(
   this: ModelClass<T>,
@@ -2789,5 +3313,7 @@ Object.assign(Model, {
   findOneByOrFail: guardedFindOneByOrFail,
   findAndCountBy: guardedFindAndCountBy,
   delete: guardedDelete,
+  findByIds: guardedFindByIds,
+  findOneById: guardedFindOneById,
   preload: guardedPreload,
 });
