@@ -171,30 +171,22 @@ export const isResponseBodyUsed = (response: Response, cache = readResponseCache
 };
 
 /**
- * Releases a refused Response's body: a stream or upstream fetch is cancelled. A body that is locked or already read
- * refuses cancellation (or rejects it); that failure is swallowed so it never becomes a second error.
+ * Releases the body of a Response that is not sent (refused, or a bodyless status): a stream or upstream fetch is
+ * cancelled. A stream another response is sending is left alone. Nothing here throws: a body that cannot be read or
+ * cancelled (locked, already read, a throwing getter) never replaces the caller's own diagnostic.
  */
 export const cancelResponseBody = (response: Response): void => {
-  const cache = readResponseCache(response);
-  let body: unknown;
-  if (cache) {
-    body = cache[1];
-  } else {
-    try {
-      body = response.body;
-    } catch {
-      return;
-    }
-  }
-  if (typeof body !== "object" || body === null) return;
-  const cancel = (body as { cancel?: unknown }).cancel;
-  if (typeof cancel !== "function") return;
   try {
+    const cache = readResponseCache(response);
+    const body: unknown = cache ? cache[1] : response.body;
+    if (typeof body !== "object" || body === null || isBodyStreamPassedOn(body)) return;
+    const cancel = (body as { cancel?: unknown }).cancel;
+    if (typeof cancel !== "function") return;
     const result = cancel.call(body) as PromiseLike<unknown> | undefined;
     if (result && typeof result.then === "function") {
       result.then(undefined, () => {});
     }
   } catch {
-    // A locked or already read stream cannot be cancelled: the refusal still answers its 500
+    // The refusal or the answer stands
   }
 };

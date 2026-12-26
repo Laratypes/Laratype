@@ -1,0 +1,298 @@
+// What is sent for a native Response after every middleware ran (docs/v1/http.md › Native Response): the 5xx rules, the
+// header rules of a bodyless status and of a decoded fetch() result, unsent streams and the refusal diagnostics.
+import "reflect-metadata";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { gzipSync } from "node:zlib";
+import { getRequestListener } from "@hono/node-server";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { Hono } from "hono";
+import type { Context } from "hono";
+import { Container, depsRegistry } from "@laratype/core";
+import { HTTP_APP } from "@laratype/support";
+import { defineApi, defineContract, endpoint } from "@laratype/contract";
+import { Controller, Middleware, RequestKernel, ResponseKernel, Route } from "../../src/index";
+
+const NativeResponse = globalThis.Response;
+const anything = { "~standard": { version: 1, vendor: "test", validate: (value: unknown) => ({ value }) } } as const;
+
+// Installs the adapter's lightweight Response globally, as serve() does
+getRequestListener(() => new NativeResponse(null));
+
+const bootApp = (outer?: (c: Context) => void | Promise<void>, before?: (c: Context) => void) => {
+  const container = new Container({ deps: depsRegistry });
+  const app = new Hono();
+  container.instance(HTTP_APP, app);
+  new RequestKernel(container).boot();
+  new ResponseKernel(container).boot();
+  app.use(async (c, next) => {
+    before?.(c);
+    await next();
+    await outer?.(c);
+  });
+  return app;
+};
+
+const serve = (app: Hono, make: () => Response | Promise<Response>) => {
+  Route.api(defineApi({}), (r) => [r.get("/target", () => make())]).mount(app);
+  return app;
+};
+
+const trackedStream = () => {
+  const state = { cancelled: false, pulls: 0 };
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      state.pulls += 1;
+      controller.enqueue(new TextEncoder().encode("chunk"));
+      controller.close();
+    },
+    cancel() { state.cancelled = true; },
+  }, { highWaterMark: 0 });
+  return { stream, state };
+};
+
+let errors: ReturnType<typeof vi.spyOn>;
+
+beforeEach(() => {
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  errors = vi.spyOn(console, "error").mockImplementation(() => {});
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("a returned native 5xx keeps its rules after an outer middleware", () => {
+  const make = () => new Response("down", {
+    status: 503,
+    headers: { "Content-Type": "text/plain", "Content-Disposition": "inline", "Retry-After": "5" },
+  });
+
+  it("drops the headers an outer middleware writes after next()", async () => {
+    const app = serve(bootApp((c) => {
+      c.header("Set-Cookie", "session=1; Path=/", { append: true });
+      c.header("Set-Cookie", "gone=; Max-Age=0; Path=/", { append: true });
+      c.header("ETag", '"v2"');
+      c.header("Cache-Control", "public, max-age=60");
+      c.header("X-Accel-Redirect", "/private");
+      c.header("Location", "/elsewhere");
+      c.header("Refresh", "0; url=/elsewhere");
+      c.header("X-Outer", "1");
+    }), make);
+    const response = await app.request("/target");
+    expect(response.status).toBe(503);
+    expect(response.headers.getSetCookie()).toEqual(["gone=; Max-Age=0; Path=/"]);
+    expect(response.headers.get("etag")).toBeNull();
+    expect(response.headers.get("x-accel-redirect")).toBeNull();
+    expect(response.headers.get("location")).toBeNull();
+    expect(response.headers.get("refresh")).toBeNull();
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("x-outer")).toBe("1");
+    expect(await response.text()).toBe("down");
+  });
+
+  it.each([200, 304])("puts the answer back when an outer middleware replaces it with a %i", async (status) => {
+    const app = serve(bootApp((c) => {
+      c.res = new Response(status === 304 ? null : "ok", { status, headers: { "Content-Length": "2", "Content-Encoding": "gzip" } });
+    }), make);
+    const response = await app.request("/target");
+    expect(response.status).toBe(503);
+    expect(response.headers.get("content-type")).toBe("text/plain");
+    expect(response.headers.get("content-disposition")).toBe("inline");
+    expect(response.headers.get("content-length")).toBeNull();
+    expect(response.headers.get("content-encoding")).toBeNull();
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.text()).toBe("down");
+  });
+
+  it("keeps another error status an outer middleware answers, scrubbed", async () => {
+    const app = serve(bootApp((c) => {
+      c.res = new Response("bad gateway", { status: 502, headers: { "Set-Cookie": "a=1" } });
+    }), make);
+    const response = await app.request("/target");
+    expect(response.status).toBe(502);
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(await response.text()).toBe("bad gateway");
+  });
+
+  it("leaves a native 2xx an outer middleware replaces alone", async () => {
+    const app = serve(bootApp((c) => {
+      c.res = new Response("replaced", { status: 200 });
+    }), () => new Response("original"));
+    expect(await (await app.request("/target")).text()).toBe("replaced");
+  });
+
+  it("sends a stream body and cancels the source when the client cancels it", async () => {
+    const state = { cancelled: false };
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) { controller.enqueue(new TextEncoder().encode("x")); },
+      cancel() { state.cancelled = true; },
+    });
+    const app = serve(bootApp(), () => new Response(stream, { status: 500 }));
+    const response = await app.request("/target");
+    await response.body!.cancel();
+    expect(state.cancelled).toBe(true);
+  });
+});
+
+describe("header rules hold after the context headers are merged", () => {
+  // Reads ctx.res, so Hono merges the context's store into the returned Response
+  const describingAnotherBody = (c: Context) => {
+    c.res.headers.set("Content-Length", "4");
+    c.res.headers.set("Content-Encoding", "gzip");
+  };
+
+  it.each([204, 205])("sends no Content-Length with a lightweight %i", async (status) => {
+    const app = serve(bootApp(undefined, describingAnotherBody), () => new Response(null, { status }));
+    const response = await app.request("/target");
+    expect(response.status).toBe(status);
+    expect(response.headers.get("content-length")).toBeNull();
+  });
+
+  it("sends no Content-Encoding or Content-Length with a decoded fetch() result", async () => {
+    const zipped = gzipSync("decoded text");
+    const upstream: Server = createServer((_req, res) => {
+      res.writeHead(200, { "Content-Encoding": "gzip", "Content-Length": String(zipped.length) });
+      res.end(zipped);
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+    try {
+      const url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}/`;
+      const app = serve(bootApp(undefined, describingAnotherBody), () => fetch(url));
+      const response = await app.request("/target");
+      expect(response.headers.get("content-encoding")).toBeNull();
+      expect(response.headers.get("content-length")).toBeNull();
+      expect(await response.text()).toBe("decoded text");
+    }
+    finally {
+      upstream.close();
+    }
+  });
+});
+
+describe("a stream that is not sent is cancelled", () => {
+  it.each([204, 205, 304])("cancels the stream of a lightweight %i", async (status) => {
+    const { stream, state } = trackedStream();
+    const app = serve(bootApp(), () => new Response(stream, { status }));
+    const response = await app.request("/target");
+    expect(response.status).toBe(status);
+    expect(state.cancelled).toBe(true);
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it("cancels the stream of a Response refused for its status", async () => {
+    const { stream, state } = trackedStream();
+    const app = serve(bootApp(), () => new Response(stream, { status: 999 }));
+    expect((await app.request("/target")).status).toBe(500);
+    expect(state.cancelled).toBe(true);
+    expect(errors).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([204, 999])("causes no second error for a locked stream at %i", async (status) => {
+    const { stream } = trackedStream();
+    stream.getReader();
+    const app = serve(bootApp(), () => new Response(stream, { status }));
+    expect((await app.request("/target")).status).toBe(500);
+    expect(errors).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not cancel a stream another response is sending", async () => {
+    const { stream, state } = trackedStream();
+    let status = 200;
+    const app = serve(bootApp(), () => new Response(stream, { status }));
+    const first = await app.request("/target");
+    status = 999;
+    expect((await app.request("/target")).status).toBe(500);
+    expect(state.cancelled).toBe(false);
+    expect(await first.text()).toBe("chunk");
+  });
+});
+
+describe("a refusal keeps its own diagnostic", () => {
+  it("when reading the refused body throws", async () => {
+    const contract = defineContract()({ index: endpoint.get("/").response(anything) });
+    class Refused extends Controller {
+      index() {
+        const response = new NativeResponse("x");
+        Object.defineProperty(response, "body", {
+          value: { get cancel(): never { throw new Error("unreadable body"); } },
+        });
+        return response;
+      }
+    }
+    const app = bootApp();
+    Route.api(defineApi({ target: { contract, path: "/api/target", scopes: [] } }), (r) => [
+      r.contract(contract, Refused),
+    ]).mount(app);
+    expect((await app.request("/api/target")).status).toBe(500);
+    expect(errors).toHaveBeenCalledTimes(1);
+    expect(String(errors.mock.calls[0]![0])).toContain("a contract route cannot answer with a native Response");
+  });
+});
+
+describe("a contract middleware's answer before the handler step completed", () => {
+  const contract = defineContract()({ index: endpoint.get("/").response(anything) });
+  const run = async (inner: new () => Middleware) => {
+    let finish!: () => void;
+    const done = new Promise<void>((resolve) => { finish = resolve; });
+    class Slow extends Controller {
+      async index() {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        finish();
+        return { ok: true };
+      }
+    }
+    class Outer extends Middleware {
+      async handle(request: never, _res: never, next: (arg: unknown) => Promise<unknown>) {
+        const answer = await next(request);
+        await done;
+        return answer;
+      }
+    }
+    const app = bootApp();
+    Route.api(defineApi({ target: { contract, path: "/api/target", scopes: [] } }), (r) => [
+      r.middleware(Outer as never, inner as never).contract(contract, Slow),
+    ]).mount(app);
+    return app.request("/api/target");
+  };
+
+  it("is sent even when the handler completes while an outer middleware still runs", async () => {
+    class Timeout extends Middleware {
+      handle(request: never, _res: never, next: (arg: unknown) => Promise<unknown>) {
+        return Promise.race([next(request), Promise.resolve(new Response("gateway timeout", { status: 504 }))]);
+      }
+    }
+    const response = await run(Timeout);
+    expect(response.status).toBe(504);
+    expect(await response.text()).toBe("gateway timeout");
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it("is refused when the middleware answers after the handler step completed", async () => {
+    class Late extends Middleware {
+      async handle(request: never, _res: never, next: (arg: unknown) => Promise<unknown>) {
+        await next(request);
+        return new Response("late", { status: 401 });
+      }
+    }
+    expect((await run(Late)).status).toBe(500);
+  });
+});
+
+describe("headers for one request are set on the context", () => {
+  it("do not stay on a Response kept in a constant", async () => {
+    const constant = new Response(null, { status: 204 });
+    let count = 0;
+    class Cookie extends Middleware {
+      async handle(request: never, _res: never, next: (arg: unknown) => Promise<unknown>) {
+        const answer = await next(request);
+        count += 1;
+        return answer;
+      }
+    }
+    const app = bootApp((c) => { c.header("Set-Cookie", `n=${count}`, { append: true }); });
+    Route.api(defineApi({}), (r) => [r.middleware(Cookie as never).get("/target", () => constant)]).mount(app);
+    expect((await app.request("/target")).headers.getSetCookie()).toEqual(["n=1"]);
+    expect((await app.request("/target")).headers.getSetCookie()).toEqual(["n=2"]);
+  });
+});
