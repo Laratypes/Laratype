@@ -80,11 +80,11 @@ const splitRouteSegments = (path: string): string[] => {
   return segments;
 };
 
-/** A param segment's name and regex text, without its trailing optional `?`; undefined when the segment is not a param. */
+/** A param segment's name and regex text; undefined when the segment is not a complete param. */
 const parseRouteParam = (segment: string): { readonly name: string; readonly regex: string | undefined } | undefined => {
-  const text = segment.endsWith("?") ? segment.slice(0, -1) : segment;
-  if (!text.startsWith(":")) return undefined;
-  const rest = text.slice(1);
+  if (!segment.startsWith(":")) return undefined;
+  const rest = segment.slice(1);
+  if (rest === "") return undefined;
   const brace = rest.indexOf("{");
   if (brace === -1) return /^[^{}]+$/.test(rest) ? { name: rest, regex: undefined } : undefined;
   const name = rest.slice(0, brace);
@@ -182,28 +182,65 @@ const plainSegmentIssue = (segment: string): string | undefined => {
   return `the segment ${JSON.stringify(segment)} contains ${JSON.stringify(match[0])}; a literal segment of a route path with a param or wildcard must not contain "|", "{", "}", "?", or "#" or "@" followed by a digit`;
 };
 
+/** Characters a literal segment must not contain directly after a regex param. */
+const AFTER_REGEX_LITERAL = "()[]\\+^$";
+
+/** Refuses a literal with regex punctuation directly after a regex param. */
+const afterRegexLiteralIssue = (segment: string): string | undefined => {
+  for (const char of segment) {
+    if (AFTER_REGEX_LITERAL.includes(char)) {
+      return `the segment ${JSON.stringify(segment)} contains ${JSON.stringify(char)}; a literal segment directly after a regex param must not contain "(", ")", "[", "]", "\\", "+", "^" or "$"`;
+    }
+  }
+  return undefined;
+};
+
 /**
- * Why a route path is refused, or `undefined`: a param regex is checked for refused text or for not being a valid regex
- * by itself, and a plain segment of a path with a param or wildcard for text that is refused. Shared by `checkPath` and
- * `@laratype/http` for ad-hoc and 0.5 routes.
+ * Why a route path is refused, or `undefined`: a path whose raw text contains `/:` or `*` is checked for an unbalanced
+ * brace, a colon segment that is not a complete param, a refused param regex, and refused plain segment text. Shared by
+ * `checkPath` and `@laratype/http` for ad-hoc and 0.5 routes.
  * @internal
  */
 export const routePathIssue = (path: string): string | undefined => {
+  if (!path.includes("/:") && !path.includes("*")) return undefined;
+  const opens: number[] = [];
+  for (let index = 0; index < path.length; index++) {
+    const char = path[index];
+    if (char === "{") opens.push(index);
+    else if (char === "}") {
+      if (opens.length === 0) return 'the path has an unbalanced "}"';
+      opens.pop();
+    }
+  }
+  if (opens.length > 0) return 'the path has an unbalanced "{"';
   const segments = splitRouteSegments(path);
-  const parsed = segments.map((segment) => ({ segment, param: parseRouteParam(segment) }));
-  const hasParam = parsed.some((item) => item.param !== undefined);
-  const hasWildcard = segments.some((segment) => segment.includes("*"));
-  if (!hasParam && !hasWildcard) return undefined;
-  for (const { segment, param } of parsed) {
+  const optionalPath = path.endsWith("?");
+  const parsed = segments.map((segment) => {
+    const text = optionalPath && segment.includes(":") && segment.endsWith("?") ? segment.slice(0, -1) : segment;
+    return { segment, param: parseRouteParam(text) };
+  });
+  for (let index = 0; index < parsed.length; index++) {
+    const { segment, param } = parsed[index]!;
     if (param !== undefined) {
       if (param.regex === undefined) continue;
+      if (optionalPath && param.regex.includes("/")) {
+        return `param ${JSON.stringify(param.name)}: the regex ${JSON.stringify(param.regex)} contains "/", which a param regex must not contain when the path ends with "?"`;
+      }
       const issue = paramRegexIssue(param.regex);
       if (issue !== undefined) return `param ${JSON.stringify(param.name)}: ${issue}`;
       continue;
     }
+    if (segment.startsWith(":")) {
+      return `the segment ${JSON.stringify(segment)} is not a complete param; write ":name" or ":name{regex}" (a trailing "?" is optional only when the path ends with "?")`;
+    }
     if (segment === "*") continue;
     const issue = plainSegmentIssue(segment);
     if (issue !== undefined) return issue;
+    const previous = parsed[index - 1];
+    if (previous?.param?.regex !== undefined) {
+      const afterIssue = afterRegexLiteralIssue(segment);
+      if (afterIssue !== undefined) return afterIssue;
+    }
   }
   return undefined;
 };

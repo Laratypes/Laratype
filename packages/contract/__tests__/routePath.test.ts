@@ -64,7 +64,7 @@ describe('route path check', () => {
     }
   })
 
-  it('refuses a leading "(?" group other than "(?:" whose closing ")" ends the pattern, and accepts the lookarounds that work today', () => {
+  it('refuses a leading "(?" group other than "(?:" whose closing ")" ends the pattern, and accepts the lookarounds the rule allows', () => {
     for (const pattern of ['(?=a)', '(?!a)', '(?<=a)', '(?<!a)']) {
       endpointRefuses(
         `/x/:p{${pattern}}`,
@@ -91,17 +91,12 @@ describe('route path check', () => {
 
   it('refuses a brace that is not a quantifier and a "/" after a quantifier brace', () => {
     for (const pattern of [
-      String.raw`a}b`,
       String.raw`a{b}`,
-      String.raw`[{]`,
-      String.raw`\{`,
-      String.raw`\}`,
+      String.raw`[{}]`,
       String.raw`\{2\}`,
       String.raw`\p{L}`,
       String.raw`\u{41}`,
       String.raw`a{{2}}`,
-      String.raw`a{2`,
-      String.raw`a}`,
     ]) {
       expect(() => get(`/x/:p{${pattern}}`), pattern).toThrow(/param "p": the regex .* has a brace .* that is not a quantifier/)
     }
@@ -125,7 +120,6 @@ describe('route path check', () => {
     for (const [path, segment, token] of [
       ['/api/:id/a|b', 'a|b', '|'],
       ['/api/:id/a{b}', 'a{b}', '{'],
-      ['/api/:id/a}b', 'a}b', '}'],
       ['/api/:id/a?b', 'a?b', '?'],
       ['/api/:id/a#0b', 'a#0b', '#0'],
       ['/api/:id/a@1b', 'a@1b', '@1'],
@@ -141,13 +135,96 @@ describe('route path check', () => {
       expect(() => get(path), path).not.toThrow()
     }
     // A path with no param and no wildcard is not checked
-    for (const path of ['/a|b', '/a{b}', '/a}b', '/a?b', '/a#0b', '/a@1b', '/:a}b']) {
+    for (const path of ['/a|b', '/a{b}', '/a}b', '/a?b', '/a#0b', '/a@1b']) {
       expect(() => get(path), path).not.toThrow()
     }
   })
 
   it('checks optional param forms without refusing the ? of a param', () => {
-    for (const path of ['/x/:id?', '/x/:first?/:id', '/x/:first?/fixed/:last?', '/x/:id{[0-9]+}?', '/x/:id?/details']) {
+    for (const path of [
+      '/x/:id?',
+      '/x/:first?/:id',
+      '/x/:first?/fixed/:last?',
+      '/x/:id{[0-9]+}?',
+      '/x/:id?/details',
+      '/mixed/:first?/:post/:last?',
+    ]) {
+      expect(() => get(path), path).not.toThrow()
+    }
+    endpointRefuses(
+      '/api/c/:p{a|admin}?/y',
+      'the segment ":p{a|admin}?" is not a complete param; write ":name" or ":name{regex}" (a trailing "?" is optional only when the path ends with "?")',
+    )
+    endpointRefuses(
+      '/api/c/:p{[0-9]+}?/y',
+      'the segment ":p{[0-9]+}?" is not a complete param; write ":name" or ":name{regex}" (a trailing "?" is optional only when the path ends with "?")',
+    )
+    endpointRefuses(
+      '/x/:p{[^/]+}?',
+      'param "p": the regex "[^/]+" contains "/", which a param regex must not contain when the path ends with "?"',
+    )
+    endpointRefuses(
+      '/x/:p{a/b}?',
+      'param "p": the regex "a/b" contains "/", which a param regex must not contain when the path ends with "?"',
+    )
+    // A path not ending in "?" keeps a plain :name? name and accepts a regex with "/"
+    expect(() => get('/x/:p{a/b}')).not.toThrow()
+  })
+
+  it('refuses a segment that starts with ":" and is not a complete param in a dynamic path', () => {
+    for (const path of [
+      '/api/c/:ext{x}|admin',
+      '/api/c/:{x}|admin',
+      '/api/c/:x{a}(?:)|.',
+      '/api/c/:{(}.',
+      '/api/c/:',
+      '/x/:p{a}?/y',
+    ]) {
+      expect(() => get(path), path).toThrow(/the segment ":[^"]*" is not a complete param/)
+    }
+    for (const path of ['/api/:id', '/api/:id{[0-9]+}', '/api/:id?', '/api/:id?/details', '/api/:id/a:b']) {
+      expect(() => get(path), path).not.toThrow()
+    }
+  })
+
+  it('refuses an unbalanced brace anywhere in a path with a param or wildcard', () => {
+    for (const [path, token] of [
+      ['/api/c/:p{)/{}', '{'],
+      ['/api/:id/a}b', '}'],
+      ['/api/:id/a{b', '{'],
+      ['/api/:id/{', '{'],
+      ['/x/:p{a}b}', '}'],
+      ['/x/:p{a{2}', '{'],
+      ['/x/:p{a}}', '}'],
+      ['/:a}b', '}'],
+      ['/files/{/*', '{'],
+    ] as const) {
+      endpointRefuses(path, `the path has an unbalanced ${JSON.stringify(token)}`)
+    }
+    // Balanced inner braces are then checked by the regex rule, not as unbalanced
+    for (const path of ['/x/:p{a{b}}', '/x/:p{[{}]}']) {
+      expect(() => get(path), path).toThrow(/has a brace .* that is not a quantifier/)
+    }
+    for (const path of ['/x/:p{[0-9]{2,4}}', '/x/:p{a{2}}', '/x/:p{a/b{2}}']) {
+      expect(() => get(path), path).not.toThrow()
+    }
+  })
+
+  it('refuses a literal with regex punctuation directly after a regex param', () => {
+    for (const token of ['(', ')', '[', ']', '\\', '+', '^', '$']) {
+      const path = `/api/u/:id{[0-9]+}/${token}draft`
+      endpointRefuses(
+        path,
+        `the segment ${JSON.stringify(`${token}draft`)} contains ${JSON.stringify(token)}; a literal segment directly after a regex param must not contain "(", ")", "[", "]", "\\", "+", "^" or "$"`,
+      )
+    }
+    for (const path of [
+      '/api/u/:id{[0-9]+}/v1.0',
+      '/api/u/:id{[0-9]+}/draft',
+      '/api/u/:id/(draft',
+      '/api/u/:id{[0-9]+}/*',
+      '/api/u/:id{[0-9]+}/:other',
+    ]) {
       expect(() => get(path), path).not.toThrow()
     }
   })
@@ -166,7 +243,8 @@ describe('route path check', () => {
     )
     // A path without a param or wildcard is not checked
     expect(entry('/api/a|b')).not.toThrow()
-    expect(entry('/x/:a}b')).not.toThrow()
+    expect(entry('/api/a}b')).not.toThrow()
+    expect(entry('/x/:a}b')).toThrow('[@laratype/contract] defineApi: "users": route "/x/:a}b": the path has an unbalanced "}"')
   })
 
   it('re-checks a forged endpoint path on the walk', () => {

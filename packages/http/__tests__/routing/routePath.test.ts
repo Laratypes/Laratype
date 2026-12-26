@@ -126,7 +126,7 @@ describe('route path refusal', () => {
     ).not.toThrow()
   })
 
-  it('accepts the ? forms of a param that work today', () => {
+  it('accepts the ? forms of a param accepted by the rule', () => {
     expect(() => endpoint.get('/x/:id?')).not.toThrow()
     expect(() => endpoint.get('/x/:id{[0-9]+}?')).not.toThrow()
     expect(() =>
@@ -138,6 +138,72 @@ describe('route path refusal', () => {
         apps: app,
       } as never),
     ).not.toThrow()
+  })
+
+  it('refuses a mid-path ? after a regex and a regex with "/" when the path ends with ?', () => {
+    const incomplete = (path: string) =>
+      `[@laratype/http] Route.api: r.get('${path}'): the segment ${JSON.stringify(path.split('/')[3])} is not a complete param; write ":name" or ":name{regex}" (a trailing "?" is optional only when the path ends with "?")`
+    for (const path of ['/api/c/:p{a|admin}?/y', '/api/c/:p{[0-9]+}?/y']) {
+      expect(() =>
+        Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get(path, () => 'ok')]),
+      ).toThrow(incomplete(path))
+    }
+    for (const pattern of ['[^/]+', 'a/b']) {
+      const path = `/x/:p{${pattern}}?`
+      expect(() => endpoint.get(path as `/${string}`)).toThrow(
+        `[@laratype/contract] endpoint.get(): route ${JSON.stringify(path)}: param "p": the regex ${JSON.stringify(pattern)} contains "/", which a param regex must not contain when the path ends with "?"`,
+      )
+      expect(() =>
+        Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get(path, () => 'ok')]),
+      ).toThrow(
+        `[@laratype/http] Route.api: r.get('${path}'): param "p": the regex ${JSON.stringify(pattern)} contains "/", which a param regex must not contain when the path ends with "?"`,
+      )
+    }
+  })
+
+  it('refuses an incomplete colon segment and an unbalanced brace in an ad-hoc or 0.5 path', () => {
+    for (const path of ['/api/c/:ext{x}|admin', '/api/c/:{x}|admin', '/api/c/:', '/api/c/:x{a}(?:)|.']) {
+      const segment = path.split('/')[3]!
+      expect(() =>
+        Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get(path, () => 'ok')]),
+      ).toThrow(
+        `[@laratype/http] Route.api: r.get('${path}'): the segment ${JSON.stringify(segment)} is not a complete param; write ":name" or ":name{regex}" (a trailing "?" is optional only when the path ends with "?")`,
+      )
+    }
+    const app = new Hono()
+    for (const [suffix, token] of [
+      ['/:a}b', '}'],
+      ['/{/*', '{'],
+    ] as const) {
+      const path = `/api${suffix}`
+      expect(() =>
+        Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get(path, () => 'ok')]),
+      ).toThrow(`[@laratype/http] Route.api: r.get('${path}'): the path has an unbalanced ${JSON.stringify(token)}`)
+      expect(() =>
+        defineRouteGroup(
+          '/api',
+          { path: suffix, method: 'get', controller: [LegacyController, 'show'] } as never,
+          { apps: app } as never,
+        ),
+      ).toThrow(`[@laratype/http] route GET ${JSON.stringify(path)}: the path has an unbalanced ${JSON.stringify(token)}`)
+    }
+  })
+
+  it('refuses regex punctuation in a literal directly after a regex param', () => {
+    for (const token of ['(', ')', '[', ']', '\\', '+', '^', '$']) {
+      const segment = `${token}draft`
+      const path = `/api/u/:id{[0-9]+}/${segment}`
+      expect(() =>
+        Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get(path, () => 'ok')]),
+      ).toThrow(
+        `[@laratype/http] Route.api: r.get('${path}'): the segment ${JSON.stringify(segment)} contains ${JSON.stringify(token)}; a literal segment directly after a regex param must not contain "(", ")", "[", "]", "\\", "+", "^" or "$"`,
+      )
+    }
+    for (const path of ['/api/u/:id{[0-9]+}/v1.0', '/api/u/:id{[0-9]+}/draft', '/api/u/:id{[0-9]+}/*']) {
+      expect(() =>
+        Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get(path, () => 'ok')]),
+      ).not.toThrow()
+    }
   })
 })
 
@@ -434,6 +500,90 @@ describe('seeded route matching property (both routers)', () => {
       }
       expect(booted, `${routerName} booted apps`).toBeGreaterThan(0)
       expect(checked, `${routerName} checked requests`).toBe(propertyCases)
+    })
+  }
+})
+
+const rawAlphabet = ':{}()[]|?*+.\\/#@^$0123456789abcdefghijklmnopqrstuvwxyz'
+
+const randomRawText = (rng: () => number, min: number, max: number) => {
+  const length = min + Math.floor(rng() * (max - min + 1))
+  let text = ''
+  for (let index = 0; index < length; index++) text += rawAlphabet[Math.floor(rng() * rawAlphabet.length)]
+  return text
+}
+
+const rawLettersAndDigits = '0123456789abcdefghijklmnopqrstuvwxyz'
+const randomWord = (rng: () => number, min: number, max: number) => {
+  const length = min + Math.floor(rng() * (max - min + 1))
+  let text = ''
+  for (let index = 0; index < length; index++) {
+    text += rawLettersAndDigits[Math.floor(rng() * rawLettersAndDigits.length)]
+  }
+  return text
+}
+
+const generateRawRoutePath = (rng: () => number) => {
+  const kind = Math.floor(rng() * 4)
+  if (kind === 0) {
+    const count = 1 + Math.floor(rng() * 3)
+    const segments: string[] = []
+    for (let index = 0; index < count; index++) {
+      const body = randomRawText(rng, 0, 7)
+      segments.push(rng() < 0.5 ? `:${body}` : body === '' ? randomRawText(rng, 1, 6) : body)
+    }
+    return `/api/${segments.join('/')}`
+  }
+  if (kind === 1) {
+    // raw path ends with "?": optional param segments before the end too
+    return `/api/:${randomWord(rng, 1, 3)}?/${randomRawText(rng, 0, 4)}/:${randomWord(rng, 1, 3)}?`
+  }
+  if (kind === 2) {
+    // raw path does not end with "?": plain :name? and :name{regex}? both generated
+    const name = randomWord(rng, 1, 3)
+    const optional = rng() < 0.5 ? `:${name}?` : `:${name}{${randomRawText(rng, 0, 4)}}?`
+    return `/api/${optional}/${randomRawText(rng, 0, 4)}/${randomWord(rng, 1, 3)}`
+  }
+  // raw path ends with "?": a param regex contains "/"
+  return `/api/:${randomWord(rng, 1, 3)}{${randomRawText(rng, 0, 3)}/${randomRawText(rng, 0, 3)}}?`
+}
+
+describe('seeded raw route path property (both routers)', () => {
+  for (const [routerName, makeApp] of [
+    ['SmartRouter', () => new Hono()],
+    ['TrieRouter', () => new Hono({ router: new TrieRouter() })],
+  ] as const) {
+    it(`accepted paths keep each route reachable (${routerName}, ${propertyCases} cases)`, async () => {
+      const rng = random(propertySeed ^ 0x5a17)
+      let booted = 0
+      let skipped = 0
+      for (let testCase = 0; testCase < propertyCases; testCase++) {
+        const path = generateRawRoutePath(rng)
+        const app = makeApp()
+        let routes
+        try {
+          routes = Route.api(pingTree, (r) => [
+            r.contract(ping, PingController as never),
+            r.get('/api/sibling', () => ({ route: 'sibling' })),
+            r.get('/api/force/:x{.*}', () => ({ route: 'force' })),
+            r.get(path, () => ({ route: 'candidate' })),
+          ])
+        } catch (error) {
+          if (error instanceof Error && error.message.startsWith('[@laratype/http]')) {
+            skipped++
+            continue
+          }
+          throw error
+        }
+        routes.mount(app)
+        const sibling = await app.request('/api/sibling')
+        expect(sibling.status, `${routerName} ${path}`).toBe(200)
+        expect(await sibling.json(), `${routerName} ${path}`).toEqual({ route: 'sibling' })
+        for (const probe of ['/api/a', '/api/0']) await app.request(probe)
+        booted++
+      }
+      expect(booted, `${routerName} booted apps`).toBeGreaterThan(0)
+      expect(booted + skipped, `${routerName} cases`).toBe(propertyCases)
     })
   }
 })

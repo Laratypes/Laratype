@@ -337,11 +337,11 @@ describe('the same-route check (H37 #322)', () => {
     const nestedApi = defineApi({ n: { contract: nested, path: '/api/users', scopes: [] } })
     expect(() =>
       Route.api(nestedApi, (r) => [r.contract(nested, OkController), r.get('/api/users/:x{\\{}/me', () => 'shadowed')]),
-    ).toThrow(/param "x": the regex .* has a brace .* that is not a quantifier/)
+    ).toThrow(/the path has an unbalanced "\{"/)
     const cls = defineContract()({ show: endpoint.get('/:a/:b').response(anything) })
     const clsApi = defineApi({ c: { contract: cls, path: '/api/users', scopes: [] } })
     expect(() => Route.api(clsApi, (r) => [r.contract(cls, OkController), r.get('/api/users/:x{[}]}/me', () => 'shadowed')])).toThrow(
-      /param "x": the regex .* has a brace .* that is not a quantifier/,
+      /the path has an unbalanced "\}"/,
     )
     // A `/` inside a group stays in its segment, and spansSegments still reads the pattern as spanning
     const grouped = defineContract()({ show: endpoint.get('/:x/:y').response(anything) })
