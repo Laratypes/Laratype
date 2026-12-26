@@ -37,7 +37,8 @@ const _createNestedRoute = (
       policies.push(router.can);
     }
 
-    const routePath = normalizePath(`${path}${router.path}`);
+    const rawPath = normalizePath(`${path}${router.path}`);
+    const routePath = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
     const issue = routePathIssue(routePath);
     if (issue !== undefined) {
       throw new TypeError(`[@laratype/http] route ${router.method.toUpperCase()} ${JSON.stringify(routePath)}: ${issue}`);

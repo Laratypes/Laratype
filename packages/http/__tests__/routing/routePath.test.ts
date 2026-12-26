@@ -34,12 +34,21 @@ class LegacyController extends Controller {
 const ping = defineContract()({ index: endpoint.get('/').response(anything) })
 const pingTree = defineApi({ ping: { contract: ping, path: '/api/ping', scopes: [] } })
 
+const LITERAL_REFUSED =
+  'a literal segment of a checked route path must not contain "\\", "^", "$", "+", "(", ")", "[", "]", "{", "}", "|", "?", "*", or "#" or "@" followed by a digit, or ":" when the path has a param or a wildcard'
+const literalRefused = (segment: string, token: string) =>
+  `the segment ${JSON.stringify(segment)} contains ${JSON.stringify(token)}; ${LITERAL_REFUSED}${
+    token === ':' ? `; write ${JSON.stringify(segment.replaceAll(':', '/'))} instead` : ''
+  }`
+const dollarRefused = (pattern: string) =>
+  `the regex ${JSON.stringify(pattern)} contains "$"; a param regex always matches the whole segment, so "$" is not needed; write "\\x24" for a literal dollar`
+
 describe('route path refusal', () => {
   it('refuses a bad endpoint param regex at endpoint definition', () => {
-    const path = String.raw`/x/:p{[\.*$]}`
-    const pattern = String.raw`[\.*$]`
+    const path = String.raw`/api/p/:a{[\.$'*$]}`
+    const pattern = String.raw`[\.$'*$]`
     expect(() => endpoint.get(path as `/${string}`)).toThrow(
-      `[@laratype/contract] endpoint.get(): route ${JSON.stringify(path)}: param "p": the regex ${JSON.stringify(pattern)} contains ".*$"; a param regex must not contain "#" or "@" followed by a digit, or ".*$"`,
+      `[@laratype/contract] endpoint.get(): route ${JSON.stringify(path)}: param "a": ${dollarRefused(pattern)}`,
     )
   })
 
@@ -48,7 +57,7 @@ describe('route path refusal', () => {
     const path = String.raw`/api/:base{[\.*$]}/users`
     const pattern = String.raw`[\.*$]`
     expect(() => defineApi({ users: { contract, path, scopes: [] } } as never)).toThrow(
-      `[@laratype/contract] defineApi: "users": route ${JSON.stringify(path)}: param "base": the regex ${JSON.stringify(pattern)} contains ".*$"; a param regex must not contain "#" or "@" followed by a digit, or ".*$"`,
+      `[@laratype/contract] defineApi: "users": route ${JSON.stringify(path)}: param "base": ${dollarRefused(pattern)}`,
     )
   })
 
@@ -56,28 +65,24 @@ describe('route path refusal', () => {
     const contract = defineContract()({ show: endpoint.get('/a|b').response(anything) })
     const tree = defineApi({ users: { contract, path: '/api/:base', scopes: [] } })
     expect(() => Route.api(tree, (r) => [r.contract(contract, ShowController as never)])).toThrow(
-      '[@laratype/http] Route.api: users.show (GET /api/:base/a|b): the segment "a|b" contains "|"; a literal segment of a route path with a param or wildcard must not contain "|", "{", "}", "?", or "#" or "@" followed by a digit',
+      `[@laratype/http] Route.api: users.show (GET /api/:base/a|b): ${literalRefused('a|b', '|')}`,
     )
   })
 
   it('refuses a bad ad-hoc param regex and a bad plain segment at Route.api', () => {
-    const path = String.raw`/api/v/:p{[\.*$]}`
-    const pattern = String.raw`[\.*$]`
+    const path = String.raw`/api/p/:a{[\.$'*$]}`
+    const pattern = String.raw`[\.$'*$]`
     expect(() =>
       Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get(path, () => 'bad')]),
-    ).toThrow(
-      `[@laratype/http] Route.api: r.get('${path}'): param "p": the regex ${JSON.stringify(pattern)} contains ".*$"; a param regex must not contain "#" or "@" followed by a digit, or ".*$"`,
-    )
+    ).toThrow(`[@laratype/http] Route.api: r.get('${path}'): param "a": ${dollarRefused(pattern)}`)
     expect(() =>
       Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get('/api/a|b/:id', () => 'bad')]),
-    ).toThrow(
-      '[@laratype/http] Route.api: r.get(\'/api/a|b/:id\'): the segment "a|b" contains "|"; a literal segment of a route path with a param or wildcard must not contain "|", "{", "}", "?", or "#" or "@" followed by a digit',
-    )
+    ).toThrow(`[@laratype/http] Route.api: r.get('/api/a|b/:id'): ${literalRefused('a|b', '|')}`)
   })
 
   it('refuses a bad 0.5 route path at registration, on the full joined path with its prefix', () => {
-    const pattern = String.raw`[\.*$]`
-    const path = String.raw`/v/:p{[\.*$]}`
+    const pattern = String.raw`[\.$'*$]`
+    const path = String.raw`/v/:a{[\.$'*$]}`
     const app = new Hono()
     expect(() =>
       defineRouteGroup(
@@ -86,7 +91,7 @@ describe('route path refusal', () => {
         { apps: app } as never,
       ),
     ).toThrow(
-      `[@laratype/http] route GET ${JSON.stringify(`/api${path}`)}: param "p": the regex ${JSON.stringify(pattern)} contains ".*$"; a param regex must not contain "#" or "@" followed by a digit, or ".*$"`,
+      `[@laratype/http] route GET ${JSON.stringify(`/api${path}`)}: param "a": ${dollarRefused(pattern)}`,
     )
     const basePattern = String.raw`[\.*$]`
     const basePath = String.raw`/:base{[\.*$]}`
@@ -100,7 +105,7 @@ describe('route path refusal', () => {
         { apps: app } as never,
       ),
     ).toThrow(
-      `[@laratype/http] route GET ${JSON.stringify(`/api${basePath}/users`)}: param "base": the regex ${JSON.stringify(basePattern)} contains ".*$"; a param regex must not contain "#" or "@" followed by a digit, or ".*$"`,
+      `[@laratype/http] route GET ${JSON.stringify(`/api${basePath}/users`)}: param "base": ${dollarRefused(basePattern)}`,
     )
     expect(() =>
       defineRouteGroup(
@@ -108,8 +113,75 @@ describe('route path refusal', () => {
         { path: '/users/:id', method: 'get', controller: [LegacyController, 'show'] } as never,
         { apps: app } as never,
       ),
+    ).toThrow(`[@laratype/http] route GET "/api/a|b/users/:id": ${literalRefused('a|b', '|')}`)
+  })
+
+  it('refuses the named paths at Route.api ad-hoc, Route.api contract full path and 0.5 registration', () => {
+    const paths: Array<[path: string, detail: string]> = [
+      [String.raw`/api/p/:a{[\.$'*$]}`, `param "a": ${dollarRefused(String.raw`[\.$'*$]`)}`],
+      [String.raw`/api/r/:c{z\.$'*$}`, `param "c": ${dollarRefused(String.raw`z\.$'*$`)}`],
+      ['/u/:id{[0-9]+}//(draft/:z?', literalRefused('(draft', '(')],
+      ['/:id{[0-9]+}/a**', literalRefused('a**', '*')],
+      ['/api/:id/posts:publish', literalRefused('posts:publish', ':')],
+      ['/api/:id/a#0b', literalRefused('a#0b', '#0')],
+      ['/api/:id/a@1b', literalRefused('a@1b', '@1')],
+      ['/api/:id/a{b}', literalRefused('a{b}', '{')],
+      ['/api/:id/a)b', literalRefused('a)b', ')')],
+    ]
+    const app = new Hono()
+    for (const [path, detail] of paths) {
+      expect(() =>
+        Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get(path, () => 'bad')]),
+      ).toThrow(`[@laratype/http] Route.api: r.get('${path}'): ${detail}`)
+      expect(() =>
+        defineRouteGroup('', { path, method: 'get', controller: [LegacyController, 'show'] } as never, {
+          apps: app,
+        } as never),
+      ).toThrow(`[@laratype/http] route GET ${JSON.stringify(path.replaceAll('//', '/'))}: ${detail}`)
+    }
+    // The same paths on a contract route's endpoint and api.base prefix are refused earlier, at definition.
+    expect(() => endpoint.get(String.raw`/api/r/:c{z\.$'*$}` as `/${string}`)).toThrow(
+      `param "c": ${dollarRefused(String.raw`z\.$'*$`)}`,
+    )
+    for (const [path, detail] of [
+      ['/api/:id/posts:publish', literalRefused('posts:publish', ':')],
+      ['/api/:id/a**', literalRefused('a**', '*')],
+      ['/api/:id/a)b', literalRefused('a)b', ')')],
+    ] as const) {
+      expect(() => defineRouteGroup('', { path, method: 'get', controller: [LegacyController, 'show'] } as never, { apps: app } as never)).toThrow(
+        `[@laratype/http] route GET ${JSON.stringify(path)}: ${detail}`,
+      )
+    }
+    const contract = defineContract()({ show: endpoint.get('/a|b').response(anything) })
+    const tree = defineApi({ users: { contract, path: '/api/:base{[0-9]+}', scopes: [] } })
+    expect(() => Route.api(tree, (r) => [r.contract(contract, ShowController as never)])).toThrow(
+      `[@laratype/http] Route.api: users.show (GET /api/:base{[0-9]+}/a|b): ${literalRefused('a|b', '|')}`,
+    )
+    const colonContract = defineContract()({ show: endpoint.get('/posts:publish').response(anything) })
+    const colonTree = defineApi({ posts: { contract: colonContract, path: '/api/:base', scopes: [] } })
+    expect(() => Route.api(colonTree, (r) => [r.contract(colonContract, ShowController as never)])).toThrow(
+      `[@laratype/http] Route.api: posts.show (GET /api/:base/posts:publish): ${literalRefused('posts:publish', ':')}`,
+    )
+  })
+
+  it('checks the leading slash of a 0.5 route path as registered', () => {
+    const app = new Hono()
+    expect(() =>
+      defineRouteGroup('', { path: ':a{)}', method: 'get', controller: [LegacyController, 'show'] } as never, {
+        apps: app,
+      } as never),
+    ).toThrow('[@laratype/http] route GET "/:a{)}": param "a": the regex ")" is not a valid regular expression by itself')
+    expect(() =>
+      defineRouteGroup('', { path: ':id/a|b', method: 'get', controller: [LegacyController, 'show'] } as never, {
+        apps: app,
+      } as never),
+    ).toThrow(`[@laratype/http] route GET "/:id/a|b": ${literalRefused('a|b', '|')}`)
+    expect(() =>
+      defineRouteGroup('', { path: ':a#0', method: 'get', controller: [LegacyController, 'show'] } as never, {
+        apps: app,
+      } as never),
     ).toThrow(
-      '[@laratype/http] route GET "/api/a|b/users/:id": the segment "a|b" contains "|"; a literal segment of a route path with a param or wildcard must not contain "|", "{", "}", "?", or "#" or "@" followed by a digit',
+      '[@laratype/http] route GET "/:a#0": param "a#0": the name contains "#0"; a param name must not contain "#" or "@" followed by a digit',
     )
   })
 
@@ -189,21 +261,72 @@ describe('route path refusal', () => {
     }
   })
 
-  it('refuses regex punctuation in a literal directly after a regex param', () => {
-    for (const token of ['(', ')', '[', ']', '\\', '+', '^', '$']) {
-      const segment = `${token}draft`
-      const path = `/api/u/:id{[0-9]+}/${segment}`
-      expect(() =>
-        Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get(path, () => 'ok')]),
-      ).toThrow(
-        `[@laratype/http] Route.api: r.get('${path}'): the segment ${JSON.stringify(segment)} contains ${JSON.stringify(token)}; a literal segment directly after a regex param must not contain "(", ")", "[", "]", "\\", "+", "^" or "$"`,
-      )
+  it('refuses refused text in a literal segment in every position and accepts ordinary literals', () => {
+    for (const [segment, token] of [
+      ['a|b', '|'],
+      ['a?b', '?'],
+      ['a#0b', '#0'],
+      ['a@1b', '@1'],
+      ['a:b', ':'],
+      ['a**', '*'],
+      ['a{b}', '{'],
+      ['a\\b', '\\'],
+      ['a^b', '^'],
+      ['a$b', '$'],
+      ['a+b', '+'],
+      ['(draft', '('],
+      ['a)', ')'],
+      ['[draft', '['],
+      ['a]', ']'],
+    ] as const) {
+      for (const path of [
+        `/api/${segment}/:id`,
+        `/api/:id/${segment}`,
+        `/api/:id/${segment}/:other`,
+        `/api/${segment}/*`,
+        `/api/*/${segment}`,
+      ]) {
+        expect(() =>
+          Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get(path, () => 'ok')]),
+        ).toThrow(`[@laratype/http] Route.api: r.get('${path}'): ${literalRefused(segment, token)}`)
+      }
     }
-    for (const path of ['/api/u/:id{[0-9]+}/v1.0', '/api/u/:id{[0-9]+}/draft', '/api/u/:id{[0-9]+}/*']) {
+    for (const path of [
+      '/api/u/:id{[0-9]+}/v1.0',
+      '/api/u/:id{[0-9]+}/draft',
+      '/api/:id/a-b_c~',
+      '/api/:id/a%20b',
+      '/api/:id/@me',
+      '/api/:id/a!b,c;d=e&f',
+      "/api/:id/a'b",
+      '/api/:id/café',
+      '/api/u/:id{[0-9]+}/*',
+    ]) {
       expect(() =>
         Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get(path, () => 'ok')]),
       ).not.toThrow()
     }
+  })
+
+  it('keeps ":" in a path without a param or wildcard', async () => {
+    for (const makeRouter of [() => new Hono(), () => new Hono({ router: new TrieRouter() })]) {
+      const app = makeRouter()
+      Route.api(pingTree, (r) => [
+        r.contract(ping, PingController as never),
+        r.get('/api/posts:publish', () => ({ route: 'publish' })),
+      ]).mount(app)
+      expect(await (await app.request('/api/posts:publish')).json()).toEqual({ route: 'publish' })
+      expect((await app.request('/api/postsdelete')).status).toBe(404)
+    }
+  })
+
+  it('checks a path without a param or wildcard only when it contains a colon and ends with ?', () => {
+    expect(() =>
+      Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get('/api/a:b', () => 'ok')]),
+    ).not.toThrow()
+    expect(() =>
+      Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get('/api/a:b?', () => 'ok')]),
+    ).toThrow(`[@laratype/http] Route.api: r.get('/api/a:b?'): ${literalRefused('a:b?', '?')}`)
   })
 })
 
@@ -252,6 +375,33 @@ describe('route paths that are accepted keep serving', () => {
       route: 'legacy',
       params: { name: 'ada' },
     })
+
+    const rootLegacyApp = new Hono()
+    defineRouteGroup('', { path: 'root/:name{[a-z]+}', method: 'get', controller: [LegacyController, 'show'] } as never, {
+      apps: rootLegacyApp,
+    } as never)
+    expect(await (await rootLegacyApp.request('/root/ada')).json()).toEqual({
+      route: 'legacy',
+      params: { name: 'ada' },
+    })
+  })
+
+  it('serves the accepted named regex route on both routers and keeps its own URLs only', async () => {
+    for (const makeRouter of [() => new Hono(), () => new Hono({ router: new TrieRouter() })]) {
+      const app = makeRouter()
+      Route.api(pingTree, (r) => [
+        r.contract(ping, PingController as never),
+        r.delete('/api/q/:b{(?:[y])|admin}', (_req, params) => ({ route: 'q', params })),
+      ]).mount(app)
+      for (const segment of ['y', 'admin']) {
+        const res = await app.request(`/api/q/${segment}`, { method: 'DELETE' })
+        expect(res.status, segment).toBe(200)
+        expect(await res.json(), segment).toEqual({ route: 'q', params: { b: segment } })
+      }
+      expect((await app.request('/api/admin', { method: 'DELETE' })).status).toBe(404)
+      expect((await app.request('/api/q/other', { method: 'DELETE' })).status).toBe(404)
+      expect((await app.request('/api/admin')).status).toBe(404)
+    }
   })
 
   it('accepts (?!admin).+ and routes with it', async () => {
@@ -504,7 +654,7 @@ describe('seeded route matching property (both routers)', () => {
   }
 })
 
-const rawAlphabet = ':{}()[]|?*+.\\/#@^$0123456789abcdefghijklmnopqrstuvwxyz'
+const rawAlphabet = ":{}()[]|?*+.\\/#@^$&'`<>,=!-0123456789abcdefghijklmnopqrstuvwxyz"
 
 const randomRawText = (rng: () => number, min: number, max: number) => {
   const length = min + Math.floor(rng() * (max - min + 1))
@@ -523,7 +673,40 @@ const randomWord = (rng: () => number, min: number, max: number) => {
   return text
 }
 
+const validRawPaths = [
+  '/api/users/:id',
+  '/api/users/:id{[0-9]+}',
+  '/api/posts/:id/comments',
+  '/api/files/:path{.+}',
+  '/api/files/*',
+  '/api/q/:b{(?:[y])|admin}',
+  '/api/:a?/:b?',
+  '/api/:id{[0-9]+}?',
+  '/api/:a/:b?/end',
+  '/api/u/:id{[0-9]+}/v1.0',
+  '/api/u/:id{[a-z]+}/@me',
+  '/api/team/:team{[a-z-]+}/doc',
+  '/api/items/:id{([0-9]+)}',
+  '/api/x/:p{[a-z]{2,3}}/y',
+  '/api/:name{(?!admin).+}',
+  '/api/a.b/:id',
+  '/api/:p{a/b}',
+  '/api/:first?/:id',
+  '/api/:id//a',
+  '/api/:id/',
+  '/api/*/draft',
+]
+
 const generateRawRoutePath = (rng: () => number) => {
+  if (rng() < 0.5) {
+    let path = validRawPaths[Math.floor(rng() * validRawPaths.length)]!
+    const insertions = 1 + Math.floor(rng() * 2)
+    for (let count = 0; count < insertions; count++) {
+      const at = Math.floor(rng() * (path.length + 1))
+      path = path.slice(0, at) + rawAlphabet[Math.floor(rng() * rawAlphabet.length)] + path.slice(at)
+    }
+    return path
+  }
   const kind = Math.floor(rng() * 4)
   if (kind === 0) {
     const count = 1 + Math.floor(rng() * 3)
@@ -548,6 +731,124 @@ const generateRawRoutePath = (rng: () => number) => {
   return `/api/:${randomWord(rng, 1, 3)}{${randomRawText(rng, 0, 3)}/${randomRawText(rng, 0, 3)}}?`
 }
 
+const escapeRegExpText = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+const oracleSegments = (path: string): string[] => {
+  const segments: string[] = []
+  let current = ''
+  let depth = 0
+  for (let index = 0; index < path.length; index++) {
+    const char = path[index]!
+    if (char === '{') depth++
+    else if (char === '}' && depth > 0) depth--
+    if (char === '/' && depth === 0) {
+      segments.push(current)
+      current = ''
+    } else current += char
+  }
+  segments.push(current)
+  if (segments[0] === '') segments.shift()
+  return segments
+}
+
+const oracleExpandedPaths = (path: string): string[] => {
+  if (!path.endsWith('?') || !path.includes(':')) return [path]
+  const segments = path.split('/')
+  const results: string[] = []
+  let basePath = ''
+  for (const segment of segments) {
+    if (segment !== '' && !segment.includes(':')) basePath += '/' + segment
+    else if (segment.includes(':')) {
+      if (segment.endsWith('?')) {
+        if (results.length === 0 && basePath === '') results.push('/')
+        else results.push(basePath)
+        const optionalSegment = segment.slice(0, -1)
+        basePath += '/' + optionalSegment
+        results.push(basePath)
+      } else basePath += '/' + segment
+    }
+  }
+  return results.filter((value, index, all) => all.indexOf(value) === index)
+}
+
+const oracleParamSource = (pattern: string): string => {
+  let source = ''
+  let inClass = false
+  for (let index = 0; index < pattern.length; index++) {
+    const char = pattern[index]!
+    if (char === '\\') {
+      source += char
+      if (index + 1 < pattern.length) source += pattern[++index]!
+      continue
+    }
+    if (char === '[' && !inClass) {
+      inClass = true
+      source += char
+      continue
+    }
+    if (char === ']' && inClass) {
+      inClass = false
+      source += char
+      continue
+    }
+    if (char === '^' && !inClass) continue
+    source += char
+  }
+  return source
+}
+
+const oracleMatchersFor = (path: string): RegExp[] => {
+  const matchers: RegExp[] = []
+  for (const expanded of oracleExpandedPaths(path)) {
+    const segments = oracleSegments(expanded)
+    let source = '^'
+    for (const segment of segments) {
+      if (segment === '*') {
+        source += '(?:/.*)?'
+      } else if (segment.startsWith(':')) {
+        const brace = segment.indexOf('{')
+        if (brace !== -1 && segment.endsWith('}')) {
+          const pattern = segment.slice(brace + 1, -1)
+          source += `/(?:${oracleParamSource(pattern)})`
+        } else {
+          source += '/[^/]+'
+        }
+      } else {
+        source += '/' + escapeRegExpText(segment)
+      }
+    }
+    source += '$'
+    try {
+      matchers.push(new RegExp(source))
+    } catch {
+      // An unbuildable oracle matcher must not hide the route: leave it out of the matcher list.
+    }
+  }
+  return matchers
+}
+
+const probeSamples = ['a', '0', 'admin', 'y', 'x1']
+const safeProbePath = /^[A-Za-z0-9/._~%@!,;=&'-]+$/
+const concreteProbesFor = (path: string, rng: () => number): string[] => {
+  const probes: string[] = []
+  for (const expanded of oracleExpandedPaths(path)) {
+    const sample = probeSamples[Math.floor(rng() * probeSamples.length)]!
+    const parts: string[] = []
+    for (const segment of oracleSegments(expanded)) {
+      if (segment === '*') {
+        if (rng() < 0.5) parts.push(sample)
+      } else if (segment.startsWith(':')) {
+        parts.push(sample)
+      } else {
+        parts.push(segment)
+      }
+    }
+    const probe = '/' + parts.join('/')
+    if (probe !== '/' && safeProbePath.test(probe)) probes.push(probe)
+  }
+  return probes
+}
+
 describe('seeded raw route path property (both routers)', () => {
   for (const [routerName, makeApp] of [
     ['SmartRouter', () => new Hono()],
@@ -567,6 +868,7 @@ describe('seeded raw route path property (both routers)', () => {
             r.get('/api/sibling', () => ({ route: 'sibling' })),
             r.get('/api/force/:x{.*}', () => ({ route: 'force' })),
             r.get(path, () => ({ route: 'candidate' })),
+            r.delete(path, () => ({ route: 'candidate' })),
           ])
         } catch (error) {
           if (error instanceof Error && error.message.startsWith('[@laratype/http]')) {
@@ -579,7 +881,25 @@ describe('seeded raw route path property (both routers)', () => {
         const sibling = await app.request('/api/sibling')
         expect(sibling.status, `${routerName} ${path}`).toBe(200)
         expect(await sibling.json(), `${routerName} ${path}`).toEqual({ route: 'sibling' })
-        for (const probe of ['/api/a', '/api/0']) await app.request(probe)
+        const matchers = oracleMatchersFor(path)
+        const derived = concreteProbesFor(path, rng)
+        const randomProbe =
+          derived.length > 0 ? derived[Math.floor(rng() * derived.length)]! : rng() < 0.5 ? '/api/a' : '/api/0'
+        for (const probe of new Set(['/api/admin', randomProbe])) {
+          for (const method of ['GET', 'DELETE'] as const) {
+            const res = await app.request(probe, { method })
+            const body = await res.text()
+            if (body.startsWith('{')) {
+              const json = JSON.parse(body) as { route?: string }
+              if (json.route === 'candidate') {
+                expect(
+                  matchers.some((matcher) => matcher.test(probe)),
+                  `${routerName} ${method} ${probe} reached candidate ${path}`,
+                ).toBe(true)
+              }
+            }
+          }
+        }
         booted++
       }
       expect(booted, `${routerName} booted apps`).toBeGreaterThan(0)
