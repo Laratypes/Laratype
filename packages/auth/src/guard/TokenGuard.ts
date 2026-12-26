@@ -302,8 +302,8 @@ export default class TokenGuard<User = any> {
    * in `findOneBy()`. A value that does not fit its column, a composite relation name (two or more join columns), or
    * the name of an embed (top-level or nested) answers `null` before any query and pays none; a `transformer.to`
    * that throws rejects, as before. An unknown field, a relation that is not many-to-one or owning one-to-one, or a
-   * leaf that exists only inside an embed still reaches TypeORM's query builder and rejects after the known fields
-   * are checked, as a database error does. A lookup that reaches the password check costs at least one scrypt
+   * leaf that exists only inside an embed goes to TypeORM's query builder unchanged after the known fields are
+   * checked; a name the model does not have rejects there, as a database error does. A lookup that reaches the password check costs at least one scrypt
    * derivation: an unknown user, or a user whose stored hash is a 0.5 sha256 or unparseable, also runs a dummy check
    * (see `payDummyCheck()`). That padding is best effort: a password that is not a string, fields with no lookup
    * value left, a lookup value that is not a string, a boolean or a finite number, a lookup value that does not fit
