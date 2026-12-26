@@ -121,6 +121,22 @@ export const nativeResponseUrl = (response: Response, cache = readResponseCache(
   }
 };
 
+/**
+ * The body streams already passed on to a Response copy: a stream is sent once, so a second use is refused even before
+ * the first copy's adapter reads it. A lightweight string body or a Response without a body passes no stream and stays
+ * reusable.
+ */
+const passedOnBodyStreams = new WeakSet<object>();
+
+/** Whether this body stream was already passed on to a Response copy. */
+export const isBodyStreamPassedOn = (body: unknown): boolean =>
+  typeof body === "object" && body !== null && passedOnBodyStreams.has(body);
+
+/** Remembers a body stream passed on to a Response copy, so it is never passed on again. */
+export const markBodyStreamPassedOn = (body: unknown): void => {
+  if (typeof body === "object" && body !== null) passedOnBodyStreams.add(body);
+};
+
 /** A web ReadableStream that was disturbed (read or cancelled), even after its lock was released. */
 const isStreamDisturbed = (stream: ReadableStream<unknown>): boolean => {
   try {

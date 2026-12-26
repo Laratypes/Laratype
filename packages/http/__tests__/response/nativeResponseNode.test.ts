@@ -48,6 +48,17 @@ const streamOf = (chunks: string[]) => new ReadableStream<Uint8Array>({
   },
 });
 
+/** Holds the first overlapping request until the second arrives, then releases both in arrival order. */
+const holdForOverlap = () => new Promise<void>((resolve) => {
+  overlapWaiters.push(resolve);
+  if (overlapWaiters.length === 1) {
+    firstOverlapArrival?.();
+    firstOverlapArrival = undefined;
+    return;
+  }
+  for (const release of overlapWaiters.splice(0)) release();
+});
+
 let server: Server;
 let port = 0;
 let contractControllerCalls = 0;
@@ -56,6 +67,10 @@ let createdLightweight: Response | undefined;
 let sharedLightEmpty: Response;
 let sharedLightText: Response;
 let sharedNativeText: Response;
+let sharedNativeOverlapText: Response;
+let sharedNativeOverlapStream: Response;
+let firstOverlapArrival: (() => void) | undefined;
+const overlapWaiters: Array<() => void> = [];
 let cancelAppStream: (() => void) | undefined;
 let releaseChunkGate: (() => void) | undefined;
 let fetchUpstreamUrl = "";
@@ -164,6 +179,14 @@ beforeAll(async () => {
     r.get("/adhoc/shared/empty", () => sharedLightEmpty),
     r.get("/adhoc/shared/text", () => sharedLightText),
     r.get("/adhoc/shared/native-text", () => sharedNativeText),
+    r.get("/adhoc/shared/native-overlap-text", async () => {
+      await holdForOverlap();
+      return sharedNativeOverlapText;
+    }),
+    r.get("/adhoc/shared/native-overlap-stream", async () => {
+      await holdForOverlap();
+      return sharedNativeOverlapStream;
+    }),
     r.get("/adhoc/error", () => Response.error()),
     r.get("/adhoc/disconnect", () => new Response(new ReadableStream<Uint8Array>({
       start(controller) {
@@ -255,6 +278,14 @@ beforeAll(async () => {
   sharedNativeText = new NativeResponse("shared native text", {
     status: 200,
     headers: { "Content-Type": "text/plain", "X-Shared-Native": "1", "Set-Cookie": "shared=1; Path=/" },
+  });
+  sharedNativeOverlapText = new NativeResponse("shared overlay text", {
+    status: 200,
+    headers: { "Content-Type": "text/plain", "X-Shared-Overlap": "1", "Set-Cookie": "overlap=1; Path=/" },
+  });
+  sharedNativeOverlapStream = new NativeResponse(streamOf(["shared ", "overlap stream"]), {
+    status: 200,
+    headers: { "Content-Type": "text/plain", "X-Shared-Overlap-Stream": "1", "Set-Cookie": "overlap-stream=1; Path=/" },
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   port = (server.address() as AddressInfo).port;
@@ -391,6 +422,39 @@ describe("native Response through @hono/node-server", () => {
     expect(second.headers["access-control-allow-origin"]).toBe("https://second.test");
     expect(errors).toHaveBeenCalledTimes(1);
     expect((errors.mock.calls[0]![0] as Error).message).toContain("build a new Response for each request");
+  });
+
+  it("answers a logged 500 for an overlapping second use of a shared native Response with a body, without the first request's headers or cookies", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const cases = [
+      ["/adhoc/shared/native-overlap-text", "shared overlay text", "x-shared-overlap", "overlap=1; Path=/"],
+      ["/adhoc/shared/native-overlap-stream", "shared overlap stream", "x-shared-overlap-stream", "overlap-stream=1; Path=/"],
+    ] as const;
+    for (const [path, body, sharedHeader, sharedCookie] of cases) {
+      errors.mockClear();
+      const firstEntered = new Promise<void>((resolve) => {
+        firstOverlapArrival = resolve;
+      });
+      const firstRequest = request(port, path, "GET", { "X-Request-Id": "first", "X-Late": "first" });
+      await withTimeout(firstEntered, `${path} first arrival`);
+      const secondRequest = request(port, path, "GET", { "X-Request-Id": "second", "X-Late": "second" });
+      const [first, second] = await Promise.all([firstRequest, secondRequest]);
+
+      expect(first.status, path).toBe(200);
+      expect(first.body, path).toBe(body);
+      expect(first.headers[sharedHeader], path).toBe("1");
+      expect(first.headers["access-control-allow-origin"], path).toBe("https://first.test");
+      expect(first.headers["x-late-id"], path).toBe("first");
+      expect([...(first.headers["set-cookie"] ?? [])].sort(), path).toEqual([sharedCookie, "ctx=first; Path=/"].sort());
+
+      expect(second.status, path).toBe(500);
+      expect(JSON.parse(second.body), path).toEqual({ message: "Server Error" });
+      expect(second.headers[sharedHeader], path).toBeUndefined();
+      expect(second.headers["set-cookie"], path).toBeUndefined();
+      expect(second.headers["access-control-allow-origin"], path).toBe("https://second.test");
+      expect(errors, path).toHaveBeenCalledTimes(1);
+      expect((errors.mock.calls[0]![0] as Error).message, path).toContain("build a new Response for each request");
+    }
   });
 
   it("cancels an app-built stream when the client disconnects", async () => {

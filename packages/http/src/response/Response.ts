@@ -8,7 +8,10 @@ import { isContractError, isFailureStatus } from "@laratype/contract";
 import { ControllerMethodHttpStatusCode } from "../request/Request";
 import { BODY_HEADERS, REDIRECT_HEADERS, isBodyHeader, isRedirectHeader } from "./bodyHeaders";
 import { isBodylessResponse } from "./bodyless";
-import { isNativeResponse, isResponseBodyUsed, nativeResponseStatus, nativeResponseUrl, readResponseCache } from "./nativeResponse";
+import {
+  isBodyStreamPassedOn, isNativeResponse, isResponseBodyUsed, markBodyStreamPassedOn, nativeResponseStatus, nativeResponseUrl,
+  readResponseCache,
+} from "./nativeResponse";
 import { quietLog } from "./undeclaredError";
 
 /** The type a returned string is sent as (H41 #336): HTML needs an explicit `Response` content type. */
@@ -233,6 +236,11 @@ const resolveNativeResponse = (ctx: Context, response: globalThis.Response, rout
   const bodyReadError = () =>
     new TypeError(`[@laratype/http] ${route}: a native Response whose body has already been read cannot be sent: return an unread Response; build a new Response for each request`);
   if (isResponseBodyUsed(response, cache)) throw bodyReadError();
+  // The body stream handed to the copy: a lightweight bodyless status passes none, and a cached string or a Response
+  // without a body hands over no stream and stays reusable. A stream is passed on once, whether or not it was read yet
+  const bodylessWithBody = cache !== undefined && isBodylessResponse(status) && cache[1] != null;
+  const body: unknown = cache ? (bodylessWithBody ? null : cache[1]) : response.body;
+  if (isBodyStreamPassedOn(body)) throw bodyReadError();
   const url = nativeResponseUrl(response, cache);
   let copied: globalThis.Response | undefined;
   let headers: Headers;
@@ -240,13 +248,12 @@ const resolveNativeResponse = (ctx: Context, response: globalThis.Response, rout
     // A lightweight Response: a new Response of the same platform class from its raw cached body, with its own header
     // copy (response as init keeps statusText and never materializes the original). A bodyless status drops a cached
     // body and, for 204/205, Content-Length too.
-    const bodylessWithBody = isBodylessResponse(status) && cache[1] != null;
-    copied = new globalThis.Response(bodylessWithBody ? null : (cache[1] as BodyInit), response);
+    copied = new globalThis.Response(body as BodyInit | null, response);
     headers = copied.headers;
     if (isBodylessResponse(status) && status !== 304) headers.delete("content-length");
   } else {
     headers = copyResponseHeaders(response.headers);
-    if (url && response.body !== null && isFetchDecodedEncoding(headers.get("content-encoding"))) {
+    if (url && body !== null && isFetchDecodedEncoding(headers.get("content-encoding"))) {
       headers.delete("content-encoding");
       headers.delete("content-length");
     }
@@ -282,9 +289,10 @@ const resolveNativeResponse = (ctx: Context, response: globalThis.Response, rout
   };
   merge(headers);
   releaseContextCookies();
+  markBodyStreamPassedOn(body);
   if (copied) return copied;
   // Pass the body stream on itself (never teed): a client disconnect cancels the source, and a body is used once
-  return new globalThis.Response(response.body, {
+  return new globalThis.Response(body as BodyInit | null, {
     status: response.status,
     statusText: response.statusText,
     headers,
