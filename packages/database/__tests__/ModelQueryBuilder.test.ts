@@ -731,14 +731,18 @@ describe('ModelQueryBuilder.where column value types (A10)', () => {
     }
   })
 
-  it('keeps binary, json and unknown driver types on their existing scalar rule', () => {
-    for (const value of [Buffer.from('x'), 'x', 1, true, new Date('2026-01-02')]) {
+  it('takes a string, a Buffer or a Uint8Array on a binary column and keeps json and unknown types', () => {
+    for (const value of [Buffer.from('x'), 'x', new Uint8Array([1])]) {
       const { UserQuery } = builder()
       expect(() => UserQuery.where('binaryValue', value as never)).not.toThrow()
     }
-    expect(() => builder().UserQuery.where('binaryValue', new Uint8Array([1]) as never)).toThrow(
-      '[@laratype/database] where() takes a scalar value for "binaryValue"',
-    )
+    for (const value of [1, true, 1n, new Date('2026-01-02')]) {
+      const { query, UserQuery } = builder()
+      expect(() => UserQuery.where('binaryValue', value as never)).toThrow(
+        '[@laratype/database] where() takes a string, a Buffer or a Uint8Array for "binaryValue", got',
+      )
+      expect(query.conditions).toEqual([])
+    }
     for (const column of ['jsonValue', 'unknownValue'] as const) {
       for (const value of ['text', 1, true, new Date('2026-01-02'), Buffer.from('x')]) {
         const { UserQuery } = builder()

@@ -3,6 +3,8 @@ import {
   BaseEntity,
   type ColumnType,
   type DeepPartial,
+  type DeleteResult,
+  EntityPropertyNotFoundError,
   type EntityMetadata,
   type FindManyOptions,
   type FindOneOptions,
@@ -294,6 +296,9 @@ const errors = {
     if (reason === "boolean") {
       return `[@laratype/database] findOneBy(): "${path}" is a boolean column: pass a boolean, 0, 1, "0" or "1", got ${valueType(value)}`;
     }
+    if (reason === "binary") {
+      return `[@laratype/database] findOneBy(): "${path}" is a binary column: pass a string, a Buffer or a Uint8Array, got ${valueType(value)}`;
+    }
     return `[@laratype/database] findOneBy(): "${path}" is a date/time column: pass a Date or a string, got ${valueType(value)}`;
   },
   transformerNotScalar: (path: string, value: unknown): string =>
@@ -315,6 +320,31 @@ const errors = {
   },
   rowCount: (path: string, value: unknown): string =>
     `[@laratype/database] findOneBy(): a row-count operator on "${path}" takes a safe integer, got ${valueType(value)}`,
+  writeDeeperRelation: (method: string, path: string): string =>
+    `[@laratype/database] ${method}() cannot filter through the relation "${path}": a write query joins nothing`,
+  writeRelationNoJoin: (method: string, path: string): string =>
+    `[@laratype/database] ${method}() cannot filter by the relation "${path}": it has no join column on this model`,
+  writeRelationArray: (method: string, path: string): string =>
+    `[@laratype/database] ${method}() cannot filter by the relation array "${path}": a write filter takes one entity, key object or FindOperator`,
+  writeRelationOperator: (method: string, path: string): string =>
+    `[@laratype/database] ${method}() cannot filter by a FindOperator on the relation "${path}": it needs one join column`,
+  writeRelationValue: (method: string, path: string, column: string): string =>
+    `[@laratype/database] ${method}() cannot filter by the relation "${path}": the referenced column "${column}" has no value for its join column`,
+  writeRelationKey: (method: string, path: string, key: string): string =>
+    `[@laratype/database] ${method}() cannot filter by the relation "${path}": "${key}" is not a referenced join column`,
+  writeRelationArrayValue: (method: string, path: string, key: string): string =>
+    `[@laratype/database] ${method}() cannot filter by the relation "${path}": "${key}" cannot be an array`,
+  writeEmbedNoCondition: (method: string, path: string): string =>
+    `[@laratype/database] ${method}() cannot filter by the embed "${path}": it yields no condition`,
+  writeParameterReserved: (method: string, name: string): string =>
+    `[@laratype/database] ${method}() cannot bind the Raw() parameter ${formatValue(name)}:`
+    + ' parameter names starting with "laratype_write_" and the parameter "discriminatorColumnValues" are reserved',
+  writeParameterConflict: (method: string, name: string): string =>
+    `[@laratype/database] ${method}() cannot bind the Raw() parameter ${formatValue(name)}:`
+    + " another Raw() in the same criteria sets it to a different value",
+  writePrimaryKeyOverride: (model: string, property: string, mapped: string): string =>
+    `[@laratype/database] ${model} primaryKey ${formatValue(property)} is not the mapped primary key ${formatValue(mapped)}:`
+    + " a write by id needs the mapped primary key, so pass a where object",
 };
 
 /**
@@ -1084,6 +1114,15 @@ const rewriteRelationOperator = (
   return rewritten === value ? operator : operatorWithValue(operator, rewritten);
 };
 
+/** Internal `IS NULL` raw operators are SQL leaves, not caller Raw() fragments, so writes do not add extra parentheses. */
+const internalRawOperators = new WeakSet<object>();
+
+const isNullRawOperator = (): FindOperator<unknown> => {
+  const operator = Raw((aliasPath) => `${aliasPath} IS NULL`);
+  internalRawOperators.add(operator);
+  return operator;
+};
+
 /**
  * Rewrites a FindOperator on a plain scalar column: an operator with no parameter (`IsNull()`, `Raw()`) passes, `And` /
  * `Or` keep their operator lists, a multi-value or array operator checks each element by the column value rule and null
@@ -1108,7 +1147,7 @@ const rewriteColumnOperator = (
   if (transformer !== undefined) {
     if (isOperatorGroup(operator)) throw new Error(errors.transformerGroup(label));
     if (operator.type === "raw" && operator.getSql === undefined) throw new Error(errors.transformerRaw(label));
-    if (operator.type === "isNull") return Raw((aliasPath) => `${aliasPath} IS NULL`);
+    if (operator.type === "isNull") return isNullRawOperator();
   }
   const copyForTypeORM = (value: unknown): FindOperator<unknown> =>
     transformer === undefined ? operator : operatorWithValue(operator, value);
@@ -1170,7 +1209,7 @@ const rewriteTransformedJsonOperator = (
   enterWhereNode(state);
   if (isOperatorGroup(operator)) throw new Error(errors.transformerGroup(label));
   if (operator.type === "raw" && operator.getSql === undefined) throw new Error(errors.transformerRaw(label));
-  if (operator.type === "isNull") return Raw((aliasPath) => `${aliasPath} IS NULL`);
+  if (operator.type === "isNull") return isNullRawOperator();
   const child = operator.child;
   if (child !== undefined) {
     return operatorWithValue(operator, rewriteTransformedJsonOperator(child, label, state, depth + 1));
@@ -1506,6 +1545,736 @@ const guardOptionsWhere = <O extends object>(options: O, metadata: EntityMetadat
   return { ...options, where: rewriteWhereRoot(where, metadata) };
 };
 
+/** The write methods that filter by criteria (A11); `softDelete` and `restore` live only on TypeORM's Repository. */
+type WriteMethod = "update" | "delete";
+
+interface WriteState extends WhereState {
+  readonly method: WriteMethod;
+  readonly model: typeof Model;
+}
+
+interface WriteSqlContext {
+  readonly escape: (name: string) => string;
+  readonly params: Record<string, unknown>;
+  readonly driverType: string;
+  add(value: unknown): string;
+  addParams(parameters: Record<string, unknown>): void;
+}
+
+type CapturedWriteValue =
+  | { readonly kind: "value"; readonly value: unknown; readonly raw: unknown }
+  | { readonly kind: "operator"; readonly operator: FindOperator<unknown>; readonly raw: FindOperator<unknown> };
+
+const WRITE_PARAMETER_PREFIX = "laratype_write_";
+/** A parameter TypeORM builds itself for a single-table-inheritance child query (QueryBuilder.getParameters()). */
+const TYPEORM_DISCRIMINATOR_PARAMETER = "discriminatorColumnValues";
+
+const createWriteSql = (metadata: EntityMetadata, method: WriteMethod): WriteSqlContext => {
+  const driver = metadata.connection.driver;
+  const params: Record<string, unknown> = {};
+  const rawParams = new Map<string, unknown>();
+  let index = 0;
+  return {
+    escape: (name) => driver.escape(name),
+    params,
+    driverType: driver.options.type,
+    add(value) {
+      const name = `${WRITE_PARAMETER_PREFIX}${index++}`;
+      params[name] = value;
+      return `:${name}`;
+    },
+    addParams(parameters) {
+      const entries = Object.entries(parameters);
+      for (const [key, value] of entries) {
+        if (key.startsWith(WRITE_PARAMETER_PREFIX) || key === TYPEORM_DISCRIMINATOR_PARAMETER) {
+          throw new Error(errors.writeParameterReserved(method, key));
+        }
+        if (rawParams.has(key) && !Object.is(rawParams.get(key), value)) {
+          throw new Error(errors.writeParameterConflict(method, key));
+        }
+      }
+      for (const [key, value] of entries) {
+        rawParams.set(key, value);
+        params[key] = value;
+      }
+    },
+  };
+};
+
+const isPrimitiveIdCandidate = (value: unknown): boolean =>
+  value === null
+  || value === undefined
+  || typeof value !== "object"
+  || value instanceof Date
+  || Buffer.isBuffer(value)
+  || value instanceof Uint8Array;
+
+/**
+ * The column a primitive write filters on: a composite primary key is refused before `primaryKey` is read, whatever a
+ * model overrides `primaryKey` to, because one primitive id would filter only one part of the key. On a single-key
+ * model a write by id requires `primaryKey` to be the mapped primary column's property name or property path (an
+ * embedded key may be named either way); another override is refused.
+ */
+const writePrimaryColumn = (model: typeof Model, metadata: EntityMetadata): { property: string; column: ColumnMetadata } => {
+  const primaryColumns = metadata.primaryColumns;
+  if (primaryColumns.length === 0) {
+    throw new ModelError(errors.noPrimaryKey(metadata.targetName));
+  }
+  if (primaryColumns.length > 1) {
+    throw new ModelError(
+      errors.compositePrimaryKey(metadata.targetName, primaryColumns.map((column) => column.propertyName)),
+    );
+  }
+  const mapped = primaryColumns[0]!;
+  const property = model.primaryKey;
+  if (property !== mapped.propertyName && property !== mapped.propertyPath) {
+    throw new ModelError(errors.writePrimaryKeyOverride(metadata.targetName, property, mapped.propertyName));
+  }
+  return { property, column: mapped };
+};
+
+const writeErrorMessage = (text: string, method?: WriteMethod): string =>
+  method === undefined
+    ? text
+    : text.replace("[@laratype/database] findOneBy()", `[@laratype/database] ${method}()`);
+
+/** Fits a value to its column, returns the transformed database value, and marks every refusal for a key with the code. */
+const bindWriteColumnValue = (
+  value: unknown,
+  column: ColumnMetadata,
+  path: string,
+  key: string,
+  codeAlways: boolean,
+  method?: WriteMethod,
+): unknown => {
+  const fit = fitColumnValue(value, column);
+  if (fit.ok) return fit.value;
+  if (codeAlways) {
+    const message = (text: string): string => writeErrorMessage(text, method);
+    if (fit.reason === "non-scalar") {
+      if (column.transformer !== undefined) {
+        throw withColumnValueType(new Error(message(errors.transformerNotScalar(path, fit.value))));
+      }
+      throw withColumnValueType(new Error(message(columnNotPrimitive(key))));
+    }
+    throw withColumnValueType(new Error(message(errors.columnType(path, fit.reason, fit.value))));
+  }
+  throwColumnFit(fit, column, path, key);
+};
+
+/** Renders a branch's conditions with TypeORM's parentheses: one condition is bare, several are ANDed in parentheses. */
+const renderWriteBranch = (conditions: readonly string[]): string =>
+  conditions.length === 1 ? conditions[0]! : `(${conditions.join(" AND ")})`;
+
+/** The primitive-id write condition, matching TypeORM's IN list or its transformer bracket form. */
+const renderPrimaryIdCondition = (
+  column: ColumnMetadata,
+  values: readonly unknown[],
+  ctx: WriteSqlContext,
+): string => {
+  const sqlColumn = ctx.escape(column.databaseName);
+  const parameters = values.map((value) => ctx.add(value));
+  if (column.transformer !== undefined || column.relationMetadata !== undefined || column.embeddedMetadata !== undefined) {
+    return `(${parameters.map((parameter) => `(${sqlColumn} = ${parameter})`).join(" OR ")})`;
+  }
+  return `${sqlColumn} IN (${parameters.join(", ")})`;
+};
+
+/** One SQL condition leaf from a FindOperator whose values are already in their database representation. */
+const compileWriteOperator = (
+  operator: FindOperator<unknown>,
+  sqlColumn: string,
+  ctx: WriteSqlContext,
+): string => {
+  const type = operator.type;
+  if (type === "raw") {
+    if (operator.objectLiteralParameters !== undefined) ctx.addParams(operator.objectLiteralParameters);
+    if (operator.getSql !== undefined) {
+      const sql = operator.getSql(sqlColumn);
+      return internalRawOperators.has(operator) ? sql : `(${sql})`;
+    }
+    return `(${sqlColumn} = ${String(operator.value)})`;
+  }
+  if (type === "isNull") return `${sqlColumn} IS NULL`;
+  if (type === "not") {
+    const child = operator.child;
+    if (child !== undefined) return `NOT(${compileWriteOperator(child, sqlColumn, ctx)})`;
+    return `${sqlColumn} != ${ctx.add(operator.value)}`;
+  }
+  if (type === "and" || type === "or") {
+    const children = operator.value as FindOperator<unknown>[];
+    return `(${children.map((child) => compileWriteOperator(child, sqlColumn, ctx)).join(type === "and" ? " AND " : " OR ")})`;
+  }
+  if (type === "between") {
+    const parameters: string[] = [];
+    for (const value of operator.value as Iterable<unknown>) parameters.push(ctx.add(value));
+    return `${sqlColumn} BETWEEN ${parameters[0]} AND ${parameters[1]}`;
+  }
+  if (type === "in") {
+    const parameters: string[] = [];
+    for (const value of operator.value as Iterable<unknown>) parameters.push(ctx.add(value));
+    if (parameters.length === 0) return "0=1";
+    return `${sqlColumn} IN (${parameters.join(", ")})`;
+  }
+  const value = operator.value;
+  if (type === "jsonContains" && value !== null && typeof value === "object") {
+    return `${sqlColumn} ::jsonb @> ${ctx.add(JSON.stringify(value))}`;
+  }
+  if (!operator.useParameter) return `${sqlColumn} = ${String(value)}`;
+  const parameter = ctx.add(value);
+  switch (type) {
+    case "equal":
+      return `${sqlColumn} = ${parameter}`;
+    case "lessThan":
+      return `${sqlColumn} < ${parameter}`;
+    case "lessThanOrEqual":
+      return `${sqlColumn} <= ${parameter}`;
+    case "moreThan":
+      return `${sqlColumn} > ${parameter}`;
+    case "moreThanOrEqual":
+      return `${sqlColumn} >= ${parameter}`;
+    case "like":
+      return `${sqlColumn} LIKE ${parameter}`;
+    case "ilike":
+      return ctx.driverType === "postgres" || ctx.driverType === "cockroachdb"
+        ? `${sqlColumn} ILIKE ${parameter}`
+        : `UPPER(${sqlColumn}) LIKE UPPER(${parameter})`;
+    case "any":
+      return `${sqlColumn} = ANY(${parameter})`;
+    case "arrayContains":
+      return `${sqlColumn} @> ${parameter}`;
+    case "arrayContainedBy":
+      return `${sqlColumn} <@ ${parameter}`;
+    case "arrayOverlap":
+      return `${sqlColumn} && ${parameter}`;
+    case "jsonContains":
+      return `${sqlColumn} ::jsonb @> ${parameter}`;
+    default:
+      throw new TypeError(`Unsupported FindOperator ${operator.constructor.name}`);
+  }
+};
+
+/**
+ * Validates a FindOperator on a transformer column for a write and returns a fresh operator whose values are the
+ * transformed database values; `transformer.to` runs once per value and the caller's operator is never mutated.
+ */
+const rewriteWriteTransformedOperator = (
+  operator: FindOperator<unknown>,
+  column: ColumnMetadata,
+  key: string,
+  label: string,
+  state: WriteState,
+  depth: number,
+): FindOperator<unknown> => {
+  if (depth > MAX_WHERE_DEPTH) throw new Error(whereTooDeep);
+  enterWhereNode(state);
+  const transformer = column.transformer!;
+  if (isOperatorGroup(operator)) throw new Error(errors.transformerGroup(label));
+  if (operator.type === "raw" && operator.getSql === undefined) throw new Error(errors.transformerRaw(label));
+  if (operator.type === "isNull") return isNullRawOperator();
+  const child = operator.child;
+  if (child !== undefined) {
+    return operatorWithValue(operator, rewriteWriteTransformedOperator(child, column, key, label, state, depth + 1));
+  }
+  if (!operator.useParameter) return operatorWithValue(operator, operator.value);
+  const value = operator.value;
+  if (value === null || value === undefined) throw new Error(nullWhere(label, value));
+  if (operator.multipleParameters || ARRAY_OPERATOR_TYPES.has(operator.type)) {
+    if (!Array.isArray(value)) throw new Error(columnNotPrimitive(key));
+    if (operator.multipleParameters) {
+      const transformed = new Array<unknown>(value.length);
+      for (let index = 0; index < value.length; index += 1) {
+        const element = value[index];
+        if (element instanceof FindOperator) throw new Error(columnNotPrimitive(key));
+        if (element === null || element === undefined) throw new Error(nullWhere(label, element));
+        const fit = fitColumnValue(element, column);
+        if (!fit.ok) throwColumnFit(fit, column, label, key);
+        transformed[index] = fit.value;
+      }
+      return operatorWithValue(operator, transformed);
+    }
+    const transformed = transformTo(transformer, value);
+    if (!Array.isArray(transformed)) throw withColumnValueType(new Error(errors.transformerArray(label, transformed)));
+    for (let index = 0; index < transformed.length; index += 1) {
+      const element = transformed[index];
+      if (element === null || element === undefined) throw new Error(nullWhere(label, element));
+      const fit = fitColumnDatabaseValue(element, column);
+      if (!fit.ok) throwColumnFit(fit, column, label, key);
+    }
+    return operatorWithValue(operator, transformed);
+  }
+  const fit = fitColumnValue(value, column);
+  if (!fit.ok) throwColumnFit(fit, column, label, key);
+  return operatorWithValue(operator, fit.value);
+};
+
+/** Validates a FindOperator on a column and returns the operator whose bound values are already transformed once. */
+const writeColumnOperator = (
+  operator: FindOperator<unknown>,
+  column: ColumnMetadata,
+  key: string,
+  label: string,
+  state: WriteState,
+  depth: number,
+): FindOperator<unknown> => {
+  if (isJsonColumn(column)) {
+    if (column.transformer === undefined) {
+      countColumnOperator(operator, state, depth + 1);
+      return operator;
+    }
+    const copy = rewriteTransformedJsonOperator(operator, label, state, depth + 1);
+    copy.transformValue(column.transformer);
+    return copy;
+  }
+  if (column.transformer === undefined) {
+    return rewriteColumnOperator(operator, column, key, label, state, depth);
+  }
+  return rewriteWriteTransformedOperator(operator, column, key, label, state, depth);
+};
+
+/** One column's condition for a write; the value is fitted and transformed once, into the parameter that is bound. */
+const compileWriteColumnValue = (
+  value: unknown,
+  column: ColumnMetadata,
+  key: string,
+  label: string,
+  metadata: EntityMetadata,
+  credentialField: string,
+  state: WriteState,
+  depth: number,
+  ctx: WriteSqlContext,
+  capture: Map<string, CapturedWriteValue> | undefined,
+  insideRelation: boolean,
+): string => {
+  const sqlColumn = ctx.escape(column.databaseName);
+  if (value instanceof FindOperator) {
+    const operator = writeColumnOperator(value, column, key, label, state, depth);
+    capture?.set(column.propertyPath, { kind: "operator", operator, raw: value });
+    return compileWriteOperator(operator, sqlColumn, ctx);
+  }
+  const condition = (bound: unknown, raw: unknown): string => {
+    capture?.set(column.propertyPath, { kind: "value", value: bound, raw });
+    return `${sqlColumn} = ${ctx.add(bound)}`;
+  };
+  if (value instanceof Date || Buffer.isBuffer(value)) {
+    return condition(bindWriteColumnValue(value, column, label, key, false), value);
+  }
+  if (Array.isArray(value)) {
+    if (isJsonColumn(column)) {
+      assertNoCredential(value, credentialField, state, depth + 1);
+      return condition(bindWriteColumnValue(value, column, label, key, false), value);
+    }
+    if (column.transformer !== undefined) {
+      assertNoCredential(value, credentialField, state, depth + 1);
+      return condition(bindWriteColumnValue(value, column, label, key, false), value);
+    }
+    if (value.length === 0) {
+      throw new Error(insideRelation ? nestedEntityKeyOnly : emptyWhere);
+    }
+    for (let index = 0; index < value.length; index += 1) {
+      const element = value[index];
+      if (element === null || element === undefined) throw new Error(nullWhere(label, element));
+      bindWriteColumnValue(element, column, label, key, false);
+    }
+    return condition(value, value);
+  }
+  if (value !== null && typeof value === "object") {
+    if (isEntityInstance(value, metadata)) throw new Error(columnNotEntity(key));
+    if (isJsonColumn(column)) {
+      assertNoCredential(value, credentialField, state, depth + 1);
+      return condition(bindWriteColumnValue(value, column, label, key, false), value);
+    }
+    if (column.transformer !== undefined) {
+      assertNoCredential(value, credentialField, state, depth + 1);
+      return condition(bindWriteColumnValue(value, column, label, key, false), value);
+    }
+    if (!isColumnLeaf(value, column)) throw new Error(columnNotPrimitive(key));
+    assertNoCredential(value, credentialField, state, depth + 1);
+    return condition(bindWriteColumnValue(value, column, label, key, false), value);
+  }
+  return condition(bindWriteColumnValue(value, column, label, key, false), value);
+};
+
+/**
+ * Refuses every key of a relation object that is not one of the relation's referenced join columns: a write query
+ * binds only those columns.
+ */
+const assertRelationOnlyJoinKeys = (
+  value: Record<string, unknown>,
+  metadata: EntityMetadata,
+  joinColumns: ReadonlyArray<{ readonly referencedColumn?: ColumnMetadata }>,
+  method: WriteMethod,
+  label: string,
+): void => {
+  const allowed = new Set(joinColumns.map((join) => join.referencedColumn!.propertyPath));
+  const credentialField = passwordFieldOf(metadata);
+  const classify = (path: string): "leaf" | "container" | undefined => {
+    if (allowed.has(path)) return "leaf";
+    for (const allowedPath of allowed) {
+      if (allowedPath.startsWith(`${path}.`)) return "container";
+    }
+    return undefined;
+  };
+  const walk = (container: Record<string, unknown>, prefix: string): void => {
+    for (const key in container) {
+      // Credential and nested relation keys keep their own diagnostics from the validation walk.
+      if (key === credentialField) continue;
+      const path = prefix === "" ? key : `${prefix}.${key}`;
+      const entry = container[key];
+      if (Array.isArray(entry)) throw new Error(errors.writeRelationArrayValue(method, label, path));
+      const kind = classify(path);
+      if (kind === undefined) {
+        if (metadata.findRelationWithPropertyPath?.(path) !== undefined) continue;
+        throw new Error(errors.writeRelationKey(method, label, path));
+      }
+      if (kind !== "container") continue;
+      if (
+        entry !== null
+        && typeof entry === "object"
+        && !(entry instanceof FindOperator)
+        && !(entry instanceof Date)
+        && !Buffer.isBuffer(entry)
+        && !ArrayBuffer.isView(entry)
+      ) {
+        walk(entry as Record<string, unknown>, path);
+      }
+    }
+  };
+  walk(value, "");
+};
+
+/** Compiles a relation key on a write to the join column conditions; a write query joins nothing. */
+const compileWriteRelation = (
+  value: unknown,
+  relation: WhereRelation,
+  state: WriteState,
+  depth: number,
+  relationDepth: number,
+  label: string,
+  ctx: WriteSqlContext,
+  metadata: EntityMetadata,
+): string[] => {
+  const joinColumns = relation.joinColumns ?? [];
+  if (
+    (!relation.isManyToOne && !relation.isOneToOneOwner)
+    || joinColumns.length === 0
+    || joinColumns.some((join) => join.referencedColumn === undefined)
+  ) {
+    throw new Error(errors.writeRelationNoJoin(state.method, label));
+  }
+  if (value instanceof FindOperator) {
+    if (joinColumns.length !== 1) throw new Error(errors.writeRelationOperator(state.method, label));
+    const join = joinColumns[0]!;
+    const operator = rewriteRelationOperator(value, relation, state, depth + 1, relationDepth, label);
+    return [compileWriteOperator(operator, ctx.escape(join.databaseName), ctx)];
+  }
+  if (Array.isArray(value)) throw new Error(errors.writeRelationArray(state.method, label));
+  if (value === null || value === undefined) throw new Error(nullWhere(label, value));
+  if (typeof value !== "object") throw new Error(relationNotWhere(label));
+  const entity = isEntityInstance(value, relation.inverseEntityMetadata);
+  let capture: Map<string, CapturedWriteValue> | undefined;
+  if (!entity && !isPlainObject(value)) throw new Error(relationNotWhere(label));
+  if (entity) {
+    if (entityIdMap(relation.inverseEntityMetadata, value) === undefined) throw new Error(nestedEntityKeyOnly);
+  } else {
+    capture = new Map();
+    assertRelationOnlyJoinKeys(
+      value as Record<string, unknown>,
+      relation.inverseEntityMetadata,
+      joinColumns,
+      state.method,
+      label,
+    );
+    const validationCtx = createWriteSql(relation.inverseEntityMetadata, state.method);
+    const conditions = compileWriteBranch(
+      value as Record<string, unknown>,
+      relation.inverseEntityMetadata,
+      state,
+      depth + 1,
+      "",
+      label,
+      relationDepth + 1,
+      validationCtx,
+      state.model,
+      capture,
+      true,
+    );
+    if (conditions.length === 0) throw new Error(nestedEntityKeyOnly);
+  }
+  const conditions: string[] = [];
+  for (const join of joinColumns) {
+    const referenced = join.referencedColumn!;
+    let bound: unknown;
+    const entry = capture?.get(referenced.propertyPath);
+    if (entity) {
+      const raw = referenced.getEntityValue(value as object);
+      if (!raw) throw new Error(errors.writeRelationValue(state.method, label, referenced.propertyName));
+      bound = bindWriteColumnValue(raw, referenced, `${label}.${referenced.propertyName}`, referenced.propertyName, false);
+    } else {
+      if (entry === undefined) {
+        throw new Error(errors.writeRelationValue(state.method, label, referenced.propertyName));
+      }
+      if (!entry.raw) throw new Error(errors.writeRelationValue(state.method, label, referenced.propertyName));
+      if (entry.kind === "operator") {
+        conditions.push(compileWriteOperator(entry.operator, ctx.escape(join.databaseName), ctx));
+        continue;
+      }
+      bound = entry.value;
+    }
+    conditions.push(`${ctx.escape(join.databaseName)} = ${ctx.add(bound)}`);
+  }
+  return conditions;
+};
+
+/** Compiles an embedded where object or array on a write; the columns are flat columns of the same table. */
+const compileWriteEmbeddedValue = (
+  value: unknown,
+  metadata: EntityMetadata,
+  state: WriteState,
+  depth: number,
+  relationDepth: number,
+  path: string,
+  label: string,
+  ctx: WriteSqlContext,
+  capture: Map<string, CapturedWriteValue> | undefined,
+  insideRelation: boolean,
+): string[] => {
+  const isContainer = (entry: unknown): entry is Record<string, unknown> =>
+    entry !== null
+    && typeof entry === "object"
+    && !(entry instanceof FindOperator)
+    && !(entry instanceof Date)
+    && !Buffer.isBuffer(entry)
+    && !ArrayBuffer.isView(entry)
+    && !isEntityInstance(entry, metadata);
+  if (Array.isArray(value)) {
+    if (value.length === 0) throw new Error(insideRelation ? nestedEntityKeyOnly : emptyWhere);
+    const branches: string[] = [];
+    for (let index = 0; index < value.length; index += 1) {
+      const entry = value[index];
+      const entryLabel = `${label}[${index}]`;
+      if (entry === null || entry === undefined) throw new Error(nullWhere(entryLabel, entry));
+      if (!isContainer(entry)) throw new Error(whereNotObject(entryLabel, entry));
+      const conditions = compileWriteBranch(
+        entry,
+        metadata,
+        state,
+        depth + 2,
+        path,
+        entryLabel,
+        relationDepth,
+        ctx,
+        state.model,
+        capture,
+        insideRelation,
+      );
+      if (conditions.length === 0) throw new Error(errors.writeEmbedNoCondition(state.method, entryLabel));
+      branches.push(renderWriteBranch(conditions));
+    }
+    return [branches.length === 1 ? branches[0]! : `(${branches.join(" OR ")})`];
+  }
+  if (value === null || value === undefined) throw new Error(nullWhere(label, value));
+  if (!isContainer(value)) throw new Error(whereNotObject(label, value));
+  const conditions = compileWriteBranch(
+    value,
+    metadata,
+    state,
+    depth + 1,
+    path,
+    label,
+    relationDepth,
+    ctx,
+    state.model,
+    capture,
+    insideRelation,
+  );
+  if (conditions.length === 0) throw new Error(errors.writeEmbedNoCondition(state.method, label));
+  return conditions;
+};
+
+/** Compiles one where object's conditions for a write, with the same checks as the finder rewrite. */
+const compileWriteBranch = (
+  where: Record<string, unknown>,
+  metadata: EntityMetadata,
+  state: WriteState,
+  depth: number,
+  prefix: string,
+  label: string,
+  relationDepth: number,
+  ctx: WriteSqlContext,
+  model: typeof Model,
+  capture: Map<string, CapturedWriteValue> | undefined,
+  insideRelation: boolean,
+): string[] => {
+  if (depth > MAX_WHERE_DEPTH) throw new Error(whereTooDeep);
+  enterWhereNode(state);
+  if (state.seen.has(where)) throw new Error(cyclicWhere);
+  state.seen.add(where);
+  try {
+    const credentialField = passwordFieldOf(metadata);
+    if (Object.prototype.hasOwnProperty.call(where, credentialField)) throw new Error(passwordLookup);
+    const conditions: string[] = [];
+    for (const key in where) {
+      if (key === credentialField) throw new Error(passwordLookup);
+      const value = where[key];
+      const path = prefix === "" ? key : `${prefix}.${key}`;
+      const keyLabel = label === "" ? key : `${label}.${key}`;
+      if (value === null || value === undefined) throw new Error(nullWhere(keyLabel, value));
+      const strictColumn = metadata.findColumnWithPropertyPathStrict?.(path);
+      const relation = strictColumn === undefined ? metadata.findRelationWithPropertyPath?.(path) : undefined;
+      const embedded = metadata.findEmbeddedWithPropertyPath?.(path);
+      const column = strictColumn ?? metadata.findColumnWithPropertyPath?.(path);
+      if (relation !== undefined) {
+        if (insideRelation || relationDepth > 0 || prefix !== "" || relation.embeddedMetadata !== undefined) {
+          throw new Error(errors.writeDeeperRelation(state.method, keyLabel));
+        }
+        const added = compileWriteRelation(
+          value,
+          relation,
+          state,
+          depth + 1,
+          relationDepth + 1,
+          keyLabel,
+          ctx,
+          metadata,
+        );
+        if (added.length === 0) throw new Error(insideRelation ? nestedEntityKeyOnly : emptyWhere);
+        conditions.push(...added);
+        continue;
+      }
+      if (embedded !== undefined) {
+        const added = compileWriteEmbeddedValue(
+          value,
+          metadata,
+          state,
+          depth,
+          relationDepth,
+          path,
+          keyLabel,
+          ctx,
+          capture,
+          insideRelation,
+        );
+        if (added.length === 0) throw new Error(errors.writeEmbedNoCondition(state.method, keyLabel));
+        conditions.push(...added);
+        continue;
+      }
+      if (column === undefined) throw new EntityPropertyNotFoundError(path, metadata);
+      const condition = compileWriteColumnValue(
+        value,
+        column,
+        key,
+        keyLabel,
+        metadata,
+        credentialField,
+        state,
+        depth,
+        ctx,
+        capture,
+        insideRelation,
+      );
+      if (condition.length === 0) throw new Error(insideRelation ? nestedEntityKeyOnly : emptyWhere);
+      conditions.push(condition);
+    }
+    return conditions;
+  } finally {
+    state.seen.delete(where);
+  }
+};
+
+/** Compiles write criteria (primitive ids, an object where or an OR array) into SQL and its bound parameters. */
+const compileWriteCriteria = (
+  model: typeof Model,
+  metadata: EntityMetadata,
+  criteria: unknown,
+  method: WriteMethod,
+): { sql: string; parameters: Record<string, unknown> } => {
+  const ctx = createWriteSql(metadata, method);
+  const state: WriteState = { seen: new WeakSet(), leaves: new WeakSet(), nodes: 0, method, model };
+  if (Array.isArray(criteria)) {
+    if (criteria.length === 0) throw new Error(emptyWhere);
+    if (criteria.every(isPrimitiveIdCandidate)) {
+      const { property, column } = writePrimaryColumn(model, metadata);
+      const values: unknown[] = [];
+      for (let index = 0; index < criteria.length; index += 1) {
+        const entry = criteria[index];
+        if (entry === null || entry === undefined) {
+          throw withColumnValueType(new Error(writeErrorMessage(columnNotPrimitive(property), method)));
+        }
+        values.push(bindWriteColumnValue(entry, column, property, property, true, method));
+      }
+      return {
+        sql: renderPrimaryIdCondition(column, values, ctx),
+        parameters: ctx.params,
+      };
+    }
+    const branches = new Array<string>(criteria.length);
+    for (let index = 0; index < criteria.length; index += 1) {
+      const entry = criteria[index];
+      const branchLabel = `[${index}]`;
+      if (entry === null || entry === undefined) throw new Error(nullWhere(branchLabel, entry));
+      if (
+        typeof entry !== "object"
+        || Array.isArray(entry)
+        || entry instanceof FindOperator
+        || entry instanceof Date
+        || Buffer.isBuffer(entry)
+        || ArrayBuffer.isView(entry)
+      ) {
+        throw new Error(whereNotObject(branchLabel, entry));
+      }
+      const conditions = compileWriteBranch(
+        entry as Record<string, unknown>,
+        metadata,
+        state,
+        2,
+        "",
+        branchLabel,
+        0,
+        ctx,
+        model,
+        undefined,
+        false,
+      );
+      if (conditions.length === 0) throw new Error(emptyWhere);
+      branches[index] = renderWriteBranch(conditions);
+    }
+    return {
+      sql: branches.length === 1 ? branches[0]! : `(${branches.join(" OR ")})`,
+      parameters: ctx.params,
+    };
+  }
+  if (criteria === null || criteria === undefined) throw new Error(emptyWhere);
+  if (typeof criteria === "object") {
+    if (criteria instanceof FindOperator || (ArrayBuffer.isView(criteria) && !(criteria instanceof Uint8Array))) {
+      throw new Error(whereNotObject("", criteria));
+    }
+    if (!(criteria instanceof Date) && !Buffer.isBuffer(criteria) && !(criteria instanceof Uint8Array)) {
+      const conditions = compileWriteBranch(
+        criteria as Record<string, unknown>,
+        metadata,
+        state,
+        1,
+        "",
+        "",
+        0,
+        ctx,
+        model,
+        undefined,
+        false,
+      );
+      if (conditions.length === 0) throw new Error(emptyWhere);
+      return { sql: renderWriteBranch(conditions), parameters: ctx.params };
+    }
+  }
+  const { property, column } = writePrimaryColumn(model, metadata);
+  const value = bindWriteColumnValue(criteria, column, property, property, true, method);
+  return {
+    sql: renderPrimaryIdCondition(column, [value], ctx),
+    parameters: ctx.params,
+  };
+};
+
 const fillableGuard = (input: Record<string, any>, fillable: string[]) => {
   const result: Record<string, any> = {};
   for (const key in input) {
@@ -1832,8 +2601,11 @@ export default class Model extends BaseEntity {
 
   static async update(criteria: any, data: any): Promise<UpdateResult> {
     const input = await cast(this.name, fillableGuard(data, this.fillable), this.passwordField);
-
-    return super.update(criteria, input);
+    const repository = this.getRepository();
+    const where = compileWriteCriteria(this, repository.metadata, criteria, "update");
+    const query = repository.createQueryBuilder().update(repository.metadata.target).set(input);
+    query.where(where.sql, where.parameters);
+    return query.execute();
   }
 
   /**
@@ -1965,6 +2737,50 @@ async function guardedFindAndCountBy<T extends BaseEntity>(
   return base.call(this, guarded);
 }
 
+/** `Model.delete(criteria)` through the write guard and the same compiled where as `update()` (A11). */
+async function guardedDelete<T extends BaseEntity>(this: ModelClass<T>, criteria: any): Promise<DeleteResult> {
+  const repository = this.getRepository();
+  const where = compileWriteCriteria(this as unknown as typeof Model, repository.metadata, criteria, "delete");
+  const query = repository.createQueryBuilder().delete().from(repository.metadata.target);
+  query.where(where.sql, where.parameters);
+  return query.execute();
+}
+
+/** `preload(entityLike)` with a primary key that does not fit resolved `undefined` before any query (A11). */
+async function guardedPreload<T extends BaseEntity>(
+  this: ModelClass<T>,
+  entityLike: DeepPartial<T>,
+): Promise<T | undefined> {
+  const repository = this.getRepository();
+  const metadata = repository.metadata;
+  const values: unknown[] = [];
+  let missing = false;
+  for (const column of metadata.primaryColumns) {
+    let value: unknown;
+    try {
+      value = column.getEntityValue(entityLike as object);
+    } catch {
+      return undefined;
+    }
+    if (value === null || value === undefined) {
+      missing = true;
+      break;
+    }
+    values.push(value);
+  }
+  if (!missing) {
+    try {
+      for (let index = 0; index < metadata.primaryColumns.length; index += 1) {
+        if (!fitColumnValue(values[index], metadata.primaryColumns[index]!).ok) return undefined;
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  const preloader = repository as unknown as { preload(like: unknown): Promise<T | undefined> };
+  return preloader.preload(entityLike);
+}
+
 Object.assign(Model, {
   findOne: guardedFindOne,
   findOneOrFail: guardedFindOneOrFail,
@@ -1972,4 +2788,6 @@ Object.assign(Model, {
   findBy: guardedFindBy,
   findOneByOrFail: guardedFindOneByOrFail,
   findAndCountBy: guardedFindAndCountBy,
+  delete: guardedDelete,
+  preload: guardedPreload,
 });

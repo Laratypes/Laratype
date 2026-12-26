@@ -149,6 +149,7 @@ const STRING_COLUMN_TYPES: ReadonlySet<string> = new Set([
   "enum",
   "set",
   "simple-enum",
+  "simple-array",
 ]);
 
 const NUMERIC_COLUMN_TYPES: ReadonlySet<string> = new Set([
@@ -222,16 +223,16 @@ const columnKind = (column: Pick<ColumnMetadata, "type">): ColumnKind => {
 const DECIMAL_LITERAL = /^[+-]?[0-9]+(?:\.[0-9]+)?$/;
 
 /** The failure reason of a value that is a scalar but does not fit its column's type. */
-export type ColumnValueReason = "non-scalar" | "string" | "numeric" | "boolean" | "date";
+export type ColumnValueReason = "non-scalar" | "string" | "numeric" | "boolean" | "date" | "binary";
 
 /** The result of the one column-value rule: the transformed scalar when it fits, or the failure reason. */
 export type ColumnValueFit =
   | { readonly ok: true; readonly value: unknown }
   | { readonly ok: false; readonly reason: ColumnValueReason; readonly value: unknown };
 
-/** Whether a scalar fits the column's type family; json, binary and unknown types take every scalar as today. */
-const scalarFits = (value: ScalarValue, kind: Exclude<ColumnKind, "json">): boolean => {
-  if (kind === "unknown" || kind === "binary") return true;
+/** Whether a scalar fits the column's type family; json owns its value and an unknown type takes any scalar. */
+const scalarFits = (value: ScalarValue, kind: Exclude<ColumnKind, "json" | "binary">): boolean => {
+  if (kind === "unknown") return true;
   if (kind === "string") return typeof value === "string" || isValidDate(value) || Buffer.isBuffer(value);
   if (kind === "numeric") {
     return (
@@ -256,12 +257,19 @@ const scalarFits = (value: ScalarValue, kind: Exclude<ColumnKind, "json">): bool
 
 /**
  * Checks a value already in the column's database representation (no `transformer.to`): the rule for the column's
- * driver type family. Binary and unknown types take any scalar (`Uint8Array` on a binary column), json owns its value.
+ * driver type family. A binary column takes a string, a Buffer or a Uint8Array; json owns its value; an unknown
+ * driver type takes any scalar.
  */
 export const fitColumnDatabaseValue = (value: unknown, column: ColumnMetadata): ColumnValueFit => {
   const kind = columnKind(column);
   if (kind === "json") return { ok: true, value };
-  if (kind === "binary" && value instanceof Uint8Array) return { ok: true, value };
+  if (kind === "binary") {
+    if (typeof value === "string" || Buffer.isBuffer(value) || value instanceof Uint8Array) {
+      return { ok: true, value };
+    }
+    if (!isScalarValue(value)) return { ok: false, reason: "non-scalar", value };
+    return { ok: false, reason: "binary", value };
+  }
   if (!isScalarValue(value)) return { ok: false, reason: "non-scalar", value };
   return scalarFits(value, kind)
     ? { ok: true, value }
@@ -273,7 +281,7 @@ export const fitColumnDatabaseValue = (value: unknown, column: ColumnMetadata): 
  * A transformer column applies `transformer.to` first and checks the result with `fitColumnDatabaseValue()`; the
  * returned `value` is the transformed value, while a caller that hands the value to TypeORM's `find` keeps the
  * original so TypeORM applies `to` once. A non-scalar result on a non-json column is refused; a json column owns its
- * value. Binary and unknown driver types keep A9's behaviour (any scalar; `Uint8Array` is checked by the caller).
+ * value, a binary column takes a string, a Buffer or a Uint8Array, and an unknown driver type takes any scalar.
  */
 export const fitColumnValue = (value: unknown, column: ColumnMetadata): ColumnValueFit => {
   if (column.transformer !== undefined) {
