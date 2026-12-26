@@ -3,10 +3,12 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { isEqual } from "es-toolkit";
 import { isBodylessStatus, validate } from "@laratype/contract";
 import type { AnyEndpoint, StandardSchemaV1 } from "@laratype/contract";
+import type { KernelRouteParams } from "../contracts";
 import ResponseSupport from "../supports/Response";
 import JsonResource from "../resource/json/JsonResource";
 import ResponseKernel from "./Response";
 import { isBodyHeader, isRedirectHeader } from "./bodyHeaders";
+import { cancelResponseBody, isNativeResponse } from "./nativeResponse";
 import { isProduction } from "../supports/runtime";
 
 const fail = (route: string, message: string): never => {
@@ -49,8 +51,28 @@ const isSuccess = (status: number) => status >= 200 && status <= 299;
  * endpoint's. The `Location` and `Content-Location` of a `201 Created` are the exception: they name the created
  * resource, not the body (RFC 9110 §15.3.2, §8.7). An endpoint cannot declare a 3xx (its status is checked to be 2xx),
  * so a redirect is a 0.5 `Response`, sent as it is above.
+ *
+ * A native web `Response` as the final result once the handler step (handler plus interceptors) completed with a value
+ * is refused before validation or serialization: the contract stays the authority, whoever built it. A middleware
+ * answering while the handler step did not complete (no `next()`, or `next()` threw) may return one, and it is sent as
+ * it is.
  */
-export const resolveContractResponse = async (ctx: Context, result: unknown, endpoint: AnyEndpoint, route: string) => {
+export const resolveContractResponse = async (
+  ctx: Context,
+  result: unknown,
+  endpoint: AnyEndpoint,
+  route: string,
+  handlerCompleted = true,
+) => {
+  if (isNativeResponse(result)) {
+    if (!handlerCompleted) {
+      return ResponseKernel.resolveResponse(ctx, result, { name: route } as KernelRouteParams);
+    }
+    cancelResponseBody(result);
+    throw new Error(
+      `[@laratype/http] ${route}: a contract route cannot answer with a native Response once the handler step has completed: return the data that the endpoint declares, throw a contract error for an error answer, use the 0.5 Response helper for extra headers or a redirect, or use an ad-hoc route to send a native Response`,
+    );
+  }
   const support = result instanceof ResponseSupport ? result : undefined;
   const set = support?.getHttpStatus();
   if (support && (support.getRedirectUrl() || (set !== undefined && !isSuccess(set)))) {

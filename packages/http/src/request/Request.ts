@@ -79,6 +79,11 @@ const snapshotExtension = (ext: object): object => {
 /** The ctx keys of a contract route an extension cannot replace: the validated input and the pinned endpoint. */
 const RESERVED_EXTENSION_KEYS: ReadonlySet<string> = new Set(["query", "body", "endpoint"]);
 
+/** Whether the handler step (handler plus interceptors) completed with a value. */
+interface PipelineOutcome {
+  handlerCompleted?: boolean;
+}
+
 type PipeLineType = {
   type: 'middleware',
   handler: MiddlewareClass,
@@ -310,11 +315,13 @@ export default class Request extends AppServiceProvider {
     }
   }
 
-  public static async pipeline(requestInstance: RequestSupport, pipelines: PipeLineType[], routeOption: KernelRouteParams, res: Response) {
+  public static async pipeline(requestInstance: RequestSupport, pipelines: PipeLineType[], routeOption: KernelRouteParams, res: Response | (() => Response), outcome?: PipelineOutcome) {
     if(pipelines.length) {
       const pipeline = async () => {
         let index = 0;
         let error: any;
+        // Interceptors wrap the handler: the handler step completes only when the whole interceptor chain returns
+        const hasInterceptors = pipelines.some((step) => step.type === 'interceptors');
         // What the handler gets: the 0.5 request, or the ctx of a contract route
         let handlerArg: unknown = requestInstance;
         // The `r.bind()` models, resolved once by the bindings step and merged into the ctx params (H7 #118)
@@ -343,13 +350,17 @@ export default class Request extends AppServiceProvider {
             }
             else if(currentPipelineType === 'controller') {
               if(routeOption.controller) {
-                return await this.controllerKernel(routeOption.controller)(handlerArg)
+                const answer = await this.controllerKernel(routeOption.controller)(handlerArg);
+                if(outcome && !hasInterceptors) outcome.handlerCompleted = true;
+                return answer;
               }
               // An ad-hoc route (`r.get('/health', () => 'ok')`, H12 #139) has no contract: its handler gets the 0.5
               // request and the raw path params (no model binding), not the ctx of a contract handler
               if('handler' in routeOption) {
                 const { handler } = routeOption;
-                return await handler(requestInstance, ContextApi.getModelBindings())
+                const answer = await handler(requestInstance, ContextApi.getModelBindings());
+                if(outcome && !hasInterceptors) outcome.handlerCompleted = true;
+                return answer;
               }
               return await next(arg);
             }
@@ -469,7 +480,9 @@ export default class Request extends AppServiceProvider {
                   return await run();
                 });
               };
-              return await run();
+              const answer = await run();
+              if(outcome) outcome.handlerCompleted = true;
+              return answer;
             }
             else {
               // Constructor DI (H21 #269): the middleware comes from the request's container, as the controller does
@@ -487,7 +500,9 @@ export default class Request extends AppServiceProvider {
               const previousResult = middleware.getPreviousResult();
               middleware.setPreviousResult(arg);
               try {
-                return await middleware.handle(requestInstance, res, next);
+                // Read ctx.res lazily only here, for the 0.5 middleware: it gets the real context Response
+                const middlewareRes = typeof res === 'function' ? res() : res;
+                return await middleware.handle(requestInstance, middlewareRes, next);
               } finally {
                 middleware.setPreviousResult(previousResult);
               }
@@ -625,14 +640,23 @@ export default class Request extends AppServiceProvider {
         pipelines.push({ type: 'controller' as const, handler: 'controller' });
 
         try {
-          const pipelineResult = await this.pipeline(transformedRequest, pipelines, routeOption, ctx.res);
+          const outcome: PipelineOutcome = {};
+          // A getter so a route without a 0.5 middleware does not initialize Hono's response store: a native Response
+          // can then be assigned by Hono as it is, without rebuilding (or materializing its lightweight class)
+          const pipelineResult = await this.pipeline(transformedRequest, pipelines, routeOption, () => ctx.res, outcome);
           if(pipelineResult instanceof Error) {
             throw pipelineResult;
           }
           // `await`ed inside the try: a contract response resolution that rejects (a `JsonResource` whose `toJson()`
           // throws) is a route error too, and must be checked, not escape the catch as a rejected promise
           return routeOption.endpoint
-            ? await resolveContractResponse(ctx, pipelineResult, routeOption.endpoint, routeOption.name ?? routeOption.path)
+            ? await resolveContractResponse(
+              ctx,
+              pipelineResult,
+              routeOption.endpoint,
+              routeOption.name ?? routeOption.path,
+              outcome.handlerCompleted === true,
+            )
             : ResponseKernel.resolveResponse(ctx, pipelineResult, routeOption);
         }
         catch (error) {
