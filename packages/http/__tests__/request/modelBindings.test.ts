@@ -1,8 +1,8 @@
 // D7 #114: the 0.5 Route.bind / Route.model bindings live in the app container's ModelBindingRegistry
 import 'reflect-metadata'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
-import { BaseEntity, DataSource, EntitySchema } from 'typeorm'
+import { BaseEntity, DataSource, EntitySchema, type EntityMetadata } from 'typeorm'
 import { Model } from '@laratype/database'
 import { Container, depsRegistry, Facade } from '@laratype/core'
 import { bootProviders, HTTP_APP, InternalException, ModelBindingRegistry, ServiceProvider } from '@laratype/support'
@@ -356,5 +356,352 @@ describe('the 0.5 route model bindings', () => {
     await bootProviders(container, [RequestKernel, RegistersBinder])
 
     expect(container.make(ModelBindingRegistry).bindings.user).toBe(binder)
+  })
+})
+
+describe('0.5 Route.model lookups over real TypeORM metadata (A10 #464)', () => {
+  const keyTransformer = {
+    to: (value: unknown) => String(value),
+    from: (value: unknown) => String(value),
+  }
+
+  class PlainUser extends BaseEntity {
+    declare id: number
+    declare name: string
+  }
+
+  class RouteKeyUser extends BaseEntity {
+    declare id: number
+    declare name: string
+    static findByRouteKey = vi.fn(async () => Object.assign(new RouteKeyUser(), { id: 999, name: 'Wrong' }))
+  }
+
+  class CompositeUser extends Model {
+    declare id: number
+    declare tenantId: string
+    declare name: string
+  }
+
+  class OverrideUser extends Model {
+    declare id: number
+    declare slug: string
+    declare name: string
+    static override get primaryKey(): string {
+      return 'slug'
+    }
+  }
+
+  class IntUser extends Model {
+    declare id: number
+    declare name: string
+  }
+
+  class StringUser extends Model {
+    declare id: string
+    declare name: string
+  }
+
+  class TransformerUser extends Model {
+    declare id: string
+    declare name: string
+  }
+
+  const schemas = [
+    new EntitySchema({
+      name: 'PlainUser',
+      tableName: 'plain_user',
+      target: PlainUser,
+      columns: { id: { type: Number, primary: true }, name: { type: String } },
+    }),
+    new EntitySchema({
+      name: 'RouteKeyUser',
+      tableName: 'route_key_user',
+      target: RouteKeyUser,
+      columns: { id: { type: Number, primary: true }, name: { type: String } },
+    }),
+    new EntitySchema({
+      name: 'CompositeUser',
+      tableName: 'composite_user',
+      target: CompositeUser,
+      columns: {
+        id: { type: Number, primary: true },
+        tenantId: { type: String, primary: true },
+        name: { type: String },
+      },
+    }),
+    new EntitySchema({
+      name: 'OverrideUser',
+      tableName: 'override_user',
+      target: OverrideUser,
+      columns: {
+        id: { type: Number, primary: true },
+        slug: { type: String },
+        name: { type: String },
+      },
+    }),
+    new EntitySchema({
+      name: 'IntUser',
+      tableName: 'int_user',
+      target: IntUser,
+      columns: { id: { type: Number, primary: true }, name: { type: String } },
+    }),
+    new EntitySchema({
+      name: 'StringUser',
+      tableName: 'string_user',
+      target: StringUser,
+      columns: { id: { type: String, primary: true }, name: { type: String } },
+    }),
+    new EntitySchema({
+      name: 'TransformerUser',
+      tableName: 'transformer_user',
+      target: TransformerUser,
+      columns: {
+        id: { type: String, primary: true, transformer: keyTransformer },
+        name: { type: String },
+      },
+    }),
+  ]
+
+  interface QueryRecord {
+    sql: string
+    parameters: unknown[]
+  }
+
+  const queries: QueryRecord[] = []
+  let rowsFor: (sql: string, parameters: unknown[]) => Array<Record<string, unknown>> = () => []
+  let queryFailure: Error | undefined
+  let dataSource: DataSource
+
+  const runner = {
+    isTransactionActive: false,
+    broadcaster: { broadcast: async () => {} },
+    release: async () => {},
+    query: async (sql: string, parameters: unknown[] = [], useStructuredResult = false) => {
+      queries.push({ sql, parameters })
+      if (queryFailure) throw queryFailure
+      const records = rowsFor(sql, parameters)
+      return useStructuredResult ? { records, raw: records, affected: 0 } : records
+    },
+  }
+
+  const rawRows = (metadata: EntityMetadata, rows: Array<Record<string, unknown>>) =>
+    rows.map((row) => {
+      const raw: Record<string, unknown> = {}
+      for (const [property, value] of Object.entries(row)) {
+        const column = metadata.findColumnWithPropertyName(property)
+        if (column) raw[`${metadata.name}_${column.databaseName}`] = value
+      }
+      return raw
+    })
+
+  const serveRows = (Provider: { name: string }, rows: Array<Record<string, unknown>>) => {
+    const raw = rawRows(dataSource.getMetadata(Provider.name), rows)
+    rowsFor = (_sql, parameters) => {
+      const parameter = parameters[0]
+      return raw.filter((row) => Object.values(row).some((value) => String(value) === String(parameter)))
+    }
+  }
+
+  const bootRoute = (modelClass: unknown, requestClass?: typeof LaratypeRequest) => {
+    const container = new Container({ deps: depsRegistry })
+    const app = new Hono()
+    container.instance(HTTP_APP, app)
+    Facade.setFacadeApplication(container)
+    new RequestKernel(container).boot()
+    new ResponseKernel(container).boot()
+    Route.model('user', modelClass)
+    class UserController extends Controller {
+      show(_request: unknown, bindings: Record<string, unknown>) {
+        return { user: bindings.user }
+      }
+    }
+    app.get('/legacy/users/:user', RequestKernel.handle({
+      method: 'get',
+      path: '/legacy/users/:user',
+      controller: [UserController, 'show'],
+      ...(requestClass ? { request: requestClass } : {}),
+    }))
+    return app
+  }
+
+  const expectOneQuery = (Provider: { name: string }, pattern: RegExp, parameters: unknown[]) => {
+    expect(queries).toHaveLength(1)
+    const query = queries[0]!
+    const table = dataSource.getMetadata(Provider.name).tableName
+    expect(query.sql).toContain(`FROM \`${table}\` \`${Provider.name}\``)
+    expect(query.sql).toMatch(pattern)
+    expect(query.parameters).toEqual(parameters)
+  }
+
+  beforeAll(async () => {
+    dataSource = new DataSource({
+      type: 'mysql',
+      host: 'localhost',
+      username: 'bench',
+      database: 'bench',
+      entities: schemas,
+      synchronize: false,
+    })
+    await (dataSource as unknown as { buildMetadatas(): Promise<void> }).buildMetadatas()
+    ;(dataSource as unknown as { createQueryRunner: () => unknown }).createQueryRunner = () => runner
+    for (const Provider of [PlainUser, RouteKeyUser, CompositeUser, OverrideUser, IntUser, StringUser, TransformerUser]) {
+      ;(Provider as unknown as { dataSource: DataSource }).dataSource = dataSource
+    }
+  })
+
+  beforeEach(() => {
+    queries.length = 0
+    rowsFor = () => []
+    queryFailure = undefined
+    RouteKeyUser.findByRouteKey.mockClear()
+  })
+
+  it('keeps the plain BaseEntity findOne(where) lookup with an empty table and several rows', async () => {
+    const app = bootRoute(PlainUser)
+    serveRows(PlainUser, [])
+    const empty = await app.request('/legacy/users/7')
+    expect(empty.status).toBe(404)
+    expect(await empty.json()).toEqual({ code: 'NOT_FOUND', message: 'Requested resource not found.' })
+    expectOneQuery(PlainUser, /`PlainUser`\.`id` = \?/, ['7'])
+
+    queries.length = 0
+    serveRows(PlainUser, [
+      { id: 1, name: 'Ada' },
+      { id: 7, name: 'Grace' },
+      { id: 8, name: 'Lin' },
+    ])
+    const hit = await app.request('/legacy/users/7')
+    expect(hit.status).toBe(200)
+    expect(await hit.json()).toEqual({ user: { id: 7, name: 'Grace' } })
+    expectOneQuery(PlainUser, /`PlainUser`\.`id` = \?/, ['7'])
+  })
+
+  it('ignores a BaseEntity findByRouteKey override and still uses findOne(where)', async () => {
+    const app = bootRoute(RouteKeyUser)
+    serveRows(RouteKeyUser, [
+      { id: 1, name: 'Ada' },
+      { id: 7, name: 'Grace' },
+    ])
+    const hit = await app.request('/legacy/users/7')
+    expect(hit.status).toBe(200)
+    expect(await hit.json()).toEqual({ user: { id: 7, name: 'Grace' } })
+    expect(RouteKeyUser.findByRouteKey).not.toHaveBeenCalled()
+    expectOneQuery(RouteKeyUser, /`RouteKeyUser`\.`id` = \?/, ['7'])
+  })
+
+  it('looks a composite-key Model up by its first primary column', async () => {
+    const app = bootRoute(CompositeUser)
+    serveRows(CompositeUser, [])
+    const empty = await app.request('/legacy/users/7')
+    expect(empty.status).toBe(404)
+    expectOneQuery(CompositeUser, /`CompositeUser`\.`id` = \?/, ['7'])
+
+    queries.length = 0
+    serveRows(CompositeUser, [
+      { id: 1, tenantId: 't1', name: 'Ada' },
+      { id: 7, tenantId: 't2', name: 'Grace' },
+    ])
+    const hit = await app.request('/legacy/users/7')
+    expect(hit.status).toBe(200)
+    expect(await hit.json()).toEqual({ user: { id: 7, tenantId: 't2', name: 'Grace' } })
+    expectOneQuery(CompositeUser, /`CompositeUser`\.`id` = \?/, ['7'])
+  })
+
+  it('never returns a row by its slug when the Model overrides primaryKey', async () => {
+    const app = bootRoute(OverrideUser)
+    serveRows(OverrideUser, [{ id: 7, slug: 'ada', name: 'Wrong' }])
+    const refused = await app.request('/legacy/users/ada')
+    expect(refused.status).toBe(404)
+    expect(await refused.json()).toEqual({ code: 'NOT_FOUND', message: 'Requested resource not found.' })
+    expect(queries).toEqual([])
+  })
+
+  it('looks up int and string keys through the guarded findOne and returns the chosen row', async () => {
+    const intApp = bootRoute(IntUser)
+    serveRows(IntUser, [
+      { id: 1, name: 'Ada' },
+      { id: 7, name: 'Grace' },
+      { id: 8, name: 'Lin' },
+    ])
+    const intHit = await intApp.request('/legacy/users/7')
+    expect(intHit.status).toBe(200)
+    expect(await intHit.json()).toEqual({ user: { id: 7, name: 'Grace' } })
+    expectOneQuery(IntUser, /`IntUser`\.`id` = \?/, ['7'])
+
+    queries.length = 0
+    const stringApp = bootRoute(StringUser)
+    serveRows(StringUser, [
+      { id: '1', name: 'Ada' },
+      { id: '7', name: 'Grace' },
+      { id: '8', name: 'Lin' },
+    ])
+    const stringHit = await stringApp.request('/legacy/users/7')
+    expect(stringHit.status).toBe(200)
+    expect(await stringHit.json()).toEqual({ user: { id: '7', name: 'Grace' } })
+    expectOneQuery(StringUser, /`StringUser`\.`id` = \?/, ['7'])
+  })
+
+  it('runs a transformer key lookup once when the user is deleted and once when found', async () => {
+    const app = bootRoute(TransformerUser)
+    serveRows(TransformerUser, [])
+    const deleted = await app.request('/legacy/users/7')
+    expect(deleted.status).toBe(404)
+    expectOneQuery(TransformerUser, /`TransformerUser`\.`id` = \?/, ['7'])
+
+    queries.length = 0
+    serveRows(TransformerUser, [{ id: '7', name: 'Grace' }])
+    const hit = await app.request('/legacy/users/7')
+    expect(hit.status).toBe(200)
+    expect(await hit.json()).toEqual({ user: { id: '7', name: 'Grace' } })
+    expectOneQuery(TransformerUser, /`TransformerUser`\.`id` = \?/, ['7'])
+  })
+
+  it('answers 404 without a query for an id that does not fit its column', async () => {
+    const app = bootRoute(IntUser)
+    serveRows(IntUser, [{ id: 1, name: 'Ada' }, { id: 7, name: 'Grace' }])
+    for (const key of ['abc', '1e3']) {
+      const response = await app.request(`/legacy/users/${key}`)
+      expect(response.status, key).toBe(404)
+      expect(await response.json(), key).toEqual({ code: 'NOT_FOUND', message: 'Requested resource not found.' })
+    }
+    expect(queries).toEqual([])
+  })
+
+  it('rejects a database error as a 500 instead of a miss', async () => {
+    const app = bootRoute(IntUser)
+    serveRows(IntUser, [{ id: 7, name: 'Grace' }])
+    queryFailure = new Error('database down')
+    const logError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      const response = await app.request('/legacy/users/7')
+      expect(response.status).toBe(500)
+      expect(await response.text()).not.toContain('database down')
+    } finally {
+      logError.mockRestore()
+      log.mockRestore()
+    }
+    expectOneQuery(IntUser, /`IntUser`\.`id` = \?/, ['7'])
+  })
+
+  it('answers 404 before any query for a non-string route param', async () => {
+    class NonStringParamRequest extends LaratypeRequest {
+      static value: unknown = ['7']
+      override param(_key?: string): any {
+        return { user: NonStringParamRequest.value }
+      }
+    }
+    const app = bootRoute(IntUser, NonStringParamRequest)
+    serveRows(IntUser, [{ id: 1, name: 'Ada' }, { id: 7, name: 'Grace' }])
+    for (const value of [['7'], 7, { id: 7 }]) {
+      NonStringParamRequest.value = value
+      const response = await app.request('/legacy/users/7')
+      expect(response.status, String(value)).toBe(404)
+      expect(await response.json(), String(value)).toEqual({
+        code: 'NOT_FOUND',
+        message: 'Requested resource not found.',
+      })
+    }
+    expect(queries).toEqual([])
   })
 })

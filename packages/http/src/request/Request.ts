@@ -37,6 +37,10 @@ const loggablePath = (path: string): string =>
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
+/** Whether a thrown error is a column value type refusal from the database rule (docs/v1/database.md › Diagnostics). */
+const isColumnValueTypeError = (error: unknown): boolean =>
+  typeof error === "object" && error !== null && (error as { code?: unknown }).code === "COLUMN_VALUE_TYPE";
+
 /**
  * The query `processData` parsed for a request, for the contract input: one parse per request, shared by the 0.5
  * `input()` and the endpoint's query schema (H31 #308). Hono's `query()` and `queries()` parse the URL on every call,
@@ -186,8 +190,8 @@ export default class Request extends AppServiceProvider {
       Object.entries(modelBindings).map(async ([key, binding]) => {
         const isModel = this.isModel(binding);
         let modelInstance;
-        // A route parameter is a path string: an array handed by a request is a miss before any model or resolver
-        if (Array.isArray(binding.param)) {
+        // A route parameter is a path string: any other value is a miss before any model or resolver lookup
+        if (typeof binding.param !== "string") {
           modelInstance = null;
         }
         else if(isModel) {
@@ -197,17 +201,17 @@ export default class Request extends AppServiceProvider {
           if(!primaryKey) {
             throw new InternalException(`Model ${modelClass.name} does not have a primary key defined.`)
           }
-          // Route binders already tell a Laratype model by its static findByRouteKey; only those have the guarded
-          // find(id) by primary key. A plain TypeORM BaseEntity keeps findOne(where), and a composite-key Model keeps
-          // the 0.5 lookup by its first primary column (its primaryKey getter refuses a composite key).
-          const isLaratypeModel = typeof modelClass.findByRouteKey === "function";
-          const compositeKey = isLaratypeModel && (modelClass.getRepository().metadata.primaryColumns?.length ?? 0) > 1;
-          if (isLaratypeModel && !compositeKey) {
-            modelInstance = await modelClass.find(paramValue);
-          } else {
-            modelInstance = await modelClass.findOne({ where: { [primaryKey]: paramValue } });
+          try {
+            modelInstance = await modelClass.findOne({
+              where: {
+                [primaryKey]: paramValue
+              }
+            });
+          } catch (error) {
+            if (!isColumnValueTypeError(error)) throw error;
+            // A key that does not fit its column is a miss (404), like a missing row
+            modelInstance = null;
           }
-          
         }
         else {
           modelInstance = await binding.model(binding.param);
