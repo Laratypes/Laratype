@@ -709,6 +709,87 @@ describe("a native Response is sent as it is", () => {
     expect(await response.json()).toEqual({ message: "Server Error" });
     expect(errors).toHaveBeenCalledTimes(1);
   });
+
+  it("sends a new Response built from a shared Buffer, Uint8Array or Blob on every request, in a row and overlapping", async () => {
+    const sharedBuffer = Buffer.from("shared buffer body");
+    const sharedBytes = new TextEncoder().encode("shared bytes body");
+    const sharedBlob = new Blob(["shared blob body"]);
+    const bodies = [
+      ["buffer", sharedBuffer, "shared buffer body"],
+      ["bytes", sharedBytes, "shared bytes body"],
+      ["blob", sharedBlob, "shared blob body"],
+    ] as const;
+    const waiters: Array<() => void> = [];
+    let firstArrival: (() => void) | undefined;
+    const holdForOverlap = () => new Promise<void>((resolve) => {
+      waiters.push(resolve);
+      if (waiters.length === 1) {
+        firstArrival?.();
+        firstArrival = undefined;
+        return;
+      }
+      for (const release of waiters.splice(0)) release();
+    });
+    const app = bootApp();
+    Route.api(defineApi({}), (r) => [
+      ...bodies.flatMap(([kind, body]) => [
+        r.get(`/${kind}`, () => new Response(body as unknown as BodyInit, {
+          status: 200,
+          headers: { "Content-Type": "text/plain", "X-Body-Kind": kind },
+        })),
+        r.get(`/${kind}/overlap`, async () => {
+          await holdForOverlap();
+          return new Response(body as unknown as BodyInit, {
+            status: 200,
+            headers: { "Content-Type": "text/plain", "X-Body-Kind": kind },
+          });
+        }),
+      ]),
+    ]).mount(app);
+
+    for (const [kind, , expected] of bodies) {
+      for (let index = 0; index < 3; index += 1) {
+        const response = await app.request(`/${kind}`);
+        expect(response.status, `${kind} ${index}`).toBe(200);
+        expect(response.headers.get("x-body-kind"), `${kind} ${index}`).toBe(kind);
+        expect(await response.text(), `${kind} ${index}`).toBe(expected);
+      }
+      const firstEntered = new Promise<void>((resolve) => {
+        firstArrival = resolve;
+      });
+      const firstPromise = app.request(`/${kind}/overlap`);
+      await firstEntered;
+      const secondPromise = app.request(`/${kind}/overlap`);
+      const [first, second] = await Promise.all([firstPromise, secondPromise]);
+      expect(first.status, `${kind} overlap first`).toBe(200);
+      expect(first.headers.get("x-body-kind"), `${kind} overlap first`).toBe(kind);
+      expect(await first.text(), `${kind} overlap first`).toBe(expected);
+      expect(second.status, `${kind} overlap second`).toBe(200);
+      expect(second.headers.get("x-body-kind"), `${kind} overlap second`).toBe(kind);
+      expect(await second.text(), `${kind} overlap second`).toBe(expected);
+    }
+  });
+
+  it("sends a shared lightweight Response with a Buffer body on both requests", async () => {
+    const body = Buffer.from("shared lightweight buffer");
+    class LightweightBuffer extends Response {
+      constructor() {
+        super(null, { status: 200 });
+        Object.defineProperty(this, Symbol("cache"), {
+          value: [200, body, { "Content-Type": "text/plain" }],
+        });
+      }
+    }
+    const app = bootApp();
+    Route.api(defineApi({}), (r) => [
+      r.get("/target", () => new LightweightBuffer() as unknown as Response),
+    ]).mount(app);
+    for (const label of ["first", "second"]) {
+      const response = await app.request("/target");
+      expect(response.status, label).toBe(200);
+      expect(await response.text(), label).toBe("shared lightweight buffer");
+    }
+  });
 });
 
 describe("the native Response brand", () => {

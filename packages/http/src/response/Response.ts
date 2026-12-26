@@ -236,8 +236,9 @@ const resolveNativeResponse = (ctx: Context, response: globalThis.Response, rout
   const bodyReadError = () =>
     new TypeError(`[@laratype/http] ${route}: a native Response whose body has already been read cannot be sent: return an unread Response; build a new Response for each request`);
   if (isResponseBodyUsed(response, cache)) throw bodyReadError();
-  // The body stream handed to the copy: a lightweight bodyless status passes none, and a cached string or a Response
-  // without a body hands over no stream and stays reusable. A stream is passed on once, whether or not it was read yet
+  // The body stream handed to the copy: a lightweight bodyless status passes none, and a non-stream body (a string,
+  // Buffer, Uint8Array or Blob) or a Response without a body hands over no stream and stays reusable. A stream is passed
+  // on once, whether or not it was read yet
   const bodylessWithBody = cache !== undefined && isBodylessResponse(status) && cache[1] != null;
   const body: unknown = cache ? (bodylessWithBody ? null : cache[1]) : response.body;
   if (isBodyStreamPassedOn(body)) throw bodyReadError();
@@ -291,7 +292,7 @@ const resolveNativeResponse = (ctx: Context, response: globalThis.Response, rout
   releaseContextCookies();
   markBodyStreamPassedOn(body);
   if (copied) return copied;
-  // Pass the body stream on itself (never teed): a client disconnect cancels the source, and a body is used once
+  // Pass the body stream on itself (never teed): a client disconnect cancels the source, and a stream body is used once
   return new globalThis.Response(body as BodyInit | null, {
     status: response.status,
     statusText: response.statusText,

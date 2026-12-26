@@ -48,6 +48,15 @@ const streamOf = (chunks: string[]) => new ReadableStream<Uint8Array>({
   },
 });
 
+const sharedBuffer = Buffer.from("shared buffer body");
+const sharedBytes = new TextEncoder().encode("shared bytes body");
+const sharedBlob = new Blob(["shared blob body"]);
+const sharedBodies = [
+  ["buffer", sharedBuffer, "shared buffer body"],
+  ["bytes", sharedBytes, "shared bytes body"],
+  ["blob", sharedBlob, "shared blob body"],
+] as const;
+
 /** Holds the first overlapping request until the second arrives, then releases both in arrival order. */
 const holdForOverlap = () => new Promise<void>((resolve) => {
   overlapWaiters.push(resolve);
@@ -66,6 +75,7 @@ let app: Hono;
 let createdLightweight: Response | undefined;
 let sharedLightEmpty: Response;
 let sharedLightText: Response;
+let sharedLightBuffer: Response;
 let sharedNativeText: Response;
 let sharedNativeOverlapText: Response;
 let sharedNativeOverlapStream: Response;
@@ -187,6 +197,20 @@ beforeAll(async () => {
       await holdForOverlap();
       return sharedNativeOverlapStream;
     }),
+    r.get("/adhoc/shared/light-buffer", () => sharedLightBuffer),
+    ...sharedBodies.flatMap(([kind, body]) => [
+      r.get(`/adhoc/new-body/${kind}`, () => new Response(body as unknown as BodyInit, {
+        status: 200,
+        headers: { "Content-Type": "text/plain", "X-Body-Kind": kind },
+      })),
+      r.get(`/adhoc/new-body/${kind}/overlap`, async () => {
+        await holdForOverlap();
+        return new Response(body as unknown as BodyInit, {
+          status: 200,
+          headers: { "Content-Type": "text/plain", "X-Body-Kind": kind },
+        });
+      }),
+    ]),
     r.get("/adhoc/error", () => Response.error()),
     r.get("/adhoc/disconnect", () => new Response(new ReadableStream<Uint8Array>({
       start(controller) {
@@ -286,6 +310,10 @@ beforeAll(async () => {
   sharedNativeOverlapStream = new NativeResponse(streamOf(["shared ", "overlap stream"]), {
     status: 200,
     headers: { "Content-Type": "text/plain", "X-Shared-Overlap-Stream": "1", "Set-Cookie": "overlap-stream=1; Path=/" },
+  });
+  sharedLightBuffer = new Response(Buffer.from("shared buffer body") as unknown as BodyInit, {
+    status: 200,
+    headers: { "Content-Type": "text/plain", "X-Shared-Buffer": "1" },
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   port = (server.address() as AddressInfo).port;
@@ -454,6 +482,40 @@ describe("native Response through @hono/node-server", () => {
       expect(second.headers["access-control-allow-origin"], path).toBe("https://second.test");
       expect(errors, path).toHaveBeenCalledTimes(1);
       expect((errors.mock.calls[0]![0] as Error).message, path).toContain("build a new Response for each request");
+    }
+  });
+
+  it("sends a new Response built from a shared Buffer, Uint8Array or Blob on every request, in a row and overlapping", async () => {
+    for (const [kind, , expected] of sharedBodies) {
+      const path = `/adhoc/new-body/${kind}`;
+      for (let index = 0; index < 3; index += 1) {
+        const response = await request(port, path);
+        expect(response.status, `${path} ${index}`).toBe(200);
+        expect(response.headers["x-body-kind"], `${path} ${index}`).toBe(kind);
+        expect(response.body, `${path} ${index}`).toBe(expected);
+      }
+      const overlapPath = `${path}/overlap`;
+      const firstEntered = new Promise<void>((resolve) => {
+        firstOverlapArrival = resolve;
+      });
+      const firstRequest = request(port, overlapPath);
+      await withTimeout(firstEntered, `${overlapPath} first arrival`);
+      const secondRequest = request(port, overlapPath);
+      const [first, second] = await Promise.all([firstRequest, secondRequest]);
+      for (const [label, response] of [["first", first], ["second", second]] as const) {
+        expect(response.status, `${overlapPath} ${label}`).toBe(200);
+        expect(response.headers["x-body-kind"], `${overlapPath} ${label}`).toBe(kind);
+        expect(response.body, `${overlapPath} ${label}`).toBe(expected);
+      }
+    }
+  });
+
+  it("sends a shared lightweight Response with a Buffer body on both requests", async () => {
+    for (const label of ["first", "second"]) {
+      const response = await request(port, "/adhoc/shared/light-buffer");
+      expect(response.status, label).toBe(200);
+      expect(response.headers["x-shared-buffer"], label).toBe("1");
+      expect(response.body, label).toBe("shared buffer body");
     }
   });
 
