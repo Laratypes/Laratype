@@ -491,7 +491,7 @@ describe('TokenGuard.attempt() lookup field types over real TypeORM metadata', (
     const query = queries[0]!
     expect(query.sql).toContain('FROM `lookup_user` `user`')
     expect(query.sql).toContain('`user`.`password`')
-    expect(query.sql).toMatch(new RegExp(`WHERE \`user\`\.\`${field}\` = \\?`))
+    expect(query.sql).toMatch(new RegExp(`WHERE \`user\`\\.\`${field}\` = \\?`))
     expect(query.sql.slice(query.sql.indexOf(' WHERE '))).not.toContain('password')
     expect(query.parameters).toEqual([bound])
     // The check and TypeORM's own where() each apply the column transformer's to()
