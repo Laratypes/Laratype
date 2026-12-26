@@ -2562,8 +2562,88 @@ const lookupMapKeys = (value: object): string[] => {
   return keys;
 };
 
-/** Whether two ways of naming the same id-map column carry the same value. */
-const sameLookupMapValue = (left: unknown, right: unknown): boolean => {
+const LOOKUP_NUMERIC_TYPES: ReadonlySet<string> = new Set([
+  "int",
+  "int2",
+  "int4",
+  "int8",
+  "int64",
+  "integer",
+  "smallint",
+  "mediumint",
+  "tinyint",
+  "bigint",
+  "unsigned big int",
+  "float",
+  "float4",
+  "float8",
+  "float64",
+  "double",
+  "double precision",
+  "real",
+  "decimal",
+  "dec",
+  "numeric",
+  "fixed",
+  "number",
+  "smallmoney",
+  "money",
+  "smalldecimal",
+]);
+const LOOKUP_BOOLEAN_TYPES: ReadonlySet<string> = new Set(["boolean", "bool"]);
+const LOOKUP_DECIMAL_LITERAL = /^[+-]?[0-9]+(?:\.[0-9]+)?$/;
+
+const isNumericLookupColumn = (column: ColumnMetadata): boolean => {
+  if (column.type === Number) return true;
+  return typeof column.type === "string" && LOOKUP_NUMERIC_TYPES.has(column.type.toLowerCase());
+};
+
+const isBooleanLookupColumn = (column: ColumnMetadata): boolean => {
+  if (column.type === Boolean) return true;
+  return typeof column.type === "string" && LOOKUP_BOOLEAN_TYPES.has(column.type.toLowerCase());
+};
+
+const canonicalLookupDecimal = (text: string): string => {
+  let sign = "";
+  let body = text;
+  if (body.startsWith("+")) body = body.slice(1);
+  else if (body.startsWith("-")) {
+    sign = "-";
+    body = body.slice(1);
+  }
+  const dot = body.indexOf(".");
+  let whole = dot === -1 ? body : body.slice(0, dot);
+  let fraction = dot === -1 ? "" : body.slice(dot + 1);
+  whole = whole.replace(/^0+(?=\d)/, "");
+  if (whole === "") whole = "0";
+  fraction = fraction.replace(/0+$/, "");
+  if (whole === "0" && fraction === "") sign = "";
+  return fraction === "" ? `${sign}${whole}` : `${sign}${whole}.${fraction}`;
+};
+
+const canonicalLookupNumeric = (value: unknown): string | undefined => {
+  if (typeof value === "bigint") return value.toString();
+  if (typeof value === "boolean") return value ? "1" : "0";
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return undefined;
+    if (Object.is(value, -0)) return "0";
+    const text = String(value);
+    return LOOKUP_DECIMAL_LITERAL.test(text) ? canonicalLookupDecimal(text) : text;
+  }
+  if (typeof value === "string" && LOOKUP_DECIMAL_LITERAL.test(value)) {
+    return canonicalLookupDecimal(value);
+  }
+  return undefined;
+};
+
+const canonicalLookupBoolean = (value: unknown): string | undefined => {
+  if (value === true || value === 1 || value === "1") return "1";
+  if (value === false || value === 0 || value === "0") return "0";
+  return undefined;
+};
+
+/** Whether two fitted values for one id-map column name the same database value. */
+const sameLookupMapValue = (column: ColumnMetadata, left: unknown, right: unknown): boolean => {
   if (Object.is(left, right)) return true;
   if (left instanceof Date && right instanceof Date) {
     return Object.is(Date.prototype.getTime.call(left), Date.prototype.getTime.call(right));
@@ -2575,6 +2655,16 @@ const sameLookupMapValue = (left: unknown, right: unknown): boolean => {
       if (left[index] !== right[index]) return false;
     }
     return true;
+  }
+  if (isNumericLookupColumn(column)) {
+    const leftNumber = canonicalLookupNumeric(left);
+    const rightNumber = canonicalLookupNumeric(right);
+    return leftNumber !== undefined && rightNumber !== undefined && leftNumber === rightNumber;
+  }
+  if (isBooleanLookupColumn(column)) {
+    const leftBoolean = canonicalLookupBoolean(left);
+    const rightBoolean = canonicalLookupBoolean(right);
+    return leftBoolean !== undefined && rightBoolean !== undefined && leftBoolean === rightBoolean;
   }
   return false;
 };
@@ -2603,14 +2693,13 @@ const fitLookupValue = (raw: unknown, column: ColumnMetadata): LookupColumnValue
 };
 
 interface LookupIdMapRead {
-  readonly raw: Map<ColumnMetadata, unknown>;
-  missing: boolean;
+  readonly raw: Map<ColumnMetadata, unknown[]>;
 }
 
 /**
- * Reads every key of an id map once: checks the key against the primary-column tree, records its value for the leaf
- * column, and recurses into embedded/relation containers. A getter that throws propagates; a conflicting duplicate
- * value for one column or a missing container marks the id as a miss.
+ * Reads every key of an id map once: checks the key against the primary-column tree, records its non-empty value for
+ * the leaf column, and recurses into embedded/relation containers. Empty entries and containers are skipped; a getter
+ * that throws propagates. After the whole map is read, every primary column must have a fitted value.
  */
 const readLookupIdMapNode = (
   value: object,
@@ -2619,8 +2708,7 @@ const readLookupIdMapNode = (
   method: LookupMethod,
   metadata: EntityMetadata,
   read: LookupIdMapRead,
-): boolean => {
-  let found = false;
+): void => {
   for (const key of lookupMapKeys(value)) {
     const fullPath = path === "" ? key : `${path}.${key}`;
     const child = node.children.get(key);
@@ -2629,16 +2717,10 @@ const readLookupIdMapNode = (
     }
     const entry = (value as Record<string, unknown>)[key];
     if (child.column !== undefined && child.children.size === 0) {
-      if (entry === null || entry === undefined) {
-        read.missing = true;
-        continue;
-      }
-      if (read.raw.has(child.column)) {
-        if (!sameLookupMapValue(read.raw.get(child.column), entry)) read.missing = true;
-      } else {
-        read.raw.set(child.column, entry);
-      }
-      found = true;
+      if (entry === null || entry === undefined) continue;
+      const entries = read.raw.get(child.column);
+      if (entries === undefined) read.raw.set(child.column, [entry]);
+      else entries.push(entry);
       continue;
     }
     if (
@@ -2649,14 +2731,10 @@ const readLookupIdMapNode = (
       || Buffer.isBuffer(entry)
       || ArrayBuffer.isView(entry)
     ) {
-      read.missing = true;
       continue;
     }
-    const childFound = readLookupIdMapNode(entry, child, fullPath, method, metadata, read);
-    if (!childFound) read.missing = true;
-    else found = true;
+    readLookupIdMapNode(entry, child, fullPath, method, metadata, read);
   }
-  return found;
 };
 
 const readLookupIdMapValues = (
@@ -2668,8 +2746,8 @@ const readLookupIdMapValues = (
   if (primaryColumns.length === 0) {
     throw new ModelError(errors.noPrimaryKey(metadata.targetName));
   }
-  const read: LookupIdMapRead = { raw: new Map(), missing: false };
-  const found = readLookupIdMapNode(
+  const read: LookupIdMapRead = { raw: new Map() };
+  readLookupIdMapNode(
     source,
     buildLookupKeyTree(metadata, primaryColumns),
     "",
@@ -2677,12 +2755,17 @@ const readLookupIdMapValues = (
     metadata,
     read,
   );
-  if (!found) read.missing = true;
-  if (read.missing) return undefined;
   const values: LookupColumnValue[] = [];
   for (const column of primaryColumns) {
-    if (!read.raw.has(column)) return undefined;
-    const fitted = fitLookupValue(read.raw.get(column), column);
+    const entries = read.raw.get(column);
+    if (entries === undefined || entries.length === 0) return undefined;
+    let fitted: LookupColumnValue | undefined;
+    for (const entry of entries) {
+      const candidate = fitLookupValue(entry, column);
+      if (candidate === undefined) return undefined;
+      if (fitted === undefined) fitted = candidate;
+      else if (!sameLookupMapValue(column, fitted.bound, candidate.bound)) return undefined;
+    }
     if (fitted === undefined) return undefined;
     values.push(fitted);
   }
@@ -3285,25 +3368,17 @@ async function guardedFindByIds<T extends BaseEntity>(this: ModelClass<T>, ids: 
     if (bounds === undefined) singleValues.set(value.column, [value.bound]);
     else bounds.push(value.bound);
   };
-  const primitiveBounds: unknown[] = [];
   let primitiveColumn: ColumnMetadata | undefined;
-  let primitiveResolved = false;
   const mapEntries: LookupColumnValue[][] = [];
   for (let index = 0; index < ids.length; index += 1) {
     const id = ids[index];
     if (id === null || id === undefined) continue;
     if (isPrimitiveLookupId(id)) {
-      if (!primitiveResolved) {
+      if (primitiveColumn === undefined) {
         primitiveColumn = resolvePrimaryIdColumn(model, metadata).column;
-        primitiveResolved = true;
       }
-      const fitted = fitLookupValue(id, primitiveColumn!);
-      if (fitted === undefined) continue;
-      if (singleKey) {
-        addSingleValue(fitted);
-      } else {
-        primitiveBounds.push(fitted.bound);
-      }
+      const fitted = fitLookupValue(id, primitiveColumn);
+      if (fitted !== undefined) addSingleValue(fitted);
       continue;
     }
     if (typeof id !== "object") continue;
@@ -3320,10 +3395,6 @@ async function guardedFindByIds<T extends BaseEntity>(this: ModelClass<T>, ids: 
   for (const [column, bounds] of singleValues) {
     const condition = lookupListConditionValue(column, bounds, state);
     branches.push(mergeLookupMaps({}, lookupColumnValueMap(column, condition)));
-  }
-  if (primitiveBounds.length > 0 && primitiveColumn !== undefined) {
-    const condition = lookupListConditionValue(primitiveColumn, primitiveBounds, state);
-    branches.push(mergeLookupMaps({}, lookupColumnValueMap(primitiveColumn, condition)));
   }
   for (const values of mapEntries) {
     branches.push(lookupMapWhere(values, state));

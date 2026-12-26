@@ -1218,6 +1218,82 @@ describe("Model.findOneById and findByIds id kinds (A12)", () => {
     expect(executed).toHaveLength(1);
   });
 
+  it("skips empty id-map entries and compares duplicate column values after fitting", async () => {
+    const valid = (): object[] => [
+      { targetId: 1, target: undefined },
+      { targetId: 1, target: null },
+      { targetId: 1, target: {} },
+      { targetId: "1", target: { id: 1 } },
+    ];
+    for (const method of ["findOneById", "findByIds"] as const) {
+      for (const map of valid()) {
+        reset();
+        const call = method === "findOneById"
+          ? IdRelation.findOneById(map as never)
+          : IdRelation.findByIds([map] as never);
+        await expect(call, `${method} ${JSON.stringify(map)}`).resolves.toEqual(method === "findOneById" ? null : []);
+        expect(executed, `${method} ${JSON.stringify(map)}`).toHaveLength(1);
+        expect(lastQuery().params, `${method} ${JSON.stringify(map)}`).toEqual([map.targetId]);
+      }
+      for (const map of [
+        { targetId: 1, target: { id: 2 } },
+        { target: undefined },
+        { target: null },
+        { target: {} },
+      ]) {
+        reset();
+        const call = method === "findOneById"
+          ? IdRelation.findOneById(map as never)
+          : IdRelation.findByIds([map] as never);
+        await expect(call, `${method} ${JSON.stringify(map)}`).resolves.toEqual(method === "findOneById" ? null : []);
+        expect(executed, `${method} ${JSON.stringify(map)}`).toEqual([]);
+      }
+      for (const map of [{ id: 1, locale: undefined }, { id: 1, locale: null }]) {
+        reset();
+        const call = method === "findOneById"
+          ? IdComposite.findOneById(map as never)
+          : IdComposite.findByIds([map] as never);
+        await expect(call, `${method} ${JSON.stringify(map)}`).resolves.toEqual(method === "findOneById" ? null : []);
+        expect(executed, `${method} ${JSON.stringify(map)}`).toEqual([]);
+      }
+    }
+    for (const [model, map] of [
+      [IdNumber, { id: null }],
+      [IdEmbeddedName, { key: {} }],
+      [IdEmbeddedName, { key: { a: undefined } }],
+    ] as const) {
+      reset();
+      await expect(model.findOneById(map as never)).resolves.toBeNull();
+      expect(executed).toEqual([]);
+      await expect(model.findByIds([map] as never)).resolves.toEqual([]);
+      expect(executed).toEqual([]);
+    }
+
+    let directReads = 0;
+    let targetReads = 0;
+    let nestedReads = 0;
+    const counted = {
+      get targetId() {
+        directReads += 1;
+        return "1";
+      },
+      get target() {
+        targetReads += 1;
+        return {
+          get id() {
+            nestedReads += 1;
+            return 1;
+          },
+        };
+      },
+    };
+    reset();
+    await expect(IdRelation.findOneById(counted as never)).resolves.toBeNull();
+    expect(executed).toHaveLength(1);
+    expect(lastQuery().params).toEqual(["1"]);
+    expect([directReads, targetReads, nestedReads]).toEqual([1, 1, 1]);
+  });
+
   it("handles long findByIds lists in one query without counting its own branches", async () => {
     const timed = async <T>(run: () => Promise<T>): Promise<{ ms: number; result: T }> => {
       const start = performance.now();
