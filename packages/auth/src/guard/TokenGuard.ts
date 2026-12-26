@@ -216,11 +216,11 @@ const overridesCreateQueryBuilder = (model: PrimaryKeyModel): boolean => {
 
 /**
  * Records that `record` was just used: one update of `last_used_at` only, addressed by the token model's full primary
- * key. A token model without that column has nothing to write.
+ * key. A token model without a top-level `last_used_at` column that TypeORM may update has nothing to write.
  */
 const markUsed = async (tokenModel: typeof Model, record: unknown): Promise<void> => {
   const repository = tokenModel.getRepository();
-  if (!repository.metadata.findColumnWithPropertyName("last_used_at")) return;
+  if (!repository.metadata.findColumnWithPropertyPath("last_used_at")?.isUpdate) return;
   const key = primaryKeyWhere(tokenModel, record);
   // An update without the whole key could reach other records
   if (!key) {
@@ -229,7 +229,8 @@ const markUsed = async (tokenModel: typeof Model, record: unknown): Promise<void
       + "a token model's query must select every primary column.",
     );
   }
-  await repository.update(key, { last_used_at: new Date() } as any);
+  const values: Record<string, Date> = { last_used_at: new Date() };
+  await repository.update(key, values);
 };
 
 /**

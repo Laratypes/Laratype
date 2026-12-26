@@ -203,7 +203,7 @@ const tokenRecord = (type: string, id: unknown) => {
       metadata: {
         primaryColumns: [{ propertyName: 'id' }],
         getEntityIdMap: () => ({ id: record.id }),
-        findColumnWithPropertyName: () => ({}),
+        findColumnWithPropertyPath: () => ({ isUpdate: true }),
       },
       update,
     }),

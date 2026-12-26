@@ -75,7 +75,7 @@ const tokenRepository = {
   metadata: {
     primaryColumns: [{ propertyName: 'id' }],
     getEntityIdMap: (row: { id?: unknown }) => (row.id === undefined ? undefined : { id: row.id }),
-    findColumnWithPropertyName: (name: string) => ({ propertyName: name }),
+    findColumnWithPropertyPath: (name: string) => ({ propertyPath: name, isUpdate: true }),
   },
 }
 

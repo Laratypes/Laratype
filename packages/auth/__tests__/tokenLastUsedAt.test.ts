@@ -40,6 +40,20 @@ class HalfKeyedToken extends Model {
 }
 
 class UnstampedToken extends Model {}
+class FrozenStampToken extends Model {}
+class EmbeddedStampToken extends Model {}
+
+/** The two models above, read without their primary key. */
+class UnkeyedFrozenStampToken extends Model {
+  static override createQueryBuilder(alias?: string) {
+    return UnkeyedToken.createQueryBuilder.call(this, alias)
+  }
+}
+class UnkeyedEmbeddedStampToken extends Model {
+  static override createQueryBuilder(alias?: string) {
+    return UnkeyedToken.createQueryBuilder.call(this, alias)
+  }
+}
 
 const columns = {
   token: { type: String },
@@ -59,10 +73,19 @@ const stamped = {
 const id = { type: Number, primary: true } as const
 const composite = { shard: { type: Number, primary: true }, id }
 
-const tokenModels = [Token, CompositeToken, UnkeyedToken, HalfKeyedToken, UnstampedToken]
+const frozen = { ...columns, last_used_at: { type: Date, nullable: true, update: false } } as const
 
-const schema = (target: any, own: Record<string, any>) =>
-  new EntitySchema({ name: target.name, tableName: target.name, target, columns: own })
+const usage = new EntitySchema({ name: 'Usage', columns: { last_used_at: { type: Date, nullable: true } } })
+
+const tokenModels = [
+  Token, CompositeToken, UnkeyedToken, HalfKeyedToken, UnstampedToken,
+  FrozenStampToken, EmbeddedStampToken, UnkeyedFrozenStampToken, UnkeyedEmbeddedStampToken,
+]
+
+const schema = (target: any, own: Record<string, any>, embeddeds?: Record<string, any>) =>
+  new EntitySchema({ name: target.name, tableName: target.name, target, columns: own, embeddeds })
+
+const embedded = { usage: { schema: usage, prefix: false } }
 
 const queries: string[] = []
 const logger: Logger = {
@@ -91,6 +114,10 @@ beforeAll(async () => {
       schema(UnkeyedToken, { id, ...stamped }),
       schema(HalfKeyedToken, { ...composite, ...stamped }),
       schema(UnstampedToken, { id, ...columns }),
+      schema(FrozenStampToken, { id, ...frozen }),
+      schema(UnkeyedFrozenStampToken, { id, ...frozen }),
+      schema(EmbeddedStampToken, { id, ...columns }, embedded),
+      schema(UnkeyedEmbeddedStampToken, { id, ...columns }, embedded),
     ],
   })
   await dataSource.initialize()
@@ -226,6 +253,23 @@ describe('the last_used_at write of TokenGuard.verify()', () => {
     await expect(verified).rejects.toBeInstanceOf(InternalException)
     await expect(verified).rejects.toHaveProperty('message',
       `[@laratype/auth] Model ${model.name} read a token record without its primary key; a token model's query must select every primary column.`)
+    expect(queries.filter((query) => !query.startsWith('SELECT'))).toEqual([])
+    expect(await rows(model)).toEqual(before)
+  })
+
+  it.each([
+    ['a last_used_at column that is not updatable', FrozenStampToken],
+    ['last_used_at only inside an embed', EmbeddedStampToken],
+    ['a column that is not updatable, read without the key', UnkeyedFrozenStampToken],
+    ['an embedded column, read without the key', UnkeyedEmbeddedStampToken],
+  ])('writes nothing for a token model with %s', async (_label, model) => {
+    const token = sign()
+    await dataSource.getRepository(model).insert(record(token, { id: 1 }, false))
+    const before = await rows(model)
+    queries.length = 0
+
+    expect(await guardFor(model).verify(token)).toMatchObject({ id: 7 })
+
     expect(queries.filter((query) => !query.startsWith('SELECT'))).toEqual([])
     expect(await rows(model)).toEqual(before)
   })
