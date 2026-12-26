@@ -375,8 +375,30 @@ const rawParameterNames = (parameters: unknown): string[] =>
   parameters !== null && typeof parameters === "object" ? Object.getOwnPropertyNames(parameters) : [];
 
 /**
- * The route key property and its column, checked as a configuration (docs/v1/database.md › BindableModel): an own
- * column, and not a float / decimal column unless a transformer owns its conversion. A bad configuration throws.
+ * The column the route key reads. A `routeKeyName` names an own column. Without it the key is the primary key, resolved
+ * as the id lookups resolve it (`resolvePrimaryIdColumn`), so a composite or ambiguous one throws; a key inside an
+ * embed is its column, addressed by its property path.
+ */
+const findRouteKeyColumn = (
+  model: typeof Model,
+  metadata: EntityMetadata,
+): { property: string; column: ColumnMetadata | undefined } => {
+  // `null` is unset too, as `??` reads it
+  const name = model.routeKeyName ?? undefined;
+  if (name !== undefined) {
+    return { property: name, column: ownColumn(metadata, name) };
+  }
+  const target = resolvePrimaryIdColumn(model, metadata);
+  if (target.column.embeddedMetadata !== undefined && target.column.relationMetadata === undefined) {
+    return { property: target.column.propertyPath, column: target.column };
+  }
+  return { property: target.property, column: ownColumn(metadata, target.property) };
+};
+
+/**
+ * The route key property and its column, checked as a configuration (docs/v1/database.md › BindableModel): the column
+ * `findRouteKeyColumn` answers, and not a float / decimal column unless a transformer owns its conversion. A bad
+ * configuration throws.
  */
 const routeKeyColumn = (model: typeof Model): {
   metadata: EntityMetadata;
@@ -385,8 +407,7 @@ const routeKeyColumn = (model: typeof Model): {
   driver: RouteKeyDriver;
 } => {
   const metadata = model.getRepository().metadata;
-  const property = model.routeKeyName ?? model.primaryKey;
-  const column = ownColumn(metadata, property);
+  const { property, column } = findRouteKeyColumn(model, metadata);
   if (column === undefined) {
     throw new ModelError(errors.routeKeyNameNotAColumn(metadata.targetName, property));
   }
@@ -657,8 +678,8 @@ const scopeWhere = (conditions: readonly ScopeCondition[]): Record<string, Retur
  * The route-key where clause, plus the scoped conditions (H14 #163): the route key goes through the same `Raw` form, so
  * a transformed key hydrates the same shape as a plain one.
  */
-const routeKeyWhere = (property: string, value: ScalarValue, conditions: readonly ScopeCondition[]): Record<string, unknown> => ({
-  [property]: Raw((aliasPath) => `${aliasPath} = :routeKey`, { routeKey: value }),
+const routeKeyWhere = (column: ColumnMetadata, value: ScalarValue, conditions: readonly ScopeCondition[]): Record<string, unknown> => ({
+  ...lookupColumnValueMap(column, Raw((aliasPath) => `${aliasPath} = :routeKey`, { routeKey: value })),
   ...scopeWhere(conditions),
 });
 
@@ -671,13 +692,13 @@ const routeKeyWhere = (property: string, value: ScalarValue, conditions: readonl
  */
 const findOneByRouteKey = <T extends BaseEntity>(
   model: ModelClass<T>,
-  property: string,
+  column: ColumnMetadata,
   value: ScalarValue,
   conditions: readonly ScopeCondition[] = [],
 ): Promise<T | null> => {
   const options = {
     // The alias path comes from the entity metadata and TypeORM's query alias, never from the caller's path string
-    where: routeKeyWhere(property, value, conditions),
+    where: routeKeyWhere(column, value, conditions),
   } as FindOneOptions<BaseEntity>;
   return model.findOne(options) as Promise<T | null>;
 };
@@ -2929,7 +2950,7 @@ export default class Model extends BaseEntity {
   }
 
   /**
-   * The property `findByRouteKey()` filters on, `primaryKey` when unset. It is a model property name, not a database
+   * The property `findByRouteKey()` filters on, the primary key when unset. It is a model property name, not a database
    * column name: `static override readonly routeKeyName = 'slug'` looks posts up by slug.
    */
   static readonly routeKeyName: string | undefined = undefined;
@@ -3158,11 +3179,11 @@ export default class Model extends BaseEntity {
       // string (NaN for time-only text) and rejects it. The raw form keeps the exact text, fractional digits
       // included, and SQL Server converts the untyped parameter to time.
       if (driver === "mssql" && TIME_TYPES.includes(column.type)) {
-        return findOneByRouteKey(this, property, routeKey, conditions);
+        return findOneByRouteKey(this, column, routeKey, conditions);
       }
-      return this.findOne({ where: { [property]: routeKey } } as FindOneOptions<Model>);
+      return this.findOne({ where: lookupColumnValueMap(column, routeKey) } as FindOneOptions<Model>);
     }
-    return findOneByRouteKey(this, property, routeKey, conditions);
+    return findOneByRouteKey(this, column, routeKey, conditions);
   }
 
   /**
@@ -3267,7 +3288,8 @@ export default class Model extends BaseEntity {
   getRouteKey(): string | number | bigint | boolean | Date {
     const model = this.constructor as typeof Model;
     const { metadata, property } = routeKeyColumn(model);
-    const value = (this as unknown as Record<string, unknown>)[property];
+    // A route key inside an embed is read along its property path
+    const value = property.split(".").reduce<unknown>((target, part) => (target as Record<string, unknown> | null | undefined)?.[part], this);
     // A falsey key (0, false, "", 0n) is valid; a missing or null one is not loaded and cannot route
     if (value === undefined || value === null) {
       throw new ModelError(errors.missingRouteKey(metadata.targetName, property));
