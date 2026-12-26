@@ -338,7 +338,7 @@ const errors = {
     `[@laratype/database] ${method}() cannot filter by the embed "${path}": it yields no condition`,
   writeParameterReserved: (method: string, name: string): string =>
     `[@laratype/database] ${method}() cannot bind the Raw() parameter ${formatValue(name)}:`
-    + ' parameter names starting with "laratype_write_" are reserved',
+    + ' parameter names starting with "laratype_write_" and the parameter "discriminatorColumnValues" are reserved',
   writeParameterConflict: (method: string, name: string): string =>
     `[@laratype/database] ${method}() cannot bind the Raw() parameter ${formatValue(name)}:`
     + " another Raw() in the same criteria sets it to a different value",
@@ -1566,6 +1566,8 @@ type CapturedWriteValue =
   | { readonly kind: "operator"; readonly operator: FindOperator<unknown>; readonly raw: FindOperator<unknown> };
 
 const WRITE_PARAMETER_PREFIX = "laratype_write_";
+/** A parameter TypeORM builds itself for a single-table-inheritance child query (QueryBuilder.getParameters()). */
+const TYPEORM_DISCRIMINATOR_PARAMETER = "discriminatorColumnValues";
 
 const createWriteSql = (metadata: EntityMetadata, method: WriteMethod): WriteSqlContext => {
   const driver = metadata.connection.driver;
@@ -1584,7 +1586,7 @@ const createWriteSql = (metadata: EntityMetadata, method: WriteMethod): WriteSql
     addParams(parameters) {
       const entries = Object.entries(parameters);
       for (const [key, value] of entries) {
-        if (key.startsWith(WRITE_PARAMETER_PREFIX)) {
+        if (key.startsWith(WRITE_PARAMETER_PREFIX) || key === TYPEORM_DISCRIMINATOR_PARAMETER) {
           throw new Error(errors.writeParameterReserved(method, key));
         }
         if (rawParams.has(key) && !Object.is(rawParams.get(key), value)) {
@@ -1610,7 +1612,8 @@ const isPrimitiveIdCandidate = (value: unknown): boolean =>
 /**
  * The column a primitive write filters on: a composite primary key is refused before `primaryKey` is read, whatever a
  * model overrides `primaryKey` to, because one primitive id would filter only one part of the key. On a single-key
- * model a write by id requires `primaryKey` to name the mapped primary column; another override is refused.
+ * model a write by id requires `primaryKey` to be the mapped primary column's property name or property path (an
+ * embedded key may be named either way); another override is refused.
  */
 const writePrimaryColumn = (model: typeof Model, metadata: EntityMetadata): { property: string; column: ColumnMetadata } => {
   const primaryColumns = metadata.primaryColumns;
@@ -1624,10 +1627,10 @@ const writePrimaryColumn = (model: typeof Model, metadata: EntityMetadata): { pr
   }
   const mapped = primaryColumns[0]!;
   const property = model.primaryKey;
-  if (property !== mapped.propertyName) {
+  if (property !== mapped.propertyName && property !== mapped.propertyPath) {
     throw new ModelError(errors.writePrimaryKeyOverride(metadata.targetName, property, mapped.propertyName));
   }
-  return { property: mapped.propertyName, column: mapped };
+  return { property, column: mapped };
 };
 
 const writeErrorMessage = (text: string, method?: WriteMethod): string =>

@@ -182,6 +182,33 @@ class WriteEmbeddedKey extends Model {
   declare name: string;
 }
 
+class WriteEmbeddedPathKey extends Model {
+  static override readonly fillable = ["name"];
+  declare key: WriteEmbeddedKeyValue;
+  declare name: string;
+  static override get primaryKey(): string {
+    return "key.a";
+  }
+}
+
+class WriteEmbeddedWrongKey extends Model {
+  static override readonly fillable = ["name"];
+  declare key: WriteEmbeddedKeyValue;
+  declare name: string;
+  static override get primaryKey(): string {
+    return "name";
+  }
+}
+
+class WriteStiParent extends Model {
+  static override readonly fillable = ["name"];
+  declare id: number;
+  declare name: string;
+  declare kind: string;
+}
+
+class WriteStiChild extends WriteStiParent {}
+
 class WriteEmbeddedDetails {
   declare label: string;
 }
@@ -388,6 +415,49 @@ const embeddedKeySchema = new EntitySchema({
   },
 });
 
+const embeddedPathKeySchema = new EntitySchema({
+  name: "WriteEmbeddedPathKey",
+  tableName: "write_embedded_path_key",
+  target: WriteEmbeddedPathKey,
+  columns: {
+    name: { type: String },
+  },
+  embeddeds: {
+    key: { schema: embeddedKeyValueSchema, prefix: "key" },
+  },
+});
+
+const embeddedWrongKeySchema = new EntitySchema({
+  name: "WriteEmbeddedWrongKey",
+  tableName: "write_embedded_wrong_key",
+  target: WriteEmbeddedWrongKey,
+  columns: {
+    name: { type: String },
+  },
+  embeddeds: {
+    key: { schema: embeddedKeyValueSchema, prefix: "key" },
+  },
+});
+
+const stiParentSchema = new EntitySchema({
+  name: "WriteStiParent",
+  tableName: "write_sti_parent",
+  target: WriteStiParent,
+  inheritance: { pattern: "STI", column: { name: "kind", type: "varchar" } },
+  columns: {
+    id: { type: Number, primary: true },
+    name: { type: String },
+  },
+});
+
+const stiChildSchema = new EntitySchema({
+  name: "WriteStiChild",
+  target: WriteStiChild,
+  type: "entity-child",
+  discriminatorValue: "child",
+  columns: {},
+});
+
 const embeddedDetailsSchema = new EntitySchema({
   name: "WriteEmbeddedDetails",
   columns: {
@@ -500,6 +570,10 @@ beforeAll(async () => {
       targetSchema,
       ownerSchema,
       embeddedKeySchema,
+      embeddedPathKeySchema,
+      embeddedWrongKeySchema,
+      stiParentSchema,
+      stiChildSchema,
       embeddedSchema,
       compositeOverrideSchema,
       compositeOwnerSchema,
@@ -533,6 +607,10 @@ beforeAll(async () => {
     WriteTarget,
     WriteOwner,
     WriteEmbeddedKey,
+    WriteEmbeddedPathKey,
+    WriteEmbeddedWrongKey,
+    WriteStiParent,
+    WriteStiChild,
     WriteEmbedded,
     WriteCompositeOverride,
     WriteCompositeOwner,
@@ -1469,6 +1547,58 @@ describe("Model.write criteria over real SQL (A11)", () => {
       () => WriteEmbeddedKey.preload({ key: { a: 5 }, name: "next" } as never),
       () => plain().preload({ key: { a: 5 }, name: "next" } as never),
     );
+  });
+
+  it("accepts an embedded primary key by property name or path and refuses another property", async () => {
+    for (const model of [WriteEmbeddedKey, WriteEmbeddedPathKey]) {
+      for (const method of methods) {
+        for (const criteria of [5, [5, 6]]) {
+          reset();
+          await callWrite(model, method, criteria, data());
+          const label = `${model.name} ${method} ${JSON.stringify(criteria)}`;
+          expect(executed, label).toHaveLength(1);
+          const query = lastQuery();
+          expect(query.sql, label).toContain("`keyA`");
+          const bound = method === "update" ? query.params.slice(1) : query.params;
+          expect(bound, label).toEqual(Array.isArray(criteria) ? [5, 6] : [5]);
+        }
+      }
+    }
+    for (const method of methods) {
+      for (const criteria of [5, [5, 6]]) {
+        reset();
+        const error = await refused(callWrite(WriteEmbeddedWrongKey, method, criteria, data()));
+        const label = `${method} ${JSON.stringify(criteria)}`;
+        expect(executed, label).toEqual([]);
+        expect(error.message, label).toContain(
+          'WriteEmbeddedWrongKey primaryKey "name" is not the mapped primary key "a"',
+        );
+        expect(error.message, label).toContain("pass a where object");
+      }
+    }
+  });
+
+  it("refuses discriminatorColumnValues Raw() parameters on a single-table-inheritance child", async () => {
+    expect(dataSource.getRepository(WriteStiChild).metadata.parentEntityMetadata).toBeDefined();
+    for (const method of methods) {
+      reset();
+      const error = await refused(callWrite(
+        WriteStiChild,
+        method,
+        {
+          name: Raw((alias) => `${alias} = :discriminatorColumnValues`, {
+            discriminatorColumnValues: "parent",
+          }),
+        },
+        data(),
+      ));
+      expect(executed, method).toEqual([]);
+      expect(error.message, method).toContain(
+        `[@laratype/database] ${method}() cannot bind the Raw() parameter "discriminatorColumnValues"`,
+      );
+      expect(error.message, method).toContain('"laratype_write_"');
+      expect(error.message, method).toContain('"discriminatorColumnValues"');
+    }
   });
 
   it("keeps the model's transformer applied once in writes and counts operators against the budget", async () => {
