@@ -123,6 +123,18 @@ describe('scanFiles', () => {
     expect(folderControl).toContain('"[a\\u0001b]"');
     expect(folderControl).not.toContain('\u0001');
 
+    // DEL, the C1 controls and the bidi controls are escaped like the C0 controls
+    const hidden = ['\u007f', '\u0080', '\u0085', '\u009f', '\u061c', '\u200e', '\u200f', '\u202a', '\u202e', '\u2066', '\u2069'];
+    for (const char of hidden) {
+      const code = char.charCodeAt(0).toString(16).padStart(4, '0');
+      const paramFolder = messageOf([`users/[a${char}b]/posts.ts`]);
+      expect(paramFolder, code).toContain(`"users/[a\\u${code}b]": "[a\\u${code}b]" is not a valid param folder`);
+      expect(paramFolder, code).not.toContain(char);
+      const namedFolder = messageOf([`a${char}b/posts.ts`]);
+      expect(namedFolder, code).toContain(`"a\\u${code}b": folder name "a\\u${code}b"`);
+      expect(namedFolder, code).not.toContain(char);
+    }
+
     // JSON.stringify escapes a lone surrogate as \ud800, so it never reaches the terminal raw
     const loneSurrogate = messageOf(['users/[a\uD800b]/posts.ts']);
     expect(loneSurrogate).toContain('"[a\\ud800b]"');
@@ -137,6 +149,25 @@ describe('scanFiles', () => {
     expect(names(['users\\[user]\\posts.ts'], '')).toEqual([['users.posts', '/users/:user/posts', 'users/[user]/posts.ts']]);
     expect(() => scanFiles(['users.ts'], 'api')).toThrow(/base "api" must be/);
     expect(() => scanFiles(['users.ts'], '/api/')).toThrow(/base "\/api\/" must be/);
+  });
+
+  it('reports a base of any wrong type as a ScanError, never a TypeError from quoting it', () => {
+    const nonEnumerable = Object.defineProperty({}, 'hidden', { enumerable: false, value: 1 });
+    const values: unknown[] = [
+      undefined, null, 0, 1, NaN, Infinity, -Infinity, {}, [], { length: 1e9 },
+      JSON.parse('{"__proto__": 1}'), nonEnumerable, Object.assign(Object.create(null), { length: 1 }), Symbol('x'),
+      () => {}, 'x'.repeat(10_000),
+    ];
+    for (const [index, base] of values.entries()) {
+      let error: unknown;
+      try {
+        scanFiles(['users.ts'], base as never);
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error, `value #${index}`).toBeInstanceOf(ScanError);
+      expect((error as Error).message).toMatch(/^base .* must be/);
+    }
   });
 
   it('sorts the output, whatever the input order', () => {

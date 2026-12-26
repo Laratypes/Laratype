@@ -10,6 +10,20 @@ const warned = new Set<string>();
 export const MANIFEST_FILE = "app.manifest.js";
 
 /**
+ * Sets a loaded manifest for the runtime (`appManifest()`) and prints its scan error once per process. Internal to
+ * `sauf`: the dev entry uses it for the manifest built from the warmup plain scan, `useAppManifest()` for a loaded one.
+ */
+export function applyAppManifest(manifest: AppManifest): AppManifest {
+  setAppManifest(manifest);
+  // Each scan error once per process (`sauf dev` loads the manifest again on every restart)
+  if (manifest.error !== undefined && !warned.has(manifest.error)) {
+    warned.add(manifest.error);
+    Console.warn(manifest.error);
+  }
+  return manifest;
+}
+
+/**
  * Loads the app manifest and sets it for the runtime (`appManifest()`). In dev, `load` is Vite's `ssrLoadModule` and
  * the id is the virtual module; in production (`globalThis.__APP_PROD__`, the `dist/cli.js` and `dist/index.js`
  * bundles) it is the file `sauf build` wrote next to the bundle. A manifest with a scan error (`error`) is set too and
@@ -27,11 +41,5 @@ export async function useAppManifest(load: (id: string) => Promise<any> = (id) =
     }
     throw error;
   }
-  setAppManifest(manifest);
-  // Each scan error once per process (`sauf dev` loads the manifest again on every restart)
-  if (manifest.error !== undefined && !warned.has(manifest.error)) {
-    warned.add(manifest.error);
-    Console.warn(manifest.error);
-  }
-  return manifest;
+  return applyAppManifest(manifest);
 }
