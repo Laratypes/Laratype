@@ -8,7 +8,8 @@ import Transpile from "../utils/transplie";
 import { RollupPluginSwc } from "../utils/plugin";
 import { laratypeDi } from "../di/plugin";
 import { laratypeApi } from "../typegen/plugin";
-import { laratypeManifest, useAppManifest } from "../manifest";
+import { useAppManifest } from "../manifest";
+import { laratypeManifest, primeManifest } from "../manifest/plugin";
 import Command, { assertCommandNameFree } from "../utils/command";
 import "../utils/banner"
 
@@ -53,6 +54,8 @@ export class CommandManager {
       loggerWarn(msg, options)
     }
 
+    const manifestPlugin = laratypeManifest();
+
     const transpiler = new Transpile({
       // appType: 'custom',
       customLogger: logger,
@@ -67,7 +70,7 @@ export class CommandManager {
       esbuild: false,
       plugins: [
         // `virtual:laratype/app`: the app's providers, configs, routes, commands, models... found at load time
-        laratypeManifest(),
+        manifestPlugin,
         // Before SWC: the DI transform reads the TypeScript param types SWC erases.
         laratypeDi(),
         // `$api`: the generated contract tree, scanned the first time the app imports it.
@@ -98,6 +101,9 @@ export class CommandManager {
     await runner.ready();
 
     globalThis.__sauf_transpiler_instance = runner.ssrLoadModule.bind(runner);
+
+    // One plain scan registers the commands and is reused by the dev server's manifest plugin (no second scan)
+    primeManifest(manifestPlugin);
 
     // A scan error is printed here and thrown only where the app is needed (appManifest())
     const manifest = await useAppManifest((id) => runner.ssrLoadModule(id));

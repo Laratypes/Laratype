@@ -49,8 +49,10 @@ export default class LaratypeDevCommand extends Command {
     Console.start('Starting Laratype application...');
 
     const opts = this.opts();
-    
-    await transpiler.close();
+
+    // Keep the warmup server (and its manifest watcher) open until the dev server is ready, so a manifest file added
+    // or deleted between the warmup scan and appStart still invalidates the cached scan instead of being missed.
+    const previous = transpiler.peekRunner();
     const oldConfig = transpiler.getConfig();
     const devServerConfig: InlineConfig = {
       server: {
@@ -98,11 +100,15 @@ export default class LaratypeDevCommand extends Command {
     const newConfig = mergeConfig(oldConfig, devServerConfig);
     transpiler.setConfig(newConfig);
 
-    await transpiler.init();
+    this.runner = await transpiler.init();
 
-    this.runner = await transpiler.getRunner();
-
-    await this.runner.ready();
+    try {
+      await this.runner.ready();
+    } catch (error) {
+      await previous?.close().catch(() => {});
+      throw error;
+    }
+    await previous?.close();
     
   }
 
