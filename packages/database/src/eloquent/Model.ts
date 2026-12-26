@@ -2653,7 +2653,14 @@ const lookupColumnValueMap = (column: ColumnMetadata, value: unknown): Record<st
 const mergeLookupMaps = (target: Record<string, unknown>, source: Record<string, unknown>): Record<string, unknown> => {
   for (const [key, value] of Object.entries(source)) {
     const existing = Object.prototype.hasOwnProperty.call(target, key) ? target[key] : undefined;
-    if (isPlainObject(value) && existing !== undefined && isPlainObject(existing)) {
+    if (
+      value !== null
+      && typeof value === "object"
+      && isPlainObject(value)
+      && existing !== null
+      && typeof existing === "object"
+      && isPlainObject(existing)
+    ) {
       mergeLookupMaps(existing as Record<string, unknown>, value as Record<string, unknown>);
     } else {
       Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
@@ -3242,7 +3249,8 @@ async function guardedFindByIds<T extends BaseEntity>(this: ModelClass<T>, ids: 
   }
   if (branches.length === 0) return [];
   const where = branches.length === 1 ? branches[0] : branches;
-  return this.find({ where } as FindManyOptions<T>);
+  const finder = this as unknown as { find(options: unknown): Promise<T[]> };
+  return finder.find({ where });
 }
 
 /**
@@ -3267,7 +3275,8 @@ async function guardedFindOneById<T extends BaseEntity>(this: ModelClass<T>, id:
     return null;
   }
   const where = lookupMapWhere(values, { next: 0 });
-  return this.findOne({ where } as FindOneOptions<T>);
+  const finder = this as unknown as { findOne(options: unknown): Promise<T | null> };
+  return finder.findOne({ where });
 }
 
 /** `preload(entityLike)` with a primary key that does not fit resolved `undefined` before any query (A11). */
