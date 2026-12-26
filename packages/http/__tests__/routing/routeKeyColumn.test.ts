@@ -74,6 +74,12 @@ class PartName extends Model {
   @PrimaryColumn({ type: String }) tenantId!: string
   @ManyToOne(() => Owner) owner!: Owner
 }
+@Entity('renamed')
+class Renamed extends Model {
+  static override routeKeyName: string = 'id'
+  @PrimaryColumn({ type: Number }) id!: number
+  @PrimaryColumn({ type: String }) tenantId!: string
+}
 @Entity('own_lookup')
 class OwnLookup extends Model {
   @PrimaryColumn({ type: Number }) id!: number
@@ -106,11 +112,11 @@ const schemedSchema = new EntitySchema({
 })
 
 const entities = [
-  Owner, BesideId, OverridePart, Composite, Single, NamedKey, PathOverride, EmbeddedOnly, PartName, Animal, Dog,
+  Owner, BesideId, OverridePart, Composite, Single, NamedKey, PathOverride, EmbeddedOnly, PartName, Renamed, Animal, Dog,
   Inherited, schemedSchema,
 ]
 const targets = [
-  Owner, BesideId, OverridePart, Composite, Single, NamedKey, PathOverride, EmbeddedOnly, PartName, OwnLookup, Animal,
+  Owner, BesideId, OverridePart, Composite, Single, NamedKey, PathOverride, EmbeddedOnly, PartName, Renamed, OwnLookup, Animal,
   Dog, Inherited, Schemed,
 ]
 
@@ -286,6 +292,43 @@ describe('a route key the developer chose', () => {
     const app = boot(Route.api(usersApi, (r: any) => [r.contract(usersContract, ShowController)]), { user: OwnLookup })
     const res = await app.request('/api/users/7')
     expect(await res.json()).toEqual({ own: '7' })
+    expect(queries).toEqual([])
+  })
+})
+
+describe('r.bind on a composite model', () => {
+  const flat = (model: ModelClassValue) => () => Route.api(usersApi, (r: any) => [r.bind({ user: model }).contract(usersContract, ShowController)])
+  const scoped = (model: ModelClassValue) => () => Route.api(postsApi, (r: any) => [r.bind({ user: Owner, post: model }).scopeBindings().contract(postsContract, ShowController)])
+
+  it.each<[string, (model: ModelClassValue) => () => ReturnType<typeof Route.api>, string]>([
+    ['a route', flat, '/api/users/7'],
+    ['a scoped route', scoped, '/api/users/7/posts/7'],
+  ])('mounts with a routeKeyName and binds through that property on %s', async (_case, routes, url) => {
+    const app = boot(routes(PartName)(), {})
+    expect((await app.request(url)).status).toBe(200)
+    expect(lookupsOf(PartName)[0]?.sql).toContain('`PartName`.`id` = ?')
+  })
+
+  it('is refused at mount without a routeKeyName', () => {
+    expect(flat(Composite)).toThrow(/Composite has a composite primary key/)
+    expect(scoped(Composite)).toThrow(/Composite has a composite primary key/)
+  })
+
+  it('is refused at mount with an own findByRouteKey and no routeKeyName', () => {
+    expect(flat(OwnLookup)).toThrow(/OwnLookup has a composite primary key/)
+  })
+
+  it.each([5, null, {}, { length: 1e9 }, NaN, Infinity, Symbol('name')])('does not skip the check for non-string routeKeyName %#', (name) => {
+    class Named extends Composite {}
+    Object.defineProperty(Named, 'routeKeyName', { value: name })
+    Object.defineProperty(Named, 'primaryKey', { get: () => { throw new Error('primaryKey was read') } })
+    expect(flat(Named)).toThrow('primaryKey was read')
+  })
+
+  it.each(['', 'missing', '__proto__', 'constructor', 'x'.repeat(10_000), '\uD800\u0000'])('answers 500 before any query for routeKeyName %# naming no column', async (name) => {
+    Renamed.routeKeyName = name
+    const app = boot(flat(Renamed)(), {})
+    expect((await app.request('/api/users/7')).status).toBe(500)
     expect(queries).toEqual([])
   })
 })

@@ -45,7 +45,9 @@ const checkBinder = (key: string, value: unknown): void => {
   }
   const model = (value as { findByRouteKey?: unknown }).findByRouteKey;
   if (typeof model === "function") {
-    if (typeof (value as { primaryKey?: unknown }).primaryKey !== "string") {
+    // A string routeKeyName needs no default key, and reading primaryKey throws on a composite model
+    const { routeKeyName } = value as { routeKeyName?: unknown };
+    if (typeof routeKeyName !== "string" && typeof (value as { primaryKey?: unknown }).primaryKey !== "string") {
       fail(`r.bind(): \`${key}\` is a model class without a static primaryKey (the default route key of BindableModel)`);
     }
     return;
