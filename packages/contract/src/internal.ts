@@ -44,6 +44,204 @@ export const isPlainObject = (value: unknown): boolean => {
   }
 };
 
+/** Splits a route path into its segments; a "/" inside a closed `{...}` stays in its segment. */
+const splitRouteSegments = (path: string): string[] => {
+  const closing = new Map<number, number>();
+  const opens: number[] = [];
+  for (let index = 0; index < path.length; index++) {
+    const char = path[index];
+    if (char === "{") opens.push(index);
+    else if (char === "}" && opens.length > 0) closing.set(opens.pop()!, index);
+  }
+  const segments: string[] = [];
+  let current = "";
+  let index = 0;
+  while (index < path.length) {
+    const char = path[index]!;
+    if (char === "/") {
+      segments.push(current);
+      current = "";
+      index++;
+      continue;
+    }
+    if (char === "{") {
+      const close = closing.get(index);
+      if (close !== undefined) {
+        current += path.slice(index, close + 1);
+        index = close + 1;
+        continue;
+      }
+    }
+    current += char;
+    index++;
+  }
+  segments.push(current);
+  if (segments[0] === "") segments.shift();
+  return segments;
+};
+
+/** A param segment's name and regex text; undefined when the segment is not a complete param. */
+const parseRouteParam = (segment: string): { readonly name: string; readonly regex: string | undefined } | undefined => {
+  if (!segment.startsWith(":")) return undefined;
+  const rest = segment.slice(1);
+  if (rest === "") return undefined;
+  const brace = rest.indexOf("{");
+  if (brace === -1) return /^[^{}]+$/.test(rest) ? { name: rest, regex: undefined } : undefined;
+  const name = rest.slice(0, brace);
+  if (name === "" || /[{}]/.test(name) || !rest.endsWith("}")) return undefined;
+  return { name, regex: rest.slice(brace + 1, -1) };
+};
+
+/** Counts the backslashes ending just before `at`, to tell an escaped brace from a quantifier's. */
+const backslashesBefore = (text: string, at: number): number => {
+  let count = 0;
+  for (let index = at - 1; index >= 0 && text[index] === "\\"; index--) count++;
+  return count;
+};
+
+/**
+ * Refuses a brace that is not a quantifier (`{2}`, `{2,}`, `{2,4}`), escaped or not, including the braces of `\p{..}`
+ * and `\u{..}`, and a `/` after a quantifier brace.
+ */
+const routeRegexBraceIssue = (pattern: string): string | undefined => {
+  const isDigit = (char: string | undefined) => char !== undefined && char >= "0" && char <= "9";
+  const lastSlash = pattern.lastIndexOf("/");
+  for (let index = 0; index < pattern.length; index++) {
+    const char = pattern[index]!;
+    if (char === "{") {
+      const escaped = backslashesBefore(pattern, index) % 2 === 1;
+      const afterEscapeLetter =
+        index >= 2 &&
+        (pattern[index - 1] === "p" || pattern[index - 1] === "P" || pattern[index - 1] === "u") &&
+        pattern[index - 2] === "\\" &&
+        backslashesBefore(pattern, index - 2) % 2 === 0;
+      if (escaped || afterEscapeLetter) {
+        const token = pattern.slice(escaped ? index - 1 : index - 2, index + 1);
+        return `has a brace ${JSON.stringify(token)} that is not a quantifier ({2}, {2,}, {2,4})`;
+      }
+      let at = index + 1;
+      const digits = at;
+      while (isDigit(pattern[at])) at++;
+      if (at === digits) return 'has a brace "{" that is not a quantifier ({2}, {2,}, {2,4})';
+      if (pattern[at] === ",") {
+        at++;
+        while (isDigit(pattern[at])) at++;
+      }
+      if (pattern[at] !== "}") return 'has a brace "{" that is not a quantifier ({2}, {2,}, {2,4})';
+      if (lastSlash > at) {
+        return `has a "/" after the quantifier ${JSON.stringify(pattern.slice(index, at + 1))}`;
+      }
+      index = at;
+      continue;
+    }
+    if (char === "}") {
+      const escaped = backslashesBefore(pattern, index) % 2 === 1;
+      const token = escaped ? pattern.slice(index - 1, index + 1) : "}";
+      return `has a brace ${JSON.stringify(token)} that is not a quantifier ({2}, {2,}, {2,4})`;
+    }
+  }
+  return undefined;
+};
+
+/** A named group, named backreference or numbered backreference in a param regex. */
+const PARAM_REGEX_GROUP = /\(\?<(?![=!])[^>]*>|\\k(?:<[^>]*>)?|\\[1-9]/;
+
+/** Text a param name or regex must not contain: "#" or "@" followed by a digit, or by a backslash and a digit. */
+const PARAM_MARKER = /[#@]\\?[0-9]/;
+
+/** Why a param's regex text is refused, without naming the route or the param. */
+const paramRegexIssue = (pattern: string): string | undefined => {
+  if (pattern.includes("$")) {
+    return `the regex ${JSON.stringify(pattern)} contains "$"; a param regex always matches the whole segment, so "$" is not needed; write "\\x24" for a literal dollar`;
+  }
+  const marker = PARAM_MARKER.exec(pattern);
+  if (marker !== null) {
+    return `the regex ${JSON.stringify(pattern)} contains ${JSON.stringify(marker[0])}; a param regex must not contain "#" or "@" followed by a digit, or by a backslash and a digit`;
+  }
+  if (pattern === "") return "the regex is empty; write a regex between the braces";
+  try {
+    new RegExp(pattern);
+  } catch {
+    return `the regex ${JSON.stringify(pattern)} is not a valid regular expression by itself`;
+  }
+  const group = PARAM_REGEX_GROUP.exec(pattern);
+  if (group !== null) {
+    if (group[0].startsWith("(?<")) {
+      return `the regex ${JSON.stringify(pattern)} has a named group ${JSON.stringify(group[0])}; use a non-capturing group "(?:...)" instead`;
+    }
+    return `the regex ${JSON.stringify(pattern)} has a backreference ${JSON.stringify(group[0])}; a param regex must not use backreferences ("\\1" to "\\9", "\\k")`;
+  }
+  if (pattern.startsWith("(?") && !pattern.startsWith("(?:") && /^\((?!\?:)(?=[^)]+\)$)/.test(pattern)) {
+    return `the regex ${JSON.stringify(pattern)} starts with a "(?" group other than "(?:" whose closing ")" ends the pattern; write it as "(?:...)" or put the rest of the pattern after the group`;
+  }
+  const brace = routeRegexBraceIssue(pattern);
+  if (brace !== undefined) return `the regex ${JSON.stringify(pattern)} ${brace}`;
+  return undefined;
+};
+
+/** Characters a literal segment of a checked route path must not contain, plus "#" or "@" before a digit. */
+const LITERAL_SEGMENT_REFUSED = /[\\^$+()\[\]{}|?*:]|[#@][0-9]/;
+
+/**
+ * Why a literal segment of a checked route path is refused, without naming the route. ":" is refused only when the path
+ * has a param or a wildcard.
+ */
+const literalSegmentIssue = (segment: string, dynamic: boolean): string | undefined => {
+  const match = LITERAL_SEGMENT_REFUSED.exec(dynamic ? segment : segment.replaceAll(":", ""));
+  if (match === null) return undefined;
+  const hint = match[0] === ":" ? `; write ${JSON.stringify(segment.replaceAll(":", "/"))} instead` : "";
+  return `the segment ${JSON.stringify(segment)} contains ${JSON.stringify(match[0])}; a literal segment of a checked route path must not contain "\\", "^", "$", "+", "(", ")", "[", "]", "{", "}", "|", "?", "*", or "#" or "@" followed by a digit, or ":" when the path has a param or a wildcard${hint}`;
+};
+
+/**
+ * Why a route path is refused, or `undefined`: a path whose raw text contains `/:` or `*`, or contains `:` and ends
+ * with `?`, is checked for an unbalanced brace, a colon segment that is not a complete param, a refused param name or
+ * regex, and refused literal segment text. Shared by `checkPath` and `@laratype/http` for ad-hoc and 0.5 routes.
+ * @internal
+ */
+export const routePathIssue = (path: string): string | undefined => {
+  const dynamic = path.includes("/:") || path.includes("*");
+  if (!dynamic && !(path.includes(":") && path.endsWith("?"))) return undefined;
+  const opens: number[] = [];
+  for (let index = 0; index < path.length; index++) {
+    const char = path[index];
+    if (char === "{") opens.push(index);
+    else if (char === "}") {
+      if (opens.length === 0) return 'the path has an unbalanced "}"';
+      opens.pop();
+    }
+  }
+  if (opens.length > 0) return 'the path has an unbalanced "{"';
+  const segments = splitRouteSegments(path);
+  const optionalPath = path.endsWith("?");
+  const parsed = segments.map((segment) => {
+    const text = optionalPath && segment.includes(":") && segment.endsWith("?") ? segment.slice(0, -1) : segment;
+    return { segment, param: parseRouteParam(text) };
+  });
+  for (const { segment, param } of parsed) {
+    if (param !== undefined) {
+      const nameMarker = PARAM_MARKER.exec(param.name);
+      if (nameMarker !== null) {
+        return `param ${JSON.stringify(param.name)}: the name contains ${JSON.stringify(nameMarker[0])}; a param name must not contain "#" or "@" followed by a digit, or by a backslash and a digit`;
+      }
+      if (param.regex === undefined) continue;
+      if (optionalPath && param.regex.includes("/")) {
+        return `param ${JSON.stringify(param.name)}: the regex ${JSON.stringify(param.regex)} contains "/", which a param regex must not contain when the path ends with "?"`;
+      }
+      const issue = paramRegexIssue(param.regex);
+      if (issue !== undefined) return `param ${JSON.stringify(param.name)}: ${issue}`;
+      continue;
+    }
+    if (segment.startsWith(":")) {
+      return `the segment ${JSON.stringify(segment)} is not a complete param; write ":name" or ":name{regex}" (a trailing "?" is optional only when the path ends with "?")`;
+    }
+    if (segment === "*") continue;
+    const issue = literalSegmentIssue(segment, dynamic);
+    if (issue !== undefined) return issue;
+  }
+  return undefined;
+};
+
 /**
  * An endpoint path starts with one "/": the client appends it to `baseUrl`, so `":tenant/x"` could extend the host, and
  * under a same-origin `baseUrl` a `"//evil.com"` (or `"/\evil.com"`, `"/\t/evil.com"`, as URL parsing reads them) is another host.
@@ -54,6 +252,8 @@ export const checkPath = (path: unknown, label: string): string => {
   }
   // URL parsing drops tab, LF and CR: "/\t/evil.com" is "//evil.com"; the other control characters are refused with them
   if (PATH_CONTROLS.test(path as string)) fail(`${label}: the path must not contain control characters, got ${JSON.stringify(path)}`);
+  const issue = routePathIssue(path as string);
+  if (issue !== undefined) fail(`${label}: route ${JSON.stringify(path)}: ${issue}`);
   return path as string;
 };
 

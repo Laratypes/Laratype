@@ -1,6 +1,6 @@
 import type { Context, Hono, Next } from "hono";
 import { checkOptionalParameter, splitRoutingPath } from "hono/utils/url";
-import { API_NODE, apiRoutes, contractEndpoints, isApiNode, isApiRoot, isEndpoint } from "@laratype/contract";
+import { API_NODE, apiRoutes, contractEndpoints, isApiNode, isApiRoot, isEndpoint, routePathIssue } from "@laratype/contract";
 import type { API_ROOT, AnyContract, Api, ApiEntry, ApiRoute } from "@laratype/contract";
 import { MetaDataKey } from "@laratype/support";
 import Controller from "../../controller/Controller";
@@ -480,6 +480,8 @@ const plan = (api: unknown, entries: readonly TreeEntry[], items: readonly ApiRo
     if (!isHandler(mounted.controller, key)) {
       fail(`${route.name}: ${mounted.controller.name} has no method "${key}" (handlers must be class methods, not arrow-function fields)`);
     }
+    const pathIssue = routePathIssue(route.path);
+    if (pathIssue !== undefined) fail(`${route.name} (${route.method.toUpperCase()} ${route.path}): ${pathIssue}`);
     // The endpoint's status is the source of truth: a 0.5 status decorator that disagrees would be overridden silently
     const decorated = statusMetadata(mounted.controller, key);
     if (decorated !== undefined && decorated !== route.endpoint.def.status) {
@@ -934,8 +936,12 @@ const checkSameRoutes = (routes: readonly RouteEntry[], adHoc: readonly AdHocRou
 };
 
 /** The registry entry of `r.get(path, handler)`: no contract or controller, and no capabilities to enforce. */
-const adHocEntry = (item: MountedRoute): AdHocRouteEntry =>
-  Object.freeze({
+const adHocEntry = (item: MountedRoute): AdHocRouteEntry => {
+  if (typeof item.path === "string") {
+    const issue = routePathIssue(item.path);
+    if (issue !== undefined) fail(`r.${item.method}('${item.path}'): ${issue}`);
+  }
+  return Object.freeze({
     method: item.method,
     path: item.path,
     // `.name()` stores the name on the value (H13 #162); the entry has it for route() and `sauf route:list`
@@ -945,6 +951,7 @@ const adHocEntry = (item: MountedRoute): AdHocRouteEntry =>
     middleware: Object.freeze([...new Set(item.middleware)]),
     domain: undefined,
   });
+};
 
 /**
  * The options of `r.contract(c, Ctrl, { policy, endpoints })`, as copied by `copyOptions` (whose plainness check comes
