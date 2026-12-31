@@ -976,6 +976,51 @@ const concreteProbesFor = (path: string, rng: () => number): Set<string> => {
   return probes
 }
 
+const plainSegment = /^[A-Za-z0-9._~!,;=&'@-]+$/
+
+/**
+ * The probes an accepted route has to answer, decided from the written path alone, never from what Hono answers: a
+ * probe that keeps every literal segment as written, where each param takes a sample its own regex matches as a whole
+ * (`new RegExp("^(?:" + regex + ")$")`). The last param of a path ending with "?" may also be left out. Nothing is
+ * claimed for a path with a wildcard, another optional param, an empty segment before the end, or a literal segment a
+ * URL would rewrite; nor for an optional path with an empty segment, which Hono drops when it expands the path, or a
+ * probe whose following segments an earlier param's regex can also take, "/" included. Those are only checked for
+ * unexpected matches.
+ */
+const mustMatchProbesFor = (path: string): Set<string> => {
+  const probes = new Set<string>()
+  const segments = oracleSegments(path)
+  const last = segments.at(-1)!
+  const optional = last.startsWith(':') && last.endsWith('?') && path.endsWith('?')
+  if (optional) segments[segments.length - 1] = last.slice(0, -1)
+  if (optional && segments.includes('')) return probes
+  const forms = optional ? [segments, segments.slice(0, -1)] : [segments]
+  for (const form of forms) {
+    for (const sample of probeSamples) {
+      const parts: string[] = []
+      const accepted = form.every((segment, index) => {
+        if (segment.startsWith(':')) {
+          if (segment.endsWith('?')) return false
+          const brace = segment.indexOf('{')
+          parts.push(sample)
+          return brace === -1 || new RegExp(`^(?:${segment.slice(brace + 1, -1)})$`).test(sample)
+        }
+        parts.push(segment)
+        if (segment === '') return index === form.length - 1
+        return segment !== '.' && segment !== '..' && plainSegment.test(segment)
+      })
+      const spans = accepted && form.some((segment, index) => {
+        const brace = segment.indexOf('{')
+        if (!segment.startsWith(':') || brace === -1) return false
+        const taken = new RegExp(`^(?:${segment.slice(brace + 1, -1)})(?=/|$)`).exec(parts.slice(index).join('/'))
+        return taken !== null && taken[0].length > sample.length
+      })
+      if (accepted && !spans && parts.length > 0) probes.add('/' + parts.join('/'))
+    }
+  }
+  return probes
+}
+
 describe('seeded raw route path property (both routers)', () => {
   // its own tree, away from "/api": a candidate under "/api" is not refused for overlapping these routes
   const otherTree = defineApi({ ping: { contract: ping, path: '/zz/ping', scopes: [] } })
@@ -983,11 +1028,12 @@ describe('seeded raw route path property (both routers)', () => {
     ['SmartRouter', () => new Hono()],
     ['TrieRouter', () => new Hono({ router: new TrieRouter() })],
   ] as const) {
-    it(`accepted paths serve only their own URLs (${routerName}, ${propertyCases} cases)`, async () => {
+    it(`accepted paths serve their own URLs and no other (${routerName}, ${propertyCases} cases)`, async () => {
       const rng = random(propertySeed ^ 0x5a17)
       let booted = 0
       let skipped = 0
       let regExp = 0
+      let required = 0
       for (let testCase = 0; testCase < propertyCases; testCase++) {
         const path = generateRawRoutePath(rng)
         const app = makeApp()
@@ -1012,6 +1058,15 @@ describe('seeded raw route path property (both routers)', () => {
         expect(await sibling.json(), `${routerName} ${path}`).toEqual({ route: 'sibling', params: { n: '1', m: 'two' } })
         if (app.router.name.includes('RegExpRouter')) regExp++
         const matchers = oracleMatchersFor(path)
+        for (const probe of mustMatchProbesFor(path)) {
+          for (const method of ['GET', 'DELETE'] as const) {
+            const res = await app.request(probe, { method })
+            const label = `${routerName} ${method} ${probe} ${path}`
+            expect(res.status, label).toBe(200)
+            expect(await res.json(), label).toMatchObject({ route: 'candidate' })
+            required++
+          }
+        }
         for (const probe of concreteProbesFor(path, rng)) {
           for (const method of ['GET', 'DELETE'] as const) {
             const res = await app.request(probe, { method })
@@ -1030,6 +1085,7 @@ describe('seeded raw route path property (both routers)', () => {
       }
       expect(booted, `${routerName} booted apps`).toBeGreaterThan(0)
       expect(booted + skipped, `${routerName} cases`).toBe(propertyCases)
+      expect(required, `${routerName} required matches`).toBeGreaterThan(0)
       // the default router must really run on RegExpRouter, which builds one regex from every route
       if (routerName === 'SmartRouter') expect(regExp, 'booted on RegExpRouter').toBeGreaterThan(booted / 2)
     })
