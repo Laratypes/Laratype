@@ -1,5 +1,5 @@
 import { createCipheriv, randomBytes } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -56,6 +56,8 @@ describe('loadEnv', () => {
       'K4_FALLBACK_LEAKED',
       'K4_FALLBACK_SAFE',
       'K4_FALLBACK_DIR',
+      'K4_FALLBACK_LEFT_OUT',
+      'K4_FALLBACK_LINKED',
     ]) delete process.env[name]
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
   })
@@ -241,7 +243,48 @@ describe('loadEnv', () => {
     }
   })
 
-  it('ignores a NODE_ENV that is not one plain name: it never forms a path outside the project directory', () => {
+  // One test per name: a key file and a token file are never the env file, in any case, whatever NODE_ENV says
+  for (const name of ['.env.keys', '.env.me']) {
+    it(`never loads ${name}, in any case`, () => {
+      for (const file of [name, `.env.${name.slice('.env.'.length).toUpperCase()}`]) {
+        const project = tmp()
+        writeFileSync(join(project, file), 'K4_FALLBACK_LEFT_OUT=left-out\n')
+
+        for (const mode of [undefined, file.slice('.env.'.length), name.slice('.env.'.length)]) {
+          if (mode === undefined) delete process.env.NODE_ENV
+          else process.env.NODE_ENV = mode
+
+          expect(loadEnv(project)).toBeUndefined()
+          expect(process.env.K4_FALLBACK_LEFT_OUT).toBeUndefined()
+        }
+
+        // The name-ordered fallback goes on to the next file ("production" sorts after "keys" and "me")
+        delete process.env.NODE_ENV
+        writeFileSync(join(project, '.env.production'), 'K4_FALLBACK_PROD=production\n')
+        expect(loadEnv(project)).toBe(join(project, '.env.production'))
+        expect(process.env.K4_FALLBACK_LEFT_OUT).toBeUndefined()
+        delete process.env.K4_FALLBACK_PROD
+      }
+    })
+  }
+
+  // Files are left out by their name in the directory; a link is followed to what it points at
+  it('follows a symbolic link, judging it by its own name', (ctx) => {
+    const project = tmp()
+    writeFileSync(join(project, '.env.example'), 'K4_FALLBACK_LINKED=linked\n')
+    try {
+      symlinkSync(join(project, '.env.example'), join(project, '.env.production'), 'file')
+    } catch (error) {
+      // Windows without the privilege to create file links
+      if ((error as NodeJS.ErrnoException).code === 'EPERM') return ctx.skip()
+      throw error
+    }
+
+    expect(loadEnv(project)).toBe(join(project, '.env.production'))
+    expect(process.env.K4_FALLBACK_LINKED).toBe('linked')
+  })
+
+  it('ignores a NODE_ENV that is not one plain name:it never forms a path outside the project directory', () => {
     const cwd = tmp()
     writeFileSync(join(cwd, '.env'), 'K4_FALLBACK_LEAKED=leaked\n')
     vi.spyOn(process, 'cwd').mockReturnValue(cwd)
