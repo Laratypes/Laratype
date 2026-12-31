@@ -10,7 +10,7 @@ export interface TokenClient {
 }
 
 /**
- * Makes every request of the client settle: it fails after 10 seconds, and an answer the library throws on fails it too.
+ * Makes every request of the client settle: it fails after 10 seconds, and an answer that cannot be read fails it too.
  */
 export const settleTokenRequests = (client: TokenClient) => {
   const execute = client._executeRequest;
