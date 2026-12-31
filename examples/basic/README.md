@@ -51,10 +51,10 @@ Run `bunx sauf db:init` to create the tables, `google_accounts` and `google_logi
 - The start route refuses a request that carries `code`, `state` or `error`. The callback needs exactly one `code` and one `state`, and refuses an `error`.
 - An account is identified by Google's issuer and subject. The first sign-in creates a user, and needs a verified email.
 - A sign-in whose email belongs to an existing user is refused: accounts are never linked by email.
-- 401, the same for each: a state or cookie that does not match, a missing or repeated `code` or `state`, an `error` from Google, an ID token that fails its checks, an unverified or missing email, an email that belongs to another user.
-- 500: Google's token endpoint rejects the code or cannot be reached, or the database fails. 503: the client id or secret is not set.
+- 401, the same for each: a state or cookie that does not match, a missing or repeated `code` or `state`, an `error` from Google, an ID token with a wrong issuer, audience or nonce (a missing nonce included), or an expired one, an unverified or missing email, an email that belongs to another user.
+- 500: Google's token endpoint rejects the code or cannot be reached; the ID token is missing or cannot be read, has no `iss`, `sub`, `aud`, `exp` or `iat` claim, or has an `aud` that is neither a string nor a list; or the database fails. 503: the client id or secret is not set.
 - A rate-limited callback (429) leaves the cookie, which then expires by itself after 10 minutes.
-- The callback URL is written as a URL parser prints it: with `//`, and without spaces around it.
+- The callback URL is written in normalized form (lower-case host, no default port), as a URL parser prints it: with `//`, and without spaces around it.
 
 The `__Host-` cookie is `Secure`: on `http://localhost` it works only in a browser that accepts secure cookies from localhost.
 

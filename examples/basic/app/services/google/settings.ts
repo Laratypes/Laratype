@@ -48,7 +48,7 @@ export const googleCallbackUrl = (): string => {
   if (!url || url.href !== value || !secure || url.username || url.password || /[?#]/.test(value) || url.pathname !== CALLBACK_PATH) {
     throw new Error(
       `examples/basic: AUTH_GOOGLE_CALLBACK_URL must be an absolute https URL (http for localhost, 127.0.0.1 or [::1] only) `
-      + `with the path ${CALLBACK_PATH} and no credentials, query or fragment.`,
+      + `with the path ${CALLBACK_PATH} and no credentials, query or fragment, written in normalized form (lower-case host, no default port).`,
     );
   }
   return value;

@@ -156,6 +156,13 @@ describe("the Google strategy", () => {
     await expect(bootExample()).rejects.toThrow("AUTH_GOOGLE_CALLBACK_URL");
   });
 
+  it("names the normalized form when the callback URL carries the default port", async () => {
+    vi.stubGlobal("__PROD__", false);
+    stubGoogleCredentials("test-client-id", "test-client-secret", "https://app.example.test:443/api/google/callback");
+
+    await expect(bootExample()).rejects.toThrow("written in normalized form (lower-case host, no default port)");
+  });
+
   it.each(["http://localhost:3000", "http://127.0.0.1:3000", "http://[::1]:3000", "https://app.example.test"])(
     "accepts a callback URL on %s",
     async (origin) => {
