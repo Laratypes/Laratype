@@ -28,7 +28,7 @@ Decision record: S1 [#84](https://github.com/Laratypes/Laratype/issues/84), [DEC
 | [Node adapter: stream errors](#node-adapter-stream-errors) | proposed: PR [#454](https://github.com/Laratypes/Laratype/pull/454) @ b8427f90 (H25 [#276](https://github.com/Laratypes/Laratype/issues/276), H28 [#292](https://github.com/Laratypes/Laratype/issues/292)) |
 | [Native Response](#native-response) | proposed: [#481](https://github.com/Laratypes/Laratype/issues/481) (H51) @ 302e755d |
 | [Exceptions](#exceptions) | proposed: PR [#404](https://github.com/Laratypes/Laratype/pull/404) @ 23875e4e (H29 [#295](https://github.com/Laratypes/Laratype/issues/295), X3 [#392](https://github.com/Laratypes/Laratype/issues/392), H32 [#312](https://github.com/Laratypes/Laratype/issues/312)); error handling merged (#267, #272, #275); contract errors PR #307 @ 1d24eb0 (#108) |
-| [Typed middleware](#typed-middleware) | merged @ 112ec823 (PR [#352](https://github.com/Laratypes/Laratype/pull/352)) |
+| [Typed middleware](#typed-middleware) | merged @ 112ec823 (PR [#352](https://github.com/Laratypes/Laratype/pull/352)); one `next()` call proposed: [#502](https://github.com/Laratypes/Laratype/issues/502) (H58) @ [00b5595e](https://github.com/Laratypes/Laratype/commit/00b5595e051096f85f776bc10aadef3de2a506e4) |
 | [Model binding](#model-binding) | proposed: PR [#420](https://github.com/Laratypes/Laratype/pull/420) @ 076be51a (H14 [#163](https://github.com/Laratypes/Laratype/issues/163), M2: implicit binding, `.withoutImplicitBinding()`, `.scopeBindings()`, generated `Register['models']`) over H7 [#118](https://github.com/Laratypes/Laratype/issues/118) (PR [#379](https://github.com/Laratypes/Laratype/pull/379) @ 1821cd59) |
 | [Policies on routes: .can()](#policies-on-routes-can) | superseded by [Authorization from the contract](#authorization-from-the-contract) (merged @ eef408a8, PR [#416](https://github.com/Laratypes/Laratype/pull/416), [#122](https://github.com/Laratypes/Laratype/issues/122)): the `authorize` capability + `{ policy }` |
 | [Authorization from the contract](#authorization-from-the-contract) | merged @ eef408a8 (PR [#416](https://github.com/Laratypes/Laratype/pull/416), H8 [#122](https://github.com/Laratypes/Laratype/issues/122)) |
@@ -941,7 +941,7 @@ stays for 0.5 routes; `Route.api` builders take both it and the typed middleware
 `(request, res, next)` type; the typed handler is `TypedMiddlewareHandler`, so the two names don't shadow each other.
 
 H58 [#502](https://github.com/Laratypes/Laratype/issues/502), one `next()` call for a 0.5 middleware class too: proposed @
-[fb04e3cb](https://github.com/Laratypes/Laratype/commit/fb04e3cb5b98fb95635ded34955a664639a5149b).
+[00b5595e](https://github.com/Laratypes/Laratype/commit/00b5595e051096f85f776bc10aadef3de2a506e4).
 
 ### Public API
 [`packages/http/src/middleware/defineMiddleware.ts`](https://github.com/Laratypes/Laratype/blob/112ec823994208673974b071b1a57351042ae121/packages/http/src/middleware/defineMiddleware.ts) ·
@@ -1034,9 +1034,10 @@ interface EndpointRouteBuilder {                       // the r of an endpoints 
   `RouteEntry.middleware` keeps both, in order. `sauf route:list` names a typed middleware by its handle's function name;
   an anonymous handle shows as `middleware`, so name it: `defineMiddleware(function audit(...) {...})`.
 - **One `next()` call:** a middleware, 0.5 class or typed, may call `next()` once; a second call is a `TypeError`,
-  whatever it passes. This holds for a call made without `await` next to the first one, after the middleware returned,
-  and after `next(error)`. A middleware that catches the `TypeError` can still return its own answer. Put a retry inside
-  the handler or around the outgoing call, not around `next()`.
+  whatever it passes. A second call is refused also when it is made without `await` beside the first one, after the
+  middleware returned, or after `next(error)`. A refused call that nobody awaits raises no unhandled rejection, for an
+  interceptor too. A middleware that catches the `TypeError` can still return its own answer. Put a retry inside the
+  handler or around the outgoing call, not around `next()`.
 - **`withoutMiddleware`:** drops every middleware of the arguments from what the builder accumulated, by identity (the
   0.5 semantics), and returns a new builder: `r.middleware(Audit).withoutMiddleware(Audit)`. A dropped typed
   middleware's extension leaves the proof with it. Two distinct middleware of structurally identical types (two
