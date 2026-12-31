@@ -14,7 +14,7 @@ The FE imports **contracts only**: `src/api.ts` imports `examples/basic/app/api/
 At the repo root, install and build the workspace packages first (`sauf dev` runs from its `dist`), as
 [`examples/basic`'s README](../basic/README.md) explains. That example also needs its MySQL (`DB_HOST`, `DB_PORT`,
 `DB_USERNAME`, `DB_PASSWORD`, `DB_DATABASE`) and Google auth (`AUTH_GOOGLE_CLIENT_ID`,
-`AUTH_GOOGLE_CLIENT_SECRET`) environment (its README has the details):
+`AUTH_GOOGLE_CLIENT_SECRET`, `AUTH_GOOGLE_CALLBACK_URL`) environment (its README has the details):
 
 ```
 bun install

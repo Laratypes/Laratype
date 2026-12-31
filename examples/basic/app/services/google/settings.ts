@@ -36,13 +36,16 @@ export const requireGoogleInProduction = () => {
   }
 };
 
-/** `AUTH_GOOGLE_CALLBACK_URL`: absolute, https (http on a loopback host only), and naming the callback route. */
+/**
+ * `AUTH_GOOGLE_CALLBACK_URL`: absolute, https (http on a loopback host only), naming the callback route, and written
+ * exactly as a parsed URL prints it: Google gets the value as it is.
+ */
 export const googleCallbackUrl = (): string => {
   const value = Env.get('AUTH_GOOGLE_CALLBACK_URL', '') ?? '';
   const url = URL.canParse(value) ? new URL(value) : null;
   const secure = url?.protocol === "https:" || (url?.protocol === "http:" && LOOPBACK_HOSTS.includes(url.hostname));
   // `?` and `#` are read from the value: URL reports an empty query or fragment as none
-  if (!url || !secure || url.username || url.password || /[?#]/.test(value) || url.pathname !== CALLBACK_PATH) {
+  if (!url || url.href !== value || !secure || url.username || url.password || /[?#]/.test(value) || url.pathname !== CALLBACK_PATH) {
     throw new Error(
       `examples/basic: AUTH_GOOGLE_CALLBACK_URL must be an absolute https URL (http for localhost, 127.0.0.1 or [::1] only) `
       + `with the path ${CALLBACK_PATH} and no credentials, query or fragment.`,

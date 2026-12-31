@@ -1,5 +1,6 @@
 import { PASSPORT } from "@laratype/auth";
 import type { DataSource } from "@laratype/database";
+import { Hash } from "@laratype/support";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import GoogleAccount from "../app/models/GoogleAccount";
 import GoogleLoginAttempt from "../app/models/GoogleLoginAttempt";
@@ -279,6 +280,7 @@ describe("the ID token", () => {
     ["an expired token", { exp: 1 }],
   ] satisfies Array<[string, IdClaims]>)("with %s is refused", async (_name, claims) => {
     await expectRefused(await signIn(claims));
+    expect(google.calls).toEqual([TOKEN_URL]);
     expect(await counts()).toEqual({ users: 0, links: 0, tokens: 0 });
   });
 
@@ -360,10 +362,45 @@ describe("signing in", () => {
     expect(await counts()).toEqual({ users: 1, links: 0, tokens: 0 });
   });
 
-  it("refuses the same email with another subject, compared case-sensitively", async () => {
+  it("refuses the same email with another subject", async () => {
+    expect((await signIn()).status).toBe(200);
+
+    await expectRefused(await signIn({ sub: "subject-2" }, "code-2"));
+    expect(await counts()).toEqual({ users: 1, links: 1, tokens: 1 });
+  });
+
+  it("compares the subject case-sensitively, whatever the column's collation", async () => {
+    // The table as a case-insensitive database would compare it
+    await db.query("DROP TABLE google_accounts");
+    await db.query(
+      "CREATE TABLE google_accounts (id integer PRIMARY KEY AUTOINCREMENT, issuer varchar(255) COLLATE NOCASE NOT NULL, "
+      + "subject varchar(255) COLLATE NOCASE NOT NULL, user_id integer NOT NULL, UNIQUE (issuer, subject))",
+    );
     expect((await signIn({ sub: "Subject" })).status).toBe(200);
 
-    await expectRefused(await signIn({ sub: "subject" }, "code-2"));
+    await expectRefused(await signIn({ sub: "subject", email: "other@example.com" }, "code-2"));
+    expect(await counts()).toEqual({ users: 1, links: 1, tokens: 1 });
+  });
+
+  it("uses the link a parallel sign-in of the same identity wrote after the first read", async () => {
+    let userId: number | undefined;
+    const hashing = vi.spyOn(Hash, "makeAsync").mockImplementationOnce(async () => {
+      // Between the lookup of the link and the insert, the other sign-in completes
+      const user = { email: "person@example.com", password: "hash", isActive: true };
+      userId = (await db.getRepository(User).insert(user)).identifiers[0]!.id as number;
+      await db.getRepository(GoogleAccount).insert({
+        issuer: "https://accounts.google.com",
+        subject: "subject-1",
+        user_id: userId,
+      });
+      return "hash";
+    });
+
+    const response = await signIn();
+
+    expect(hashing).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ user: { id: userId } });
     expect(await counts()).toEqual({ users: 1, links: 1, tokens: 1 });
   });
 

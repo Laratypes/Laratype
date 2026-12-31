@@ -146,6 +146,9 @@ describe("the Google strategy", () => {
     ["carrying an empty query", "https://app.example.test/api/google/callback?"],
     ["carrying a fragment", "https://app.example.test/api/google/callback#x"],
     ["naming another route", "https://app.example.test/api/passport/google/callback"],
+    ["written without //", "https:app.example.test/api/google/callback"],
+    ["led by a space", " https://app.example.test/api/google/callback"],
+    ["followed by a space", "https://app.example.test/api/google/callback "],
   ])("fails the boot when the callback URL is %s", async (_name, callbackUrl) => {
     vi.stubGlobal("__PROD__", false);
     stubGoogleCredentials("test-client-id", "test-client-secret", callbackUrl);

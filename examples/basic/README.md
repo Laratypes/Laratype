@@ -6,7 +6,7 @@ bun run build && bun run build:type
 
 The example uses the v1 project layout (`docs/v1/overview.md` › Project structure): contracts under `app/api/`, controllers, middleware and resources under `app/http/` (request validation now lives in the contract body schemas), models, policies, providers and services under `app/`, routes and config under `app/routes/` and `app/config/`, and factories and seeders under `database/`.
 
-The DB-backed routes (`POST /api/register`, `POST /api/admin/register`, `POST /api/login`, `POST /api/login/manual`, `POST /api/admin/login`, `GET /api/admin/admins/:admin`) connect to MySQL (`DB_HOST`, `DB_PORT`, `DB_USERNAME`, `DB_PASSWORD`, `DB_DATABASE`; defaults `localhost:3306`, `root`, no password, database `test`, in `app/config/config.ts`). Google sign-in reads `AUTH_GOOGLE_CLIENT_ID`, `AUTH_GOOGLE_CLIENT_SECRET` and `AUTH_GOOGLE_CALLBACK_URL` (see [Google sign-in](#google-sign-in)). Set them in your environment or an `.env` file in `examples/basic`. Google sign-in is skipped when the client id or secret is missing only in an explicit non-production environment: `sauf dev` (`__PROD__ === false`), or `development`/`test` in `NODE_ENV` or `APP_ENV`. A `production` in either variable wins and requires them, and any other value (`local`, `staging`, unset) alone is treated as production and fails the boot until the credentials are set.
+The DB-backed routes (`POST /api/register`, `POST /api/admin/register`, `POST /api/login`, `POST /api/login/manual`, `POST /api/admin/login`, `GET /api/admin/admins/:admin`, `GET /api/google/login`, `GET /api/google/callback`) connect to MySQL (`DB_HOST`, `DB_PORT`, `DB_USERNAME`, `DB_PASSWORD`, `DB_DATABASE`; defaults `localhost:3306`, `root`, no password, database `test`, in `app/config/config.ts`). Google sign-in reads `AUTH_GOOGLE_CLIENT_ID`, `AUTH_GOOGLE_CLIENT_SECRET` and `AUTH_GOOGLE_CALLBACK_URL` (see [Google sign-in](#google-sign-in)). Set them in your environment or an `.env` file in `examples/basic`. Google sign-in is skipped when the client id or secret is missing only in an explicit non-production environment: `sauf dev` (`__PROD__ === false`), or `development`/`test` in `NODE_ENV` or `APP_ENV`. A `production` in either variable wins and requires them, and any other value (`local`, `staging`, unset) alone is treated as production and fails the boot until the credentials are set.
 
 `GET /api/users` and `POST /api/users` use the in-memory `UserService` and are **behind the contract's auth capability**: send a bearer token. The 0.5 signup/login routes stay DB-backed, so they need MySQL for a successful sign-in. `/api/users` is a demo store, not a database: it starts empty on each boot and is reachable only by an authenticated caller.
 
@@ -51,7 +51,10 @@ Run `bunx sauf db:init` to create the tables, `google_accounts` and `google_logi
 - The start route refuses a request that carries `code`, `state` or `error`. The callback needs exactly one `code` and one `state`, and refuses an `error`.
 - An account is identified by Google's issuer and subject. The first sign-in creates a user, and needs a verified email.
 - A sign-in whose email belongs to an existing user is refused: accounts are never linked by email.
-- Every refusal is the same 401. Without credentials both routes answer 503.
+- 401, the same for each: a state or cookie that does not match, a missing or repeated `code` or `state`, an `error` from Google, an ID token that fails its checks, an unverified or missing email, an email that belongs to another user.
+- 500: Google's token endpoint rejects the code or cannot be reached, or the database fails. 503: the client id or secret is not set.
+- A rate-limited callback (429) leaves the cookie, which then expires by itself after 10 minutes.
+- The callback URL is written as a URL parser prints it: with `//`, and without spaces around it.
 
 The `__Host-` cookie is `Secure`: on `http://localhost` it works only in a browser that accepts secure cookies from localhost.
 
