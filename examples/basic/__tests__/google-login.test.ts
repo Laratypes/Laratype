@@ -404,6 +404,29 @@ describe("signing in", () => {
     expect(await counts()).toEqual({ users: 1, links: 1, tokens: 1 });
   });
 
+  // SQLite enforces foreign keys per connection. TypeORM's better-sqlite3 driver sends `PRAGMA foreign_keys = ON` when
+  // it connects, and the first of these tests reads the pragma back.
+  it("deletes the link with its user, and the same identity then signs in as a new user", async () => {
+    expect(await db.query("PRAGMA foreign_keys")).toEqual([{ foreign_keys: 1 }]);
+    const first = await (await signIn()).json() as { user: { id: number } };
+
+    await db.getRepository(User).delete(first.user.id);
+    expect(await db.getRepository(GoogleAccount).count()).toBe(0);
+
+    const response = await signIn({}, "code-2");
+    expect(response.status).toBe(200);
+    const second = await response.json() as { user: { id: number } };
+    expect(second.user.id).not.toBe(first.user.id);
+    expect(await counts()).toMatchObject({ users: 1, links: 1 });
+  });
+
+  it("refuses a link to a user that does not exist", async () => {
+    const link = { issuer: "https://accounts.google.com", subject: "subject-1", user_id: 999 };
+
+    await expect(db.getRepository(GoogleAccount).insert(link)).rejects.toThrow("FOREIGN KEY constraint failed");
+    expect(await db.getRepository(GoogleAccount).count()).toBe(0);
+  });
+
   it("creates one user for a parallel first sign-in", async () => {
     const first = await start();
     const second = await start();

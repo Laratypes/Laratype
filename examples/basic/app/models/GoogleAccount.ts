@@ -1,5 +1,6 @@
 import { Model } from "@laratype/database"
-import { Entity, PrimaryGeneratedColumn, Column, Unique } from "@laratype/database"
+import { Entity, PrimaryGeneratedColumn, Column, Unique, ManyToOne, JoinColumn, type Relation } from "@laratype/database"
+import User from "./User"
 
 /** A Google identity linked to a user. The identity is the issuer and subject, never the email. */
 @Entity("google_accounts")
@@ -16,4 +17,9 @@ export default class GoogleAccount extends Model {
 
   @Column({ type: "int" })
   user_id: number
+
+  /** The foreign key of `user_id`: deleting a user deletes its links. */
+  @ManyToOne(() => User, { onDelete: "CASCADE", nullable: false })
+  @JoinColumn({ name: "user_id" })
+  user?: Relation<User>
 }
