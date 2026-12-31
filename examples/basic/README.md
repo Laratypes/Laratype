@@ -44,6 +44,13 @@ This is example code for the flow, not a production-ready sign-in.
 
 Run `bunx sauf db:init` to create the tables, `google_accounts` and `google_login_attempts` included.
 
+`google_accounts.user_id` is a foreign key to the `user` table. On a database whose `google_accounts` table has no such
+key yet, `db:init` adds it, and fails while a row names a user that does not exist. Delete those rows first:
+
+```sql
+DELETE FROM google_accounts WHERE user_id NOT IN (SELECT id FROM user);
+```
+
 | Route | What it does |
 |---|---|
 | `GET /api/google/login` | redirects to Google and sets the `__Host-google_login` cookie |
