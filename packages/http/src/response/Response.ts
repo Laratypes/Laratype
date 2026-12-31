@@ -9,7 +9,7 @@ import { ControllerMethodHttpStatusCode } from "../request/Request";
 import { BODY_HEADERS, REDIRECT_HEADERS, isBodyHeader, isRedirectHeader } from "./bodyHeaders";
 import { isBodylessResponse } from "./bodyless";
 import {
-  cancelResponseBody, isBodyStreamPassedOn, isNativeResponse, isResponseBodyUsed, isStreamSendable, markBodyStreamPassedOn, nativeResponseStatus, nativeResponseUrl,
+  cancelResponseBody, isBodyStream, isBodyStreamPassedOn, isNativeResponse, isResponseBodyUsed, isStreamSendable, markBodyStreamPassedOn, nativeResponseStatus, nativeResponseUrl,
   readResponseCache,
 } from "./nativeResponse";
 import { quietLog } from "./undeclaredError";
@@ -267,7 +267,8 @@ const resolveNativeResponse = (ctx: Context, response: globalThis.Response, rout
   // The context's headers, without initializing Hono's response store when it has only prepared headers: ctx.body(null)
   // copies whichever store is current, so Hono can still assign the returned Response without rebuilding it.
   const contextHeaders = new Headers(ctx.body(null).headers);
-  // A 204 or 205 that is not lightweight keeps its own Content-Length, never the context's
+  // A 204 or 205 that is not lightweight loses its Content-Length when the context carries one: the merge puts the
+  // context's in its place
   if (!cache && emptied && contextHeaders.has("content-length")) unsent = ["content-length"];
   if (status >= 500) {
     scrubErrorHeaders(contextHeaders, CONTEXT_ERROR_HEADERS);
@@ -311,7 +312,8 @@ const resolveNativeResponse = (ctx: Context, response: globalThis.Response, rout
     statusText: response.statusText,
     headers,
   });
-  // A lightweight Response has no statusText of its own, and reading it would materialize it
+  // A statusText in a lightweight Response's init is not in its cache, and reading it would materialize the Response:
+  // a put-back drops it (the Node adapter never writes one)
   if (status >= 500) {
     returnedAnswers.set(ctx, { status, statusText: cache ? undefined : response.statusText, headers: new Headers(headers), body });
   }
@@ -352,18 +354,30 @@ const keepErrorAnswer = (c: Context, response: globalThis.Response) => {
 const finishReturnedAnswer = (c: Context, { status, statusText, headers, body }: ReturnedAnswer) => {
   if (!isFailureStatus(c.res.status)) {
     const replaced = c.res;
-    const cookies = headers.getSetCookie();
     const sendable = isStreamSendable(body);
-    c.res = new globalThis.Response(sendable ? body as BodyInit | null : null, { status, statusText, headers });
-    for (const cookie of cookies) {
-      if (!c.res.headers.getSetCookie().includes(cookie)) c.res.headers.append("Set-Cookie", cookie);
+    // The merge Hono's `res` setter would make: the replacing answer's headers but its Content-Type, and both cookies
+    const merged = new Headers(headers);
+    for (const [name, value] of replaced.headers) {
+      if (name !== "content-type" && name !== "set-cookie") merged.set(name, value);
     }
-    // The body headers are the 5xx's: Hono's `res` setter copied the replaced response's over
+    const cookies = replaced.headers.getSetCookie();
+    if (cookies.length) {
+      merged.delete("set-cookie");
+      for (const cookie of cookies) merged.append("set-cookie", cookie);
+      for (const cookie of headers.getSetCookie()) {
+        if (!merged.getSetCookie().includes(cookie)) merged.append("set-cookie", cookie);
+      }
+    }
+    // The body headers are the 5xx's
     for (const name of BODY_HEADERS) {
       const value = sendable ? headers.get(name) : null;
-      if (value === null) c.res.headers.delete(name);
-      else c.res.headers.set(name, value);
+      if (value === null) merged.delete(name);
+      else merged.set(name, value);
     }
+    // Cleared first: over an existing response the setter rebuilds the new one as a real Response, and a stream that
+    // fails at once must stay on the lightweight one to reach the client as a failed transfer
+    c.res = undefined;
+    c.res = new globalThis.Response(sendable ? body as BodyInit | null : null, { status, statusText, headers: merged });
     if (replaced.body !== body) cancelBody(replaced.body);
   }
   scrubErrorHeaders(c.res.headers, NATIVE_ERROR_HEADERS);
@@ -398,6 +412,8 @@ const installErrorScrub = (app: Hono) => {
         if (returned) finishReturnedAnswer(c, returned);
       }
       else {
+        // The thrown error's answer is sent: the returned 5xx stream is not
+        if (returned && isBodyStream(returned.body) && isStreamSendable(returned.body)) cancelBody(returned.body as ReadableStream);
         // A middleware answered the error with a non-error response (etag()'s 304): the error's own answer is put back,
         // with every cookie it kept, and the dropped body is cancelled. Any other path cancels the stored clone: a
         // branch no response sends would otherwise queue every chunk the sent branch reads, and keep an upstream body

@@ -197,10 +197,20 @@ describe("a returned 5xx with a stream body an outer middleware replaces", () =>
 });
 
 describe("a returned 5xx whose stream fails is a failed transfer over HTTP", () => {
-  const transfer = async (chunks: number, guarded: boolean) => {
-    const app = serve(bootApp(), () => {
+  interface Transfer {
+    readonly chunks: number;
+    readonly guarded: boolean;
+    readonly Source?: typeof Response;
+    readonly replaced?: number;
+  }
+
+  const transfer = async ({ chunks, guarded, Source = Response, replaced }: Transfer) => {
+    const outer = replaced === undefined ? undefined : (c: Context) => {
+      c.res = new Response(replaced === 302 ? null : "ok", { status: replaced, headers: { Location: "/next" } });
+    };
+    const app = serve(bootApp(outer), () => {
       let sent = 0;
-      return new Response(new ReadableStream<Uint8Array>({
+      return new Source(new ReadableStream<Uint8Array>({
         pull(controller) {
           if (sent++ < chunks) controller.enqueue(new TextEncoder().encode("part;"));
           else controller.error(new Error("stream failed"));
@@ -225,11 +235,95 @@ describe("a returned 5xx whose stream fails is a failed transfer over HTTP", () 
     }
   };
 
-  it.each([[0, false], [1, false], [0, true], [1, true]])("after %i chunks, guarded: %s", async (chunks, guarded) => {
-    const { status, complete } = await transfer(chunks, guarded);
+  const expectFailed = async (options: Transfer) => {
+    const { status, complete } = await transfer(options);
     expect(complete).toBe(false);
     // The guard destroys a response that fails before its first chunk, which can be before the status line leaves
-    if (!(guarded && chunks === 0)) expect(status).toBe(503);
+    if (!(options.guarded && options.chunks === 0)) expect(status).toBe(503);
+  };
+
+  it.each([[0, false], [1, false], [0, true], [1, true]])("after %i chunks, guarded: %s", async (chunks, guarded) => {
+    await expectFailed({ chunks, guarded });
+  });
+
+  const replacedCases = [["lightweight", () => Response], ["native", () => NativeResponse]].flatMap(([label, source]) =>
+    [200, 302].flatMap((replaced) => [0, 1].flatMap((chunks) => [false, true].map((guarded) =>
+      [label as string, replaced, chunks, guarded, source as () => typeof Response] as const))));
+
+  it.each(replacedCases)("put back: %s, replaced by %i, after %i chunks, guarded: %s", async (_label, replaced, chunks, guarded, source) => {
+    await expectFailed({ chunks, guarded, replaced, Source: source() });
+  });
+});
+
+describe("the headers of a put-back 5xx", () => {
+  it("keeps the replacing answer's other headers, merges the cookies and keeps its own body headers", async () => {
+    const app = serve(bootApp((c) => {
+      const headers = new Headers({
+        "Access-Control-Allow-Origin": "https://app.test", "Vary": "Origin", "X-Request-Id": "r1",
+        "Content-Type": "text/html", "Content-Length": "2", "ETag": '"replaced"', "Location": "/next",
+      });
+      headers.append("Set-Cookie", "outer=1; Path=/");
+      headers.append("Set-Cookie", "outergone=; Max-Age=0; Path=/");
+      headers.append("Set-Cookie", "both=; Max-Age=0; Path=/");
+      c.res = new Response("ok", { status: 200, headers });
+    }), () => {
+      const headers = new Headers({ "Content-Type": "text/plain", "Content-Disposition": "inline", "X-Own": "1", "Vary": "Accept" });
+      headers.append("Set-Cookie", "own=1; Path=/");
+      headers.append("Set-Cookie", "owngone=; Max-Age=0; Path=/");
+      headers.append("Set-Cookie", "both=; Max-Age=0; Path=/");
+      return new Response("down", { status: 503, headers });
+    });
+    const response = await app.request("/target");
+    expect(response.status).toBe(503);
+    expect([...response.headers]).toEqual([
+      ["access-control-allow-origin", "https://app.test"],
+      ["cache-control", "no-store"],
+      ["content-disposition", "inline"],
+      ["content-type", "text/plain"],
+      ["set-cookie", "owngone=; Max-Age=0; Path=/"],
+      ["set-cookie", "both=; Max-Age=0; Path=/"],
+      ["vary", "Accept"],
+      ["x-own", "1"],
+      ["x-request-id", "r1"],
+    ]);
+  });
+});
+
+describe("a thrown error after a returned 5xx", () => {
+  it.each([
+    ["as it is", () => {}],
+    ["replaced", (c: Context) => { c.res = new Response("ok"); }],
+  ])("cancels the returned stream, with the answer %s", async (_label, change) => {
+    const { stream, state } = trackedStream();
+    const app = serve(bootApp((c) => {
+      change(c);
+      throw new Error("commit failed");
+    }), () => new Response(stream, { status: 503 }));
+    const response = await app.request("/target");
+    expect(response.status).toBe(500);
+    expect(state.cancelled).toBe(true);
+  });
+
+  it("answers the thrown error's 500 after a returned string body", async () => {
+    const app = serve(bootApp(() => {
+      throw new Error("commit failed");
+    }), () => new Response("down", { status: 503 }));
+    const response = await app.request("/target");
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ message: "Server Error" });
+    expect(errors).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a stream that was read", async () => {
+    const { stream, state } = trackedStream();
+    const app = serve(bootApp(async (c) => {
+      await c.res.body!.getReader().read();
+      c.res = new Response("ok");
+      throw new Error("commit failed");
+    }), () => new Response(stream, { status: 503 }));
+    expect((await app.request("/target")).status).toBe(500);
+    expect(state.cancelled).toBe(false);
+    expect(errors).toHaveBeenCalledTimes(1);
   });
 });
 

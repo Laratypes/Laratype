@@ -128,7 +128,7 @@ export const nativeResponseUrl = (response: Response, cache = readResponseCache(
  */
 const passedOnBodyStreams = new WeakSet<object>();
 
-const isBodyStream = (body: unknown): body is object =>
+export const isBodyStream = (body: unknown): body is object =>
   typeof body === "object" && body !== null && typeof (body as { getReader?: unknown }).getReader === "function";
 
 /** Whether this body stream was already passed on to a Response copy. */
