@@ -2,4 +2,4 @@
 "sauf": patch
 ---
 
-sauf build records constructor DI metadata, as sauf dev does, so classes with constructor dependencies resolve in production. Breaking change: Yes. An app with such classes must have @laratype/core installed (npm install @laratype/core); without it the build fails. sauf dev now compiles .mts and .cts files, and no longer reuses a scan after a followed symlink leaves the project or leaves the app running when its startup fails to close
+sauf build records constructor DI metadata, as sauf dev does, so a class with constructor parameters resolves in production, and abstract classes are recorded as abstract. Breaking change: Yes. An app with a class with constructor parameters (an Error subclass too) or with an abstract class must have @laratype/core installed (npm install @laratype/core); without it the build fails. The built dist/cli.js runs again: the paths step no longer rewrites it. sauf dev now compiles .mts and .cts files. A cached scan is dropped when a followed symlink or a parent folder leaves the project. A module index linked from outside the project is not loaded. sauf dev also stops the app when its startup fails to close.

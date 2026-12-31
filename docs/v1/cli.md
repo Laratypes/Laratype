@@ -21,7 +21,7 @@ The `sauf` command line: the v1 command list, `sauf dev`, the `sauf build` optio
 | Section | Status |
 |---|---|
 | [Command list](#command-list) | `types:generate` merged ([#133](https://github.com/Laratypes/Laratype/issues/133)); `route:list` reads the Router v2 registry, merged ([#104](https://github.com/Laratypes/Laratype/issues/104)); `make:*` proposed (see below); planned → #126, #148, #149, #168, #169, #171, #179, #180 |
-| [sauf dev](#sauf-dev) | DI plugin merged ([#102](https://github.com/Laratypes/Laratype/issues/102)); shared chain ([#126](https://github.com/Laratypes/Laratype/issues/126)) @ 2386a0c4; planned → #157; type watch merged @ 8ad92ae9 ([#142](https://github.com/Laratypes/Laratype/issues/142)) |
+| [sauf dev](#sauf-dev) | DI plugin merged ([#102](https://github.com/Laratypes/Laratype/issues/102)); shared chain ([#126](https://github.com/Laratypes/Laratype/issues/126)) @ 9c94dc6f; planned → #157; type watch merged @ 8ad92ae9 ([#142](https://github.com/Laratypes/Laratype/issues/142)) |
 | [sauf build options](#sauf-build-options) | planned → #127, #130, #172, #173, #155, #156 |
 | [make:* generators](#make-generators) | proposed: PR [#366](https://github.com/Laratypes/Laratype/pull/366) @ 7c1590c (E2 [#134](https://github.com/Laratypes/Laratype/issues/134)); `make:command` merged in PR [#357](https://github.com/Laratypes/Laratype/pull/357) (F2 [#161](https://github.com/Laratypes/Laratype/issues/161)), with its name check in #366 |
 
@@ -67,7 +67,7 @@ Each command's issue, linked in the table.
 ## sauf dev
 
 ### Status
-The DI plugin (T2) is merged ([#102](https://github.com/Laratypes/Laratype/issues/102)). The shared chain ([#126](https://github.com/Laratypes/Laratype/issues/126), B2) @ 2386a0c4. planned → [#157](https://github.com/Laratypes/Laratype/issues/157) (X3, undeclared-error check). The type watch (G2 [#142](https://github.com/Laratypes/Laratype/issues/142)) is merged @ 8ad92ae9.
+The DI plugin (T2) is merged ([#102](https://github.com/Laratypes/Laratype/issues/102)). The shared chain ([#126](https://github.com/Laratypes/Laratype/issues/126), B2) @ 9c94dc6f. planned → [#157](https://github.com/Laratypes/Laratype/issues/157) (X3, undeclared-error check). The type watch (G2 [#142](https://github.com/Laratypes/Laratype/issues/142)) is merged @ 8ad92ae9.
 
 ### Design (non-binding)
 - **Plugin chain:** `sauf dev` runs `laratypePlugins()`, with the DI transform before SWC; `sauf build` shares its DI step ([build.md › Plugin chain](./build.md#plugin-chain)). The app boots from the app manifest (B1, merged [#125](https://github.com/Laratypes/Laratype/issues/125)).
