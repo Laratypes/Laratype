@@ -93,7 +93,7 @@ See [`examples/contract/endpoint.ts`](./examples/contract/endpoint.ts) (`InferIn
 ## Path params
 
 ### Status
-merged @ d70daa7 (C2 [#90](https://github.com/Laratypes/Laratype/issues/90)). The route path check is proposed: [#483](https://github.com/Laratypes/Laratype/issues/483) (H52) @ 30d5d748; the param name and regex `^` rules proposed: [#488](https://github.com/Laratypes/Laratype/issues/488) (H55) @ 8a745236; the reserved param names, the joined path check in the API walk and nested groups in a leading lookaround proposed: [#491](https://github.com/Laratypes/Laratype/issues/491) (H57) @ bdd0ecd9.
+merged @ d70daa7 (C2 [#90](https://github.com/Laratypes/Laratype/issues/90)). The route path check is proposed: [#483](https://github.com/Laratypes/Laratype/issues/483) (H52) @ 30d5d748; the param name and regex `^` rules proposed: [#488](https://github.com/Laratypes/Laratype/issues/488) (H55) @ 8a745236; the reserved param names, the joined path check in the API walk and nested groups in a leading lookaround proposed: [#491](https://github.com/Laratypes/Laratype/issues/491) (H57) @ 02d85352.
 
 ### Public API
 [`path.ts` @ d70daa7](https://github.com/Laratypes/Laratype/blob/d70daa77bfceeb99bba44938431535908784a9ce/packages/contract/src/path.ts#L1-L33)
@@ -651,7 +651,7 @@ Type-only: a type that isn't an API shape fails the `ApiShape` constraint, and s
 ## Contract folder tree
 
 ### Status
-The contract side is merged ([#228](https://github.com/Laratypes/Laratype/issues/228)): `ContractPrefix`, `defineContract<Prefix>()` and the `defineApi` tree. The scan and the generated files are merged ([#133](https://github.com/Laratypes/Laratype/issues/133), `sauf types:generate`). The root config key and the server's dev scan are merged ([#104](https://github.com/Laratypes/Laratype/issues/104), H1). The production tree source is merged ([#125](https://github.com/Laratypes/Laratype/issues/125), B1). The dev type watch is merged @ 8ad92ae9 (G2 [#142](https://github.com/Laratypes/Laratype/issues/142)). Optional param folders are refused with the Hono reason: proposed: PR [#467](https://github.com/Laratypes/Laratype/pull/467) @ a5b9eb1b (C7 [#244](https://github.com/Laratypes/Laratype/issues/244)).
+The contract side is merged ([#228](https://github.com/Laratypes/Laratype/issues/228)): `ContractPrefix`, `defineContract<Prefix>()` and the `defineApi` tree. The scan and the generated files are merged ([#133](https://github.com/Laratypes/Laratype/issues/133), `sauf types:generate`). The root config key and the server's dev scan are merged ([#104](https://github.com/Laratypes/Laratype/issues/104), H1). The production tree source is merged ([#125](https://github.com/Laratypes/Laratype/issues/125), B1). The dev type watch is merged @ 8ad92ae9 (G2 [#142](https://github.com/Laratypes/Laratype/issues/142)). Optional param folders are refused with the Hono reason: proposed: PR [#467](https://github.com/Laratypes/Laratype/pull/467) @ a5b9eb1b (C7 [#244](https://github.com/Laratypes/Laratype/issues/244)). The reserved param folder names are proposed: [#491](https://github.com/Laratypes/Laratype/issues/491) (H57) @ 02d85352.
 
 ### Public API
 [`packages/contract/src/capabilities.ts`](../../packages/contract/src/capabilities.ts)
@@ -691,7 +691,7 @@ export default defineContract<Prefix>()({
   Domain errors therefore live in `_errors.ts` or outside the tree.
 - **Index files:** `users.ts` and `users/index.ts` are equivalent. Both give `/api/users` and `api.users`. Having both is a scan error. A root `index.ts` has no name and is a scan error.
 - **Unique names:** `[x]` folders are dropped from names, so `users/posts.ts` and `users/[user]/posts.ts` would both be `api.users.posts` (`users.posts.*`). Two contracts with the same client or route name are a scan error.
-- **Param folders:** `[name]` only, where `name` is an identifier; optional and rest param folders (`[x?]`, `[[x]]`, `[...x]`) are scan errors. An optional folder is refused because a folder applies to every route under it, and any segment after the param puts it mid-path, where Hono does not expand an optional param, so an optional param stays a trailing `:x?` in the endpoint path ([Path params](#path-params)); rest has no folder syntax either, since a `*` wildcard in the endpoint path adds no param.
+- **Param folders:** `[name]` only, where `name` is an identifier other than `__proto__`, `constructor` and `prototype`, which are scan errors; optional and rest param folders (`[x?]`, `[[x]]`, `[...x]`) are scan errors. An optional folder is refused because a folder applies to every route under it, and any segment after the param puts it mid-path, where Hono does not expand an optional param, so an optional param stays a trailing `:x?` in the endpoint path ([Path params](#path-params)); rest has no folder syntax either, since a `*` wildcard in the endpoint path adds no param.
 - **Names:** folder and file names use letters, digits, `_` and `-`. A `.` in a file name is a scan error.
 - **Versioning:** through folders. `app/api/v1/users.ts` gives `/api/v1/users` and `api.v1.users`.
 - **Route names:** the folder names plus the endpoint key, for example `users.posts.update` ([defineApi and route names](#defineapi-and-route-names), [URL builder](#url-builder)).
