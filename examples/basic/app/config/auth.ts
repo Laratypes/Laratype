@@ -1,8 +1,9 @@
+import { defineConfig } from "@laratype/core";
 import { type LaratypeConfig as Config, Env } from "@laratype/support";
 import User from "../models/User";
 import Admin from "../models/Admin";
 
-export default {
+export default defineConfig({
 
   default: {
     guard: Env.get('AUTH_GUARD', 'web')
@@ -19,4 +20,4 @@ export default {
     }
   },
 
-} satisfies Config.Auth
+} satisfies Config.Auth)
