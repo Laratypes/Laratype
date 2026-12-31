@@ -5,8 +5,8 @@ import type { Ctx } from "@laratype/http";
 import { InvalidCredentials } from "../../api/_errors";
 import { toUserProfile } from "../../api/_schemas";
 import { issueDefaultToken } from "./authToken";
-import callbackContract from "../../api/callback";
 import googleCallbackContract from "../../api/google/callback";
+import googleLoginContract from "../../api/google/login";
 import loginContract from "../../api/login";
 import manualLoginContract from "../../api/login/manual";
 import type User from "../../models/User";
@@ -22,12 +22,13 @@ export default class LoginController extends Controller {
     return this.attempt(body);
   }
 
-  public handleGoogleLogin(_ctx: Ctx<typeof callbackContract.handleGoogleLogin>) {
+  public handleGoogleLogin(_ctx: Ctx<typeof googleLoginContract.handleGoogleLogin>) {
     return { callback: true };
   }
 
   public handleGoogleCallback(_ctx: Ctx<typeof googleCallbackContract.handleGoogleCallback>) {
-    return { callback: true };
+    // Named explicitly, as the password login: the strategy recorded "google", which is not a guard
+    return this.respond(Auth.guard("web").user()!);
   }
 
   private async attempt(body: Ctx<typeof loginContract.login>["body"]) {

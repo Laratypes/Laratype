@@ -9,7 +9,6 @@ declare module "@laratype/auth" {
     user: User;
     guards: {
       web: true;
-      api: true;
       admin: { user: Admin };
     };
   }

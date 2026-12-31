@@ -1,23 +1,27 @@
-import { AuthManager, PassportGuard } from "@laratype/auth";
+import { PASSPORT } from "@laratype/auth";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import Serve from "../../../packages/laratype/src/serve";
 import { bootExample, type BootedExample } from "./support/boot";
 
-// E5 #343: passport-google-oidc throws when its clientID is empty, so the example's Google guard skips registration
-// without credentials outside production (the boot and the real-socket tests exercise that), and still fails the boot
-// loudly in production. The guard is registered again when both credentials are present. Skipping the strategy never
-// skips the auth check: the protected route still answers 401 and the Google route fails closed.
+// E5 #343: passport-google-oidc throws when its clientID is empty, so the example's Google strategy is not registered
+// without credentials outside production (the boot and the real-socket tests exercise that), and the boot still fails
+// loudly in production. Skipping the strategy never skips the auth check: the protected route still answers 401 and the
+// Google routes refuse.
 
 const missingCredentials = "AUTH_GOOGLE_CLIENT_ID and AUTH_GOOGLE_CLIENT_SECRET are required in production";
 
-const apiGuard = () => Serve.getContainer().make(AuthManager).guard("api");
+const CALLBACK_URL = "https://app.example.test/api/google/callback";
 
-const stubGoogleCredentials = (clientID: string, clientSecret: string) => {
+const googleStrategy = () =>
+  (Serve.getContainer().make(PASSPORT) as unknown as { _strategy(name: string): unknown })._strategy("google");
+
+const stubGoogleCredentials = (clientID: string, clientSecret: string, callbackUrl = CALLBACK_URL) => {
+  vi.stubEnv("AUTH_GOOGLE_CALLBACK_URL", callbackUrl);
   vi.stubEnv("AUTH_GOOGLE_CLIENT_ID", clientID);
   vi.stubEnv("AUTH_GOOGLE_CLIENT_SECRET", clientSecret);
 };
 
-describe("the Google guard", () => {
+describe("the Google strategy", () => {
   let example: BootedExample | undefined;
 
   afterEach(async () => {
@@ -33,8 +37,7 @@ describe("the Google guard", () => {
 
     example = await bootExample();
 
-    // Without a strategy AuthManager builds a TokenGuard; a PassportGuard would construct the Google strategy at boot
-    expect(apiGuard()).not.toBeInstanceOf(PassportGuard);
+    expect(googleStrategy()).toBeFalsy();
   });
 
   it("registers the strategy when both credentials are present", async () => {
@@ -43,7 +46,7 @@ describe("the Google guard", () => {
 
     example = await bootExample();
 
-    expect(apiGuard()).toBeInstanceOf(PassportGuard);
+    expect(googleStrategy()).toBeTruthy();
   });
 
   it("still refuses a protected route and a Google route without the credentials", async () => {
@@ -54,8 +57,15 @@ describe("the Google guard", () => {
 
     // The auth check itself is never weakened: no token, no access
     expect((await example.app.request("/api/me")).status).toBe(401);
-    // The Google route never answers 200 without its strategy (the wrapper throws before it can authenticate)
-    expect([401, 500]).toContain((await example.app.request("/api/callback")).status);
+    for (const path of ["/api/google/login", "/api/google/callback?code=x&state=y"]) {
+      const response = await example.app.request(path);
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({
+        code: "GOOGLE_NOT_CONFIGURED",
+        message: "Google sign-in is not configured.",
+      });
+      expect(response.headers.get("location")).toBeNull();
+    }
   });
 
   it("fails the boot in production when the credentials are missing", async () => {
@@ -90,7 +100,7 @@ describe("the Google guard", () => {
     example = await bootExample();
 
     // A value that is neither production nor development/test keeps its own rule: it does not override NODE_ENV=test
-    expect(apiGuard()).not.toBeInstanceOf(PassportGuard);
+    expect(googleStrategy()).toBeFalsy();
   });
 
   it("builds the strategy when APP_ENV is production even with NODE_ENV=test", async () => {
@@ -102,7 +112,7 @@ describe("the Google guard", () => {
     example = await bootExample();
 
     // Production in either variable wins over development/test in the other
-    expect(apiGuard()).toBeInstanceOf(PassportGuard);
+    expect(googleStrategy()).toBeTruthy();
   });
 
   it("builds the strategy when NODE_ENV is production even with APP_ENV=test", async () => {
@@ -113,7 +123,7 @@ describe("the Google guard", () => {
 
     example = await bootExample();
 
-    expect(apiGuard()).toBeInstanceOf(PassportGuard);
+    expect(googleStrategy()).toBeTruthy();
   });
 
   it("treats an environment with no NODE_ENV or APP_ENV as production", async () => {
@@ -124,4 +134,35 @@ describe("the Google guard", () => {
 
     await expect(bootExample()).rejects.toThrow(missingCredentials);
   });
+
+  it.each([
+    ["missing", ""],
+    ["relative", "/api/google/callback"],
+    ["http outside localhost", "http://app.example.test/api/google/callback"],
+    ["http on a localhost look-alike", "http://localhost.example.test/api/google/callback"],
+    ["not http", "ftp://localhost/api/google/callback"],
+    ["carrying credentials", "https://user:secret@app.example.test/api/google/callback"],
+    ["carrying a query", "https://app.example.test/api/google/callback?next=1"],
+    ["carrying an empty query", "https://app.example.test/api/google/callback?"],
+    ["carrying a fragment", "https://app.example.test/api/google/callback#x"],
+    ["naming another route", "https://app.example.test/api/passport/google/callback"],
+  ])("fails the boot when the callback URL is %s", async (_name, callbackUrl) => {
+    vi.stubGlobal("__PROD__", false);
+    stubGoogleCredentials("test-client-id", "test-client-secret", callbackUrl);
+
+    await expect(bootExample()).rejects.toThrow("AUTH_GOOGLE_CALLBACK_URL");
+  });
+
+  it.each(["http://localhost:3000", "http://127.0.0.1:3000", "http://[::1]:3000", "https://app.example.test"])(
+    "accepts a callback URL on %s",
+    async (origin) => {
+      vi.stubGlobal("__PROD__", false);
+      stubGoogleCredentials("test-client-id", "test-client-secret", `${origin}/api/google/callback`);
+
+      example = await bootExample();
+
+      // The path is the mounted callback route: without code and state it refuses rather than 404
+      expect((await example.app.request("/api/google/callback")).status).toBe(401);
+    },
+  );
 });

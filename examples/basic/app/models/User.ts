@@ -13,14 +13,14 @@ export default class User extends Model {
     @Column({ select: false })
     password: string
 
-    @Column()
-    firstName: string
+    @Column({ type: "varchar", nullable: true })
+    firstName: string | null
 
-    @Column()
-    lastName: string
+    @Column({ type: "varchar", nullable: true })
+    lastName: string | null
 
-    @Column()
-    age: number
+    @Column({ type: "int", nullable: true })
+    age: number | null
 
     @Column()
     isActive: boolean

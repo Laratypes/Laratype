@@ -17,6 +17,7 @@ interface EnvVariables {
   // Google
   AUTH_GOOGLE_CLIENT_ID: string | null;
   AUTH_GOOGLE_CLIENT_SECRET: string | null;
+  AUTH_GOOGLE_CALLBACK_URL: string | null;
 
   // The first admin (database/seeders/AdminSeeder.ts)
   ADMIN_EMAIL: string | null;

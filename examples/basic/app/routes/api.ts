@@ -1,6 +1,6 @@
 import { Route } from "@laratype/http";
 import { appApi } from "$api";
-import { GoogleAuthentication } from "../http/middleware/Middleware";
+import { GoogleAuthentication, GoogleLogin } from "../http/middleware/Middleware";
 import AdminHomeController from "../http/controllers/admin/AdminHomeController";
 import AdminLoginController from "../http/controllers/admin/AdminLoginController";
 import AdminRegisterController from "../http/controllers/admin/AdminRegisterController";
@@ -17,8 +17,8 @@ import adminsContract from "../api/admin/admins";
 import adminLoginContract from "../api/admin/login";
 import adminMeContract from "../api/admin/me";
 import adminRegisterContract from "../api/admin/register";
-import callbackContract from "../api/callback";
 import googleCallbackContract from "../api/google/callback";
+import googleLoginContract from "../api/google/login";
 import greetingContract from "../api/greeting";
 import loginContract from "../api/login";
 import manualLoginContract from "../api/login/manual";
@@ -40,8 +40,8 @@ export const apiRoutes = Route.api(appApi, (r) => [
   r.contract(adminLoginContract, AdminLoginController),
   r.contract(adminMeContract, AdminHomeController, { policy: AdminPolicy }),
   r.contract(adminRegisterContract, AdminRegisterController, { policy: AdminPolicy }),
-  r.contract(callbackContract, LoginController, { endpoints: { handleGoogleLogin: (r) => r.middleware(GoogleAuthentication) } }),
   r.contract(googleCallbackContract, LoginController, { endpoints: { handleGoogleCallback: (r) => r.middleware(GoogleAuthentication) } }),
+  r.contract(googleLoginContract, LoginController, { endpoints: { handleGoogleLogin: (r) => r.middleware(GoogleLogin) } }),
   r.contract(greetingContract, GreetingController),
   r.contract(loginContract, LoginController),
   r.contract(manualLoginContract, LoginController),
