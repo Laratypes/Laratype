@@ -1053,12 +1053,15 @@ interface EndpointRouteBuilder {                       // the r of an endpoints 
   whose `next()` takes context keys only, refuses it with a `TypeError` that has the error as its `cause`. Nothing after
   a refused call runs. Any other value a 0.5 class passes is the previous result of the next middleware, so in a `catch`
   always `throw error`, for the first call too.
-- **Until `handle` settles:** `next()` can be called until the `handle` of the middleware or interceptor has returned, or
-  its promise has settled. A later call is a `TypeError` and runs nothing. A `handle` that calls `next()` from a callback
-  returns a promise that resolves after that call.
+- **Until `handle` settles:** `next()` can be called until the `handle` of the middleware or interceptor has returned or
+  thrown or, when it returns a promise, until the pipeline sees that the promise has settled. A later call is a
+  `TypeError` and runs nothing. A `handle` that calls `next()` from a callback returns a promise that resolves after that
+  call.
 - **A refused call and no answer:** when a call of `next()` was refused and the middleware (0.5 class or typed) or
-  interceptor then returns `undefined`, the request answers what refused the call (a `TypeError`: the generic 500,
-  logged). An answer of its own is sent as it is, and a recorded error wins over the refusal.
+  interceptor then returns `undefined`, the request answers what refused the call, as it answers a thrown error: a
+  `TypeError` (the generic 500, logged), unless reading the extension threw. An answer of its own is sent as it is,
+  `null`, `false`, `0` and `""` included, and a recorded error wins over the refusal. A `handle` that has returned
+  `undefined` before its callback calls `next()` has already answered: the late call changes nothing.
 - **`withoutMiddleware`:** drops every middleware of the arguments from what the builder accumulated, by identity (the
   0.5 semantics), and returns a new builder: `r.middleware(Audit).withoutMiddleware(Audit)`. A dropped typed
   middleware's extension leaves the proof with it. Two distinct middleware of structurally identical types (two
@@ -1974,7 +1977,8 @@ const trim = defineInterceptor<typeof posts.show>(async (ctx, next) => {     // 
   inner), then the contract's, then the endpoint's.
 - **Around the handler.** `next()` resolves to the handler's value (or the next interceptor's return), or rejects with
   what the handler or a later interceptor threw. Not calling `next()` skips the handler: that is the cache short-circuit.
-  A second or concurrent `next()` is a `TypeError`. The interceptor gets the same ctx object the handler gets
+  A second or concurrent `next()` is a `TypeError`. `next()` of an interceptor takes no argument and ignores one: an
+  interceptor throws its error. The interceptor gets the same ctx object the handler gets
   (`Ctx<E, Requires>`): the validated `query` and `body`, `params` with bound models, middleware extensions, and the
   read-only `endpoint`.
 - **The final value.** The interceptor's return takes the handler's place and goes through the existing

@@ -404,3 +404,58 @@ describe("next() in a handle that returns its promise", () => {
     expect(ran).toBe(0);
   });
 });
+
+describe.each([
+  ["a class middleware", "middleware Probe", "/it", (use: (next: Next) => unknown) => {
+    class Probe extends Middleware {
+      // Not async: what it returns is its answer, not a promise of one
+      handle(_request: Request, _res: globalThis.Response, next: Next) {
+        return use(next) as Promise<unknown>;
+      }
+    }
+    return legacy(Probe);
+  }],
+  ["a typed middleware", "typed middleware Probe", "/it", kinds[1]![3]],
+  ["an interceptor", "interceptor Probe", "/api/plain", kinds[2]![3]],
+] as const)("%s whose handle is not async", (_kind, name, path, mount) => {
+  let later: Promise<unknown>;
+  /** Calls next() from a microtask queued before `handle` ends. */
+  const queue = (next: Next) => {
+    later = Promise.resolve().then(() => next()).catch((failure: unknown) => failure);
+  };
+  const refusal = new TypeError(`[@laratype/http] ${name} called next() after it returned`);
+
+  it.each([
+    ["a value", "denied"],
+    ["undefined", undefined],
+    ["null", null],
+  ])("has answered once it returns %s", async (_label, value) => {
+    const answer = await send(mount((next) => {
+      queue(next);
+      return value;
+    }), path);
+    expect(answer.status).toBeLessThan(300);
+    expect(await later).toEqual(refusal);
+    expect(handled).toBe(0);
+  });
+
+  it("has ended once it throws", async () => {
+    const answer = await send(mount((next) => {
+      queue(next);
+      throw new StatusError(SECRET);
+    }), path);
+    expect(answer.status).toBeGreaterThanOrEqual(400);
+    expect(await later).toEqual(refusal);
+    expect(handled).toBe(0);
+  });
+});
+
+describe("an answer of its own after a refused next()", () => {
+  it.each([["null", null], ["false", false], ["0", 0], ["an empty string", ""]])("can be %s", async (_label, value) => {
+    const answer = await send(legacy(typedOf((_request, next) => {
+      next("no object").catch(() => {});
+      return value;
+    })), "/it");
+    expect(answer.status).toBeLessThan(300);
+  });
+});

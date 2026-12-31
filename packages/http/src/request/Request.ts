@@ -119,14 +119,15 @@ const runWithNext = async <Arg>({ caller, handle, proceed, onRefused, hasError }
     called = true;
     return proceed(arg, refuse);
   };
-  let answer: unknown;
   try {
-    answer = await handle(next);
+    let answer = handle(next);
+    // A result with no then() has answered now: awaiting it would let a queued next() in first
+    if (typeof (answer as Partial<PromiseLike<unknown>> | null | undefined)?.then === "function") answer = await answer;
+    if (answer === undefined && refused && !hasError()) throw refused.failure;
+    return answer;
   } finally {
     settled = true;
   }
-  if (answer === undefined && refused && !hasError()) throw refused.failure;
-  return answer;
 };
 
 /** The ctx keys of a contract route an extension cannot replace: the validated input and the pinned endpoint. */
