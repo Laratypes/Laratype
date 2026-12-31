@@ -16,6 +16,7 @@ import {
   Route,
   contractAuth,
   contractPolicies,
+  defineInterceptor,
   defineMiddleware,
   registerContractAuth,
   registerContractPolicies,
@@ -237,7 +238,7 @@ const expectRefusals = (name: string, count: number) => {
   }
 };
 
-describe("a second next() after a later step ended the request", () => {
+describe("a second next() is a TypeError", () => {
   it.each(denials)("$label: the second call is a TypeError, the generic 500", async (denial) => {
     denial.arrange?.();
     const original = await send(denial.app([]), denial.path, denial.body);
@@ -421,5 +422,47 @@ describe("one call of next() each", () => {
     expect((await send(route(...middleware), "/legacy")).status).toBe(500);
     expect(handled).toBe(0);
     expectRefusals("Retry", 1);
+  });
+});
+
+describe("a second next() nobody awaits", () => {
+  /** The first call's promise is the answer; the second one is kept for the assertion and left alone. */
+  let second: Promise<unknown> | undefined;
+  const twice = <T>(next: () => Promise<T>): Promise<T> => {
+    const first = next();
+    second = next();
+    return first;
+  };
+
+  const intercepted = () => {
+    const interceptor = defineInterceptor(function Probe(_ctx, next) {
+      return twice(next);
+    });
+    const routes = Route.api(plainApi, (r) => [r.interceptor(interceptor).contract(plain, Reads)]);
+    const { app } = boot();
+    routes.mount(app);
+    return app;
+  };
+
+  it.each([
+    ["class middleware", "middleware Probe", "/legacy", () => route(using((request, next) => twice(() => next(request))))],
+    ["typed middleware", "typed middleware Probe", "/legacy", () => route(defineMiddleware(function Probe(_request, next) {
+      return twice(() => next());
+    }))],
+    ["an interceptor", "interceptor Probe", "/api/plain", intercepted],
+  ])("in %s leaves the process alone and still rejects when awaited", async (_label, name, path, build) => {
+    second = undefined;
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      expect(await send(build(), path)).toEqual({ status: 200, text: JSON.stringify({ secret: HANDLER_DATA }) });
+      // A rejection with no handler is reported once the microtask queue has drained
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).not.toHaveBeenCalled();
+      await expect(second).rejects.toThrow(new TypeError(`[@laratype/http] ${name} called next() more than once`));
+      expect(handled).toBe(1);
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
   });
 });
