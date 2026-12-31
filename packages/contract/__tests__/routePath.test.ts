@@ -1,0 +1,437 @@
+import { describe, expect, it } from 'vitest'
+import { Endpoint, apiPaths, apiRoutes, defineApi, defineContract, endpoint, isEndpointPath } from '@laratype/contract'
+
+const get = (path: string) => endpoint.get(path as `/${string}`)
+
+const endpointRefuses = (path: string, detail: string) =>
+  expect(() => get(path)).toThrow(new TypeError(`[@laratype/contract] endpoint.get(): route ${JSON.stringify(path)}: ${detail}`))
+
+describe('route path check', () => {
+  it('leaves isEndpointPath as the one leading-slash and control rule', () => {
+    for (const path of [String.raw`/x/:p{[\.*$]}`, '/x/:p{a)|(?:b}', '/x/a|b/:id']) {
+      expect(isEndpointPath(path)).toBe(true)
+    }
+  })
+
+  it('refuses $ anywhere in a param regex', () => {
+    for (const [path, name] of [
+      [String.raw`/api/p/:a{[\.$'*$]}`, 'a'],
+      [String.raw`/api/r/:c{z\.$'*$}`, 'c'],
+      [String.raw`/x/:p{a$}`, 'p'],
+      [String.raw`/x/:p{a.*$}`, 'p'],
+      [String.raw`/x/:p{[\.*$]}`, 'p'],
+      [String.raw`/x/:p{z\.*$}`, 'p'],
+      [String.raw`/x/:p{a\$b}`, 'p'],
+    ] as const) {
+      const pattern = path.slice(path.indexOf('{') + 1, -1)
+      endpointRefuses(
+        path,
+        `param ${JSON.stringify(name)}: the regex ${JSON.stringify(pattern)} contains "$"; a param regex always matches the whole segment, so "$" is not needed; write "\\x24" for a literal dollar`,
+      )
+    }
+  })
+
+  it('refuses # or @ followed by a digit anywhere in a param regex', () => {
+    const cases: Array<[string, string]> = [
+      [String.raw`/x/:p{a#0}`, '#0'],
+      [String.raw`/x/:p{a@1}`, '@1'],
+      [String.raw`/x/:p{a#0@1}`, '#0'],
+      [String.raw`/x/:p{\#0}`, '#0'],
+    ]
+    for (const [path, token] of cases) {
+      const pattern = path.slice(path.indexOf('{') + 1, -1)
+      endpointRefuses(
+        path,
+        `param "p": the regex ${JSON.stringify(pattern)} contains ${JSON.stringify(token)}; a param regex must not contain "#" or "@" followed by a digit, or by a backslash and a digit`,
+      )
+    }
+  })
+
+  it('refuses # or @ followed by a digit in a param name, and accepts other names', () => {
+    for (const [path, name, token] of [
+      ['/api/:a#0/:b', 'a#0', '#0'],
+      ['/api/:a@1/:b', 'a@1', '@1'],
+      ['/api/:id#2', 'id#2', '#2'],
+      ['/api/prefix/:u@2/detail', 'u@2', '@2'],
+      ['/x/:a#0?', 'a#0', '#0'],
+    ] as const) {
+      endpointRefuses(
+        path,
+        `param ${JSON.stringify(name)}: the name contains ${JSON.stringify(token)}; a param name must not contain "#" or "@" followed by a digit, or by a backslash and a digit`,
+      )
+    }
+    for (const path of ['/api/:id', '/api/:id#x/:b', '/api/:a@b/:c']) {
+      expect(() => get(path), path).not.toThrow()
+    }
+  })
+
+  it('refuses # or @ followed by a backslash and a digit, at definition and in defineApi', () => {
+    const contract = defineContract()({ index: endpoint.get('/') })
+    const nameRule = 'a param name must not contain "#" or "@" followed by a digit, or by a backslash and a digit'
+    const regexRule = 'a param regex must not contain "#" or "@" followed by a digit, or by a backslash and a digit'
+    for (const [path, detail] of [
+      [String.raw`/:a{1}/:@\0(`, String.raw`param "@\\0(": the name contains "@\\0"; ${nameRule}`],
+      [String.raw`/:a{[0-9]+}/:b@\0`, String.raw`param "b@\\0": the name contains "@\\0"; ${nameRule}`],
+      [String.raw`/:a{[0-9]+}/:b{y@\0}`, String.raw`param "b": the regex "y@\\0" contains "@\\0"; ${regexRule}`],
+      [String.raw`/x/:p{a#\1}`, String.raw`param "p": the regex "a#\\1" contains "#\\1"; ${regexRule}`],
+    ] as const) {
+      endpointRefuses(path, detail)
+      expect(() => defineApi({ users: { contract, path, scopes: [] } } as never), path).toThrow(
+        `[@laratype/contract] defineApi: "users": route ${JSON.stringify(path)}: ${detail}`,
+      )
+    }
+    for (const path of [String.raw`/x/:p{[a-z]+@\d+}`, String.raw`/x/:p{@\w+}`, '/x/:id@']) {
+      expect(() => get(path), path).not.toThrow()
+    }
+  })
+
+  it('refuses a param regex that is empty or is not a valid regular expression alone', () => {
+    endpointRefuses('/x/:p{}', 'param "p": the regex is empty; write a regex between the braces')
+    for (const pattern of ['a)|(?:b', '[', '(', '*', 'a{2,1}']) {
+      const path = `/x/:p{${pattern}}`
+      endpointRefuses(path, `param "p": the regex ${JSON.stringify(pattern)} is not a valid regular expression by itself`)
+    }
+  })
+
+  it('refuses a named group and a numbered or named backreference anywhere', () => {
+    for (const pattern of [String.raw`(?<n>a)`, String.raw`x(?<n>a)`, String.raw`(?<n>a|b)`]) {
+      const token = /\(\?<[^>]*>/.exec(pattern)![0]
+      endpointRefuses(
+        `/x/:p{${pattern}}`,
+        `param "p": the regex ${JSON.stringify(pattern)} has a named group ${JSON.stringify(token)}; use a non-capturing group "(?:...)" instead`,
+      )
+    }
+    for (const pattern of [String.raw`\1`, String.raw`a\1b`, String.raw`a\9`]) {
+      const token = pattern.slice(pattern.indexOf('\\'), pattern.indexOf('\\') + 2)
+      endpointRefuses(
+        `/x/:p{${pattern}}`,
+        `param "p": the regex ${JSON.stringify(pattern)} has a backreference ${JSON.stringify(token)}; a param regex must not use backreferences ("\\1" to "\\9", "\\k")`,
+      )
+    }
+    for (const pattern of [String.raw`\k<n>`, String.raw`a\kb`]) {
+      const token = pattern.includes('\\k<') ? '\\k<n>' : '\\k'
+      endpointRefuses(
+        `/x/:p{${pattern}}`,
+        `param "p": the regex ${JSON.stringify(pattern)} has a backreference ${JSON.stringify(token)}; a param regex must not use backreferences ("\\1" to "\\9", "\\k")`,
+      )
+    }
+  })
+
+  it('refuses a leading "(?" group other than "(?:" whose closing ")" ends the pattern, and accepts the lookarounds the rule allows', () => {
+    for (const pattern of ['(?=a)', '(?!a)', '(?<=a)', '(?<!a)']) {
+      endpointRefuses(
+        `/x/:p{${pattern}}`,
+        `param "p": the regex ${JSON.stringify(pattern)} starts with a "(?" group other than "(?:" whose closing ")" ends the pattern; write it as "(?:...)" or put the rest of the pattern after the group`,
+      )
+    }
+    for (const pattern of [
+      '(?!admin).+',
+      '(?=a)a',
+      '(?=a)b',
+      '(?<=a)b',
+      '(?<!a)b',
+      '(?:a)',
+      '(?:acme|zzz)',
+      '(a)',
+      '(a|b)',
+      '((a))',
+      'x(a)',
+      '(a)x',
+    ]) {
+      expect(() => get(`/x/:p{${pattern}}`), pattern).not.toThrow()
+    }
+  })
+
+  it('refuses a brace that is not a quantifier and a "/" after a quantifier brace', () => {
+    for (const pattern of [
+      String.raw`a{b}`,
+      String.raw`[{}]`,
+      String.raw`\{2\}`,
+      String.raw`\p{L}`,
+      String.raw`\u{41}`,
+      String.raw`a{{2}}`,
+    ]) {
+      expect(() => get(`/x/:p{${pattern}}`), pattern).toThrow(/param "p": the regex .* has a brace .* that is not a quantifier/)
+    }
+    for (const [pattern, token] of [
+      ['a{2}/x', '{2}'],
+      ['a{2}b/c', '{2}'],
+      ['[0-9]{2,4}/x', '{2,4}'],
+      ['a{2,}/x', '{2,}'],
+    ] as const) {
+      endpointRefuses(
+        `/x/:p{${pattern}}`,
+        `param "p": the regex ${JSON.stringify(pattern)} has a "/" after the quantifier ${JSON.stringify(token)}`,
+      )
+    }
+    for (const pattern of [String.raw`a{2}`, String.raw`a{2,}`, String.raw`a{2,4}`, String.raw`[0-9]{2,4}`, String.raw`a/b{2}`, String.raw`a{2}?`, String.raw`\d{2,3}`]) {
+      expect(() => get(`/x/:p{${pattern}}`), pattern).not.toThrow()
+    }
+  })
+
+  it('checks paths with /:, *, or a colon and a trailing ?, and leaves other paths alone', () => {
+    for (const path of ['/api/a:b', '/api/a#0b', '/a|b', '/a{b}', '/a}b', '/a?b', '/a@1b']) {
+      expect(() => get(path), path).not.toThrow()
+    }
+    const literal =
+      'a literal segment of a checked route path must not contain "\\", "^", "$", "+", "(", ")", "[", "]", "{", "}", "|", "?", "*", or "#" or "@" followed by a digit, or ":" when the path has a param or a wildcard'
+    // ":" stays in a path without a param or wildcard, so this one is refused for its "?"
+    endpointRefuses('/api/a:b?', `the segment "a:b?" contains "?"; ${literal}`)
+    endpointRefuses('/api/a:b/:id', `the segment "a:b" contains ":"; ${literal}; write "a/b" instead`)
+    endpointRefuses('/files/a:b/*', `the segment "a:b" contains ":"; ${literal}; write "a/b" instead`)
+    endpointRefuses('/api/a*', `the segment "a*" contains "*"; ${literal}`)
+  })
+
+  it('refuses refused text in a literal segment in every position of a checked path', () => {
+    const literal =
+      'a literal segment of a checked route path must not contain "\\", "^", "$", "+", "(", ")", "[", "]", "{", "}", "|", "?", "*", or "#" or "@" followed by a digit, or ":" when the path has a param or a wildcard'
+    for (const [segment, token] of [
+      ['a|b', '|'],
+      ['a?b', '?'],
+      ['a#0b', '#0'],
+      ['a@1b', '@1'],
+      ['a:b', ':'],
+      ['a**', '*'],
+      ['a*b', '*'],
+      ['a{b}', '{'],
+      ['a\\b', '\\'],
+      ['a^b', '^'],
+      ['a$b', '$'],
+      ['a+b', '+'],
+      ['(draft', '('],
+      ['a)', ')'],
+      ['[draft', '['],
+      ['a]', ']'],
+    ] as const) {
+      for (const path of [
+        `/api/${segment}/:id`,
+        `/api/:id/${segment}`,
+        `/api/:id/${segment}/:other`,
+        `/api/${segment}/*`,
+        `/api/*/${segment}`,
+      ]) {
+        endpointRefuses(
+          path,
+          `the segment ${JSON.stringify(segment)} contains ${JSON.stringify(token)}; ${literal}${token === ':' ? '; write "a/b" instead' : ''}`,
+        )
+      }
+    }
+    endpointRefuses('/api/:id/posts:publish', `the segment "posts:publish" contains ":"; ${literal}; write "posts/publish" instead`)
+    endpointRefuses('/api/:id/a}b/c{', 'the path has an unbalanced "}"')
+    // A wildcard is exactly "*"; empty segments and a trailing slash are allowed
+    for (const path of ['/api/:id//a', '/api/:id/', '/files/*', '/files/*/a', '/api/:id/*']) {
+      expect(() => get(path), path).not.toThrow()
+    }
+    // Ordinary literal characters stay accepted
+    for (const path of [
+      '/api/:id/a.b',
+      '/api/:id/a-b_c~',
+      '/api/:id/a%20b',
+      '/api/:id/@me',
+      '/api/:id/a!b,c;d=e&f',
+      "/api/:id/a'b",
+      '/api/:id/café',
+      '/api/:id/v1.0',
+    ]) {
+      expect(() => get(path), path).not.toThrow()
+    }
+  })
+
+  it('checks optional param forms without refusing the ? of a param', () => {
+    for (const path of [
+      '/x/:id?',
+      '/x/:first?/:id',
+      '/x/:first?/fixed/:last?',
+      '/x/:id{[0-9]+}?',
+      '/x/:id?/details',
+      '/mixed/:first?/:post/:last?',
+    ]) {
+      expect(() => get(path), path).not.toThrow()
+    }
+    endpointRefuses(
+      '/api/c/:p{a|admin}?/y',
+      'the segment ":p{a|admin}?" is not a complete param; write ":name" or ":name{regex}" (a trailing "?" is optional only when the path ends with "?")',
+    )
+    endpointRefuses(
+      '/api/c/:p{[0-9]+}?/y',
+      'the segment ":p{[0-9]+}?" is not a complete param; write ":name" or ":name{regex}" (a trailing "?" is optional only when the path ends with "?")',
+    )
+    endpointRefuses(
+      '/x/:p{[^/]+}?',
+      'param "p": the regex "[^/]+" contains "/", which a param regex must not contain when the path ends with "?"',
+    )
+    endpointRefuses(
+      '/x/:p{a/b}?',
+      'param "p": the regex "a/b" contains "/", which a param regex must not contain when the path ends with "?"',
+    )
+    // A path not ending in "?" keeps a plain :name? name and accepts a regex with "/"
+    expect(() => get('/x/:p{a/b}')).not.toThrow()
+  })
+
+  it('refuses a segment that starts with ":" and is not a complete param in a dynamic path', () => {
+    for (const path of [
+      '/api/c/:ext{x}|admin',
+      '/api/c/:{x}|admin',
+      '/api/c/:x{a}(?:)|.',
+      '/api/c/:{(}.',
+      '/api/c/:',
+      '/x/:p{a}?/y',
+    ]) {
+      expect(() => get(path), path).toThrow(/the segment ":[^"]*" is not a complete param/)
+    }
+    for (const path of ['/api/:id', '/api/:id{[0-9]+}', '/api/:id?', '/api/:id?/details', '/api/:id/a']) {
+      expect(() => get(path), path).not.toThrow()
+    }
+  })
+
+  it('refuses an unbalanced brace anywhere in a path with a param or wildcard', () => {
+    for (const [path, token] of [
+      ['/api/c/:p{)/{}', '{'],
+      ['/api/:id/a}b', '}'],
+      ['/api/:id/a{b', '{'],
+      ['/api/:id/{', '{'],
+      ['/x/:p{a}b}', '}'],
+      ['/x/:p{a{2}', '{'],
+      ['/x/:p{a}}', '}'],
+      ['/:a}b', '}'],
+      ['/files/{/*', '{'],
+    ] as const) {
+      endpointRefuses(path, `the path has an unbalanced ${JSON.stringify(token)}`)
+    }
+    // Balanced inner braces are then checked by the regex rule, not as unbalanced
+    for (const path of ['/x/:p{a{b}}', '/x/:p{[{}]}']) {
+      expect(() => get(path), path).toThrow(/has a brace .* that is not a quantifier/)
+    }
+    for (const path of ['/x/:p{[0-9]{2,4}}', '/x/:p{a{2}}', '/x/:p{a/b{2}}']) {
+      expect(() => get(path), path).not.toThrow()
+    }
+  })
+
+  it('checks entry paths in defineApi, including an api.base prefix param', () => {
+    const contract = defineContract()({ index: endpoint.get('/') })
+    const entry = (path: string, name = 'users') => () =>
+      defineApi({ [name]: { contract, path, scopes: [] } } as never)
+    const base = String.raw`/api/:base{[\.*$]}/users`
+    const basePattern = String.raw`[\.*$]`
+    expect(entry(base)).toThrow(
+      `[@laratype/contract] defineApi: "users": route ${JSON.stringify(base)}: param "base": the regex ${JSON.stringify(basePattern)} contains "$"; a param regex always matches the whole segment, so "$" is not needed; write "\\x24" for a literal dollar`,
+    )
+    const literal =
+      'a literal segment of a checked route path must not contain "\\", "^", "$", "+", "(", ")", "[", "]", "{", "}", "|", "?", "*", or "#" or "@" followed by a digit, or ":" when the path has a param or a wildcard'
+    for (const [path, segment, token] of [
+      ['/api/a|b/:id', 'a|b', '|'],
+      ['/api/:id/posts:publish', 'posts:publish', ':'],
+      ['/u/:id{[0-9]+}//(draft/:z?', '(draft', '('],
+      ['/:id{[0-9]+}/a**', 'a**', '*'],
+    ] as const) {
+      expect(entry(path)).toThrow(
+        `[@laratype/contract] defineApi: "users": route ${JSON.stringify(path)}: the segment ${JSON.stringify(segment)} contains ${JSON.stringify(token)}; ${literal}${token === ':' ? '; write "posts/publish" instead' : ''}`,
+      )
+    }
+    // A path without a param, wildcard or colon-ending "?" is not checked
+    expect(entry('/api/a|b')).not.toThrow()
+    expect(entry('/api/a}b')).not.toThrow()
+    expect(entry('/api/a:b')).not.toThrow()
+    expect(entry('/api/a:b?')).toThrow(`[@laratype/contract] defineApi: "users": route "/api/a:b?": the segment "a:b?" contains "?"; ${literal}`)
+    expect(entry('/x/:a}b')).toThrow('[@laratype/contract] defineApi: "users": route "/x/:a}b": the path has an unbalanced "}"')
+  })
+
+  it('re-checks a forged endpoint path on the walk', () => {
+    const bad = String.raw`/api/p/:a{[\.$'*$]}`
+    const pattern = String.raw`[\.$'*$]`
+    const forged = new Endpoint({ method: 'get', path: bad, status: 204, throws: [] })
+    const contract = defineContract()({ show: forged as never })
+    const detail = `route ${JSON.stringify(bad)}: param "a": the regex ${JSON.stringify(pattern)} contains "$"; a param regex always matches the whole segment, so "$" is not needed; write "\\x24" for a literal dollar`
+    expect(() => apiPaths(contract)).toThrow(`[@laratype/contract] apiPaths: "show": ${detail}`)
+    expect(() => apiRoutes(contract)).toThrow(`[@laratype/contract] apiRoutes: "show": ${detail}`)
+  })
+
+  it('accepts every ordinary regex from docs/v1, examples and tests', () => {
+    const ordinary = [
+      '[0-9]+',
+      '[a-z0-9]+',
+      '[a-z0-9_-]+',
+      '[a-zA-Z0-9_-]+',
+      '[a-z]+',
+      '[a-z-]+',
+      '[a-z-0]+',
+      '[-a]+',
+      '[\\d-]+',
+      '[A-Za-z_]\\w*',
+      '\\d+',
+      '\\d{4}',
+      'v\\d+',
+      '\\d{2,3}',
+      '[a-z]{2,3}',
+      '[0-9]{2,4}',
+      '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
+      '[0-9a-f]{2,4}',
+      '([\\w ]+)',
+      '[\\w ]+',
+      '.+',
+      '.*',
+      '.+/.+',
+      '.+/.+(?=/raw)',
+      'a/b{2}',
+      'a|.+/.+',
+      'a/b|a/b/c',
+      '(a)|.+/.+',
+      '(.+)/(.+)',
+      '[a-z/]+',
+      '[a-z]+/[0-9]+',
+      '[^/]+',
+      '[^.]+',
+      '[^]+',
+      '.+?/.+?',
+      'a.*',
+      '(?:json|xml)',
+      '(?:acme|zzz)',
+      'acme|zzz',
+      'x|members',
+      '(a)|b',
+      'acme[,-0]members',
+      'users[,-0]me',
+      'a[^x]b',
+      'a|[,-0]',
+      'a[.-/]b',
+      'a[\\x2c-\\x30]b',
+      'a[!-~]b',
+      'a[--0]b',
+      '(?!admin).+',
+      '(?<=a)b',
+      '(?<!a)b',
+      '(?=a)a',
+      '(a|b)',
+      '((a))',
+      '(?:a)',
+      'a{2}',
+      'a{2,}',
+      'a{2,4}?',
+      '\\x31',
+      '[\\x30-\\x39]+',
+      '\\u0041',
+      'a\\x2fraw',
+      'zzz\\u002fa',
+      'a*',
+      'public|draft',
+    ]
+    for (const pattern of ordinary) {
+      expect(() => get(`/x/:p{${pattern}}`), pattern).not.toThrow()
+    }
+  })
+
+  it('scans a long path once and still checks its param', () => {
+    const long = `/${'a'.repeat(20_000)}/:id{[0-9]+}`
+    expect(() => get(long)).not.toThrow()
+    const bad = `/${'a|'.repeat(5_000)}/:id`
+    expect(() => get(bad)).toThrow(/the segment .* contains "\|"/)
+  })
+
+  it('handles unicode, a lone surrogate, prototype-like names and long regex text', () => {
+    for (const path of ['/x/:p{[\u00e9]+}', `/x/:p{${'\uD800'}}`, '/x/:__proto__{[0-9]+}', '/x/:constructor{[a-z]+}']) {
+      expect(() => get(path), path).not.toThrow()
+    }
+    const longRegex = `[a-z]{1,2}|${'a|'.repeat(5_000)}b`
+    expect(() => get(`/x/:p{${longRegex}}`)).not.toThrow()
+  })
+})

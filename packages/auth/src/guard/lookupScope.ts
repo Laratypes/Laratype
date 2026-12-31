@@ -43,6 +43,7 @@ const parametersOf = (
 const sameValue = (left: unknown, right: unknown): boolean =>
   Object.is(left, right)
   || (left instanceof Date && right instanceof Date && left.getTime() === right.getTime())
+  || (left instanceof Uint8Array && right instanceof Uint8Array && Buffer.compare(left, right) === 0)
   || (Array.isArray(left) && Array.isArray(right) && left.length === right.length
     && left.every((value, index) => sameValue(value, right[index])));
 
@@ -72,7 +73,8 @@ const mergeCteParameters = (builder: LookupQueryBuilder): void => {
   if (replaced) {
     throw new InternalException(
       "[@laratype/auth] A login lookup cannot use a model query in which two conditions share a parameter name; "
-      + "give each parameter its own name.",
+      + "give each parameter its own name, and use a string condition with a named parameter instead of an object "
+      + 'where, such as where("user.teamId = :team", { team }).',
     );
   }
 };

@@ -230,9 +230,8 @@ describe('r.bind()', () => {
     expect(lookups).toEqual(['user:7'])
   })
 
-  it('binds a param after a pattern Hono reads (a brace in a class, a nested quantifier)', async () => {
-    // A `{` in a character class must not hide the params after it: the route still binds `post`
-    const braced = defineContract()({ show: endpoint.get('/:prefix{[{]}/:post').response(anything) })
+  it('binds a param after a pattern Hono reads (a nested quantifier)', async () => {
+    const braced = defineContract()({ show: endpoint.get('/:prefix{[0-9]{2,4}}/:post').response(anything) })
     const bracedApi = defineApi({ braced: { contract: braced, path: '/braced', scopes: [] } })
     class BracedController extends Controller {
       show(ctx: Ctx<typeof braced.show, { params: { prefix: string; post: Post } }>) {
@@ -240,7 +239,7 @@ describe('r.bind()', () => {
       }
     }
     const routes = mount(Route.api(bracedApi, (r) => [r.bind({ post: Post }).contract(braced, BracedController)]))
-    expect(await (await routes.request('/braced/{/hello')).json()).toEqual({ prefix: '{', post: 'hello' })
+    expect(await (await routes.request('/braced/123/hello')).json()).toEqual({ prefix: '123', post: 'hello' })
   })
 
   it('an absent optional param does not read a member of Object.prototype', async () => {

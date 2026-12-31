@@ -15,7 +15,7 @@ const roots = []
 const CLEAN_UNTRUSTED = [
   'bun pm untrusted v1.3.14 (0d9b296a)',
   '',
-  '.\\node_modules\\@swc\\core @1.16.22',
+  '.\\node_modules\\@swc\\core @1.16.30',
   ' » [postinstall]: node postinstall.js',
   '',
   'These dependencies had their lifecycle scripts blocked during install.',

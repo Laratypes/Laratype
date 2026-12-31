@@ -31,7 +31,7 @@ const ALLOWED_TRUSTED_DEPENDENCIES = /** @type {string[]} */ ([])
 // Pinned by name@version: a version bump can change the script, so it needs a new review.
 const ALLOWED_INSTALL_SCRIPTS = /** @type {{ id: string, reason: string }[]} */ ([
   {
-    id: '@swc/core@1.16.22',
+    id: '@swc/core@1.16.30',
     reason: 'The only script bun pm untrusted reports; the SWC DI build needs it locally, and CI/release install with --ignore-scripts.',
   },
 ])
