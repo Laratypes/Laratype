@@ -40,6 +40,8 @@ The route surface:
 | `AUTH_GOOGLE_CLIENT_ID`, `AUTH_GOOGLE_CLIENT_SECRET` | the OAuth client of your Google Cloud project. Required in production. |
 | `AUTH_GOOGLE_CALLBACK_URL` | required with them: the absolute URL of the callback route, e.g. `https://app.example.com/api/google/callback`. `https`, or `http` for `localhost`, `127.0.0.1` and `[::1]` only; no credentials, query or fragment. Register the same URL with Google. Any other value fails the boot. |
 
+This is example code for the flow, not a production-ready sign-in.
+
 Run `bunx sauf db:init` to create the tables, `google_accounts` and `google_login_attempts` included.
 
 | Route | What it does |
