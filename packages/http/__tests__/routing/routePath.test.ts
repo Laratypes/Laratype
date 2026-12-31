@@ -143,6 +143,26 @@ describe('route path refusal', () => {
     ).not.toThrow()
   })
 
+  it('refuses each of these spellings at boot, next to a contract route of its method', () => {
+    const contract = defineContract()({ show: endpoint.delete('/:id').response(anything) })
+    const tree = defineApi({ admin: { contract, path: '/admin', scopes: [] } })
+    for (const [spelling, detail] of [
+      ['/a|/:id', 'the segment "a|" contains "|"'],
+      ['/:id{[0-9]+}|/:x', 'the segment ":id{[0-9]+}|" is not a complete param'],
+      ['/admi/?n/:id', 'the segment "?n" contains "?"'],
+      ['/a:x{.+}/:id', 'the segment "a:x{.+}" contains ":"'],
+      ['/ad*n/:id', 'the segment "ad*n" contains "*"'],
+      ['/adm@0in/*', 'the segment "adm@0in" contains "@0"'],
+      ['/@0/:id', 'the segment "@0" contains "@0"'],
+      ['/:id{a)|(?:b}/:x', 'param "id": the regex "a)|(?:b" is not a valid regular expression by itself'],
+    ] as const) {
+      expect(
+        () => Route.api(tree, (r) => [r.contract(contract, ShowController as never), r.delete(spelling as never, () => 'bad')]),
+        spelling,
+      ).toThrow(`[@laratype/http] Route.api: r.delete('${spelling}'): ${detail}`)
+    }
+  })
+
   it('adds no route of a 0.5 group when one of its routes is refused', () => {
     const good = { path: '/ok', method: 'get', controller: [LegacyController, 'show'] }
     const bad = { path: '/a|b/:id', method: 'get', controller: [LegacyController, 'show'] }
@@ -1010,9 +1030,7 @@ const plainSegment = /^[A-Za-z0-9._~!,;=&'@-]+$/
  * probe that keeps every literal segment as written, where each param takes a sample its own regex matches as a whole
  * (`new RegExp("^(?:" + regex + ")$")`). The last param of a path ending with "?" may also be left out. Nothing is
  * claimed for a path with a wildcard, another optional param, an empty segment before the end, or a literal segment a
- * URL would rewrite; nor for an optional path with an empty segment, which Hono drops when it expands the path, or a
- * probe whose following segments an earlier param's regex can also take, "/" included. Those are only checked for
- * unexpected matches.
+ * URL would rewrite, nor where one of the two conditions below holds. Those are only checked for unexpected matches.
  */
 const mustMatchProbesFor = (path: string): Set<string> => {
   const probes = new Set<string>()
@@ -1020,7 +1038,9 @@ const mustMatchProbesFor = (path: string): Set<string> => {
   const last = segments.at(-1)!
   const optional = last.startsWith(':') && last.endsWith('?') && path.endsWith('?')
   if (optional) segments[segments.length - 1] = last.slice(0, -1)
-  if (optional && segments.includes('')) return probes
+  // Hono drops an empty segment when it expands an optional param, so "/api//:id?" is not served as written
+  const emptySegmentDroppedByExpansion = optional && segments.includes('')
+  if (emptySegmentDroppedByExpansion) return probes
   const forms = optional ? [segments, segments.slice(0, -1)] : [segments]
   for (const form of forms) {
     for (const sample of probeSamples) {
@@ -1036,13 +1056,15 @@ const mustMatchProbesFor = (path: string): Set<string> => {
         if (segment === '') return index === form.length - 1
         return segment !== '.' && segment !== '..' && plainSegment.test(segment)
       })
-      const spans = accepted && form.some((segment, index) => {
+      // A param's regex that can take "/" may swallow the segments after it, and TrieRouter does not give them back:
+      // "/:a{[0*-y9]+}/:b" does not serve "/a/a" there ("*-y" is a range that holds "/")
+      const earlierRegexTakesFollowingSegments = accepted && form.some((segment, index) => {
         const brace = segment.indexOf('{')
         if (!segment.startsWith(':') || brace === -1) return false
         const taken = new RegExp(`^(?:${segment.slice(brace + 1, -1)})(?=/|$)`).exec(parts.slice(index).join('/'))
         return taken !== null && taken[0].length > sample.length
       })
-      if (accepted && !spans && parts.length > 0) probes.add('/' + parts.join('/'))
+      if (accepted && !earlierRegexTakesFollowingSegments && parts.length > 0) probes.add('/' + parts.join('/'))
     }
   }
   return probes
