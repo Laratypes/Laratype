@@ -448,6 +448,16 @@ describe('the verify() scope check of a model scope that sets its own select', (
     expect(await answer((qb) => qb.select(`${qb.alias}.nickname`), 1)).toBe(false)
   })
 
+  it('finds a user in scope when a renamed primary key is selected with another column that has a value', async () => {
+    const renamed = (qb: Builder) => qb.select(`${qb.alias}.id`, 'identifier').addSelect(`${qb.alias}.email`)
+    expect(await answer(renamed, 1)).toBe(true)
+    expect(await answer(renamed, 2)).toBe(false)
+  })
+
+  it('answers false when the select holds the primary key alone, renamed', async () => {
+    expect(await answer((qb) => qb.select(`${qb.alias}.id`, 'identifier'), 1)).toBe(false)
+  })
+
   it('finds a user in scope when the select holds another column that has a value', async () => {
     expect(await answer((qb) => qb.select(`${qb.alias}.email`), 1)).toBe(true)
     expect(await answer((qb) => qb.select(`${qb.alias}.nickname`), 1, 'ada')).toBe(true)

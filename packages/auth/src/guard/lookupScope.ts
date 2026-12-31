@@ -49,8 +49,11 @@ const binaryKind = (value: unknown): "buffer" | "bytes" | undefined => {
   if (!isUint8Array(value)) return undefined;
   const prototype: object | null = Object.getPrototypeOf(value);
   if (prototype === Buffer.prototype) return "buffer";
-  // Only a built-in typed array prototype has its own BYTES_PER_ELEMENT, whatever realm it comes from
-  return prototype !== null && Object.hasOwn(prototype, "BYTES_PER_ELEMENT") ? "bytes" : undefined;
+  // Told apart by the depth of the prototype chain, which is the same in every realm: a built-in typed array prototype
+  // has two objects above it (the prototype all typed arrays share, then Object.prototype), a subclass prototype more
+  let depth = 0;
+  for (let next = prototype; next !== null; next = Object.getPrototypeOf(next)) depth += 1;
+  return depth === 3 ? "bytes" : undefined;
 };
 
 const sameBytes = (left: unknown, right: unknown): boolean => {
@@ -59,12 +62,17 @@ const sameBytes = (left: unknown, right: unknown): boolean => {
     && Buffer.compare(left as Uint8Array, right as Uint8Array) === 0;
 };
 
+/** Lists of one length with the same value at every index; a hole is the same only as a hole. */
+const sameItems = (left: unknown[], right: unknown[]): boolean =>
+  left.length === right.length
+  && Array.from(left.keys()).every((index) =>
+    Object.hasOwn(left, index) === Object.hasOwn(right, index) && sameValue(left[index], right[index]));
+
 const sameValue = (left: unknown, right: unknown): boolean =>
   Object.is(left, right)
   || (left instanceof Date && right instanceof Date && left.getTime() === right.getTime())
   || sameBytes(left, right)
-  || (Array.isArray(left) && Array.isArray(right) && left.length === right.length
-    && left.every((value, index) => sameValue(value, right[index])));
+  || (Array.isArray(left) && Array.isArray(right) && sameItems(left, right));
 
 /**
  * TypeORM merges the parameters of a common table expression into the outer query only while it generates the SQL, so

@@ -853,6 +853,24 @@ describe('TokenGuard.attempt() lookup field types over real TypeORM metadata', (
     expect(queries).toEqual([])
   })
 
+  it('passes on unchanged a thrown value whose prototype cannot be read', async () => {
+    const thrown = new Proxy({}, {
+      getPrototypeOf: () => {
+        throw new Error('unreadable')
+      },
+    })
+    thrownByTransformer = thrown
+    let caught: unknown
+    try {
+      await attemptAs(LookupUser, { throwingCode: 'odd', password: 'secret' })
+    } catch (error) {
+      caught = error
+    }
+    // Compared by identity alone: a matcher would read the proxy
+    expect(caught === thrown).toBe(true)
+    expect(queries).toEqual([])
+  })
+
   it('applies the rule to a plain BaseEntity provider', async () => {
     const metadata = dataSource.getMetadata(PlainAccount.name)
     rowsFor = () => rawRows(metadata, [{ id: 7, email: 'ada@example.com', active: true, password: passwordHash }])

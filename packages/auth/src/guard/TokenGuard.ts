@@ -104,8 +104,8 @@ const primaryKeyOf = (model: PrimaryKeyModel): string => {
  * a column transformer throws is passed on whatever its `code` is, so its stable prefix and code are both required.
  */
 const isColumnRuleRefusal = (error: unknown): boolean => {
-  if (!(error instanceof Error)) return false;
   try {
+    if (!(error instanceof Error)) return false;
     const { code, message } = error as { code?: unknown; message?: unknown };
     return code === "COLUMN_VALUE_TYPE"
       && typeof message === "string"
