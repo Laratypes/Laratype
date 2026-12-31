@@ -159,7 +159,19 @@ describe('route path check', () => {
   })
 
   it('refuses a leading "(?" group other than "(?:" whose closing ")" ends the pattern, and accepts the lookarounds the rule allows', () => {
-    for (const pattern of ['(?=a)', '(?!a)', '(?<=a)', '(?<!a)']) {
+    for (const pattern of [
+      '(?=a)',
+      '(?!a)',
+      '(?<=a)',
+      '(?<!a)',
+      '(?=(a))',
+      '(?!(a|b))',
+      '(?<=(?:a)(b))',
+      String.raw`(?=\))`,
+      '(?=[)])',
+      String.raw`(?=[\]()])`,
+      '(?=((a)))',
+    ]) {
       endpointRefuses(
         `/x/:p{${pattern}}`,
         `param "p": the regex ${JSON.stringify(pattern)} starts with a "(?" group other than "(?:" whose closing ")" ends the pattern; write it as "(?:...)" or put the rest of the pattern after the group`,
@@ -167,6 +179,10 @@ describe('route path check', () => {
     }
     for (const pattern of [
       '(?!admin).+',
+      '(?!(a|b)).+',
+      '(?=(a))b',
+      String.raw`(?=a)\)`,
+      '(?=a)[)]',
       '(?=a)a',
       '(?=a)b',
       '(?<=a)b',
@@ -566,6 +582,14 @@ describe('route path check', () => {
     for (const pattern of ordinary) {
       expect(() => get(`/x/:p{${pattern}}`), pattern).not.toThrow()
     }
+  })
+
+  it('finds the end of a leading lookaround group in one pass over deep nesting', () => {
+    const depth = 3_000
+    const pattern = `(?=${'('.repeat(depth)}a${')'.repeat(depth)})`
+    const started = performance.now()
+    expect(() => get(`/x/:p{${pattern}}`)).toThrow('whose closing ")" ends the pattern')
+    expect(performance.now() - started).toBeLessThan(1000)
   })
 
   it('scans a long path once and still checks its param', () => {

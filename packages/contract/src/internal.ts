@@ -187,6 +187,25 @@ const scanParamRegex = (pattern: string): RegexToken | undefined => {
   return undefined;
 };
 
+/**
+ * Whether the group a regex that compiles starts with closes at its last character, in one pass: a ")" that is escaped
+ * or inside a character class closes nothing.
+ */
+const leadingGroupEndsPattern = (pattern: string): boolean => {
+  let depth = 0;
+  let inClass = false;
+  for (let index = 0; index < pattern.length; index++) {
+    const char = pattern[index]!;
+    if (char === "\\") index++;
+    else if (inClass) {
+      if (char === "]") inClass = false;
+    } else if (char === "[") inClass = true;
+    else if (char === "(") depth++;
+    else if (char === ")" && --depth === 0) return index === pattern.length - 1;
+  }
+  return false;
+};
+
 /** Text a param regex must not contain: "#" or "@" followed by a digit, or by a backslash and a digit. */
 const PARAM_MARKER = /[#@]\\?[0-9]/;
 
@@ -248,7 +267,7 @@ const paramRegexIssue = (pattern: string): string | undefined => {
     const hint = token.text.startsWith("\\k") ? 'write "k" for a literal "k"' : "write the repeated part out again";
     return `the regex ${JSON.stringify(pattern)} has a backreference ${JSON.stringify(token.text)}; a param regex must not use backreferences ("\\1" to "\\9", "\\k"); ${hint}`;
   }
-  if (pattern.startsWith("(?") && !pattern.startsWith("(?:") && /^\((?!\?:)(?=[^)]+\)$)/.test(pattern)) {
+  if (pattern.startsWith("(?") && !pattern.startsWith("(?:") && leadingGroupEndsPattern(pattern)) {
     return `the regex ${JSON.stringify(pattern)} starts with a "(?" group other than "(?:" whose closing ")" ends the pattern; write it as "(?:...)" or put the rest of the pattern after the group`;
   }
   const brace = routeRegexBraceIssue(pattern);
