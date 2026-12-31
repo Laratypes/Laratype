@@ -215,6 +215,11 @@ const PARAM_NAME_START = /^[A-Za-z0-9_-]*/;
 /** A param written with its regex in parentheses: the name, the regex text and an optional "?". */
 const PARAM_IN_PARENTHESES = /^:([A-Za-z0-9_-]+)\(([\s\S]*)\)(\??)$/;
 
+/** Names a param must not have: every object reads them as members of its prototype chain. */
+const RESERVED_PARAM_NAMES: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+const reservedRefusal = (name: string): string =>
+  `param ${JSON.stringify(name)}: a param must not be named "__proto__", "constructor" or "prototype"`;
+
 /** The refusal of a param name, without naming the route. */
 const nameRefusal = (name: string): string =>
   `param ${JSON.stringify(name)}: a param name is one or more ASCII letters, digits, "_" or "-"`;
@@ -235,6 +240,7 @@ const parenthesesIssue = (segment: string, optionalPath: boolean): string | unde
   const match = PARAM_IN_PARENTHESES.exec(segment);
   if (match === null) return undefined;
   const [, name, regex, optional] = match as unknown as [string, string, string, string];
+  if (RESERVED_PARAM_NAMES.has(name)) return reservedRefusal(name);
   if (optional !== "" && !optionalPath) return `${nameRefusal(name)}; ${OPTIONAL_HINT}`;
   const accepted = !PATH_CONTROLS.test(regex) && !(optionalPath && regex.includes("/")) && paramRegexIssue(regex) === undefined;
   return `${nameRefusal(name)}; write "${accepted ? `:${name}{${regex}}${optional}` : ":name{regex}"}"`;
@@ -320,6 +326,7 @@ export const routePathIssue = (path: string): string | undefined => {
     if (parentheses !== undefined) return parentheses;
     if (param !== undefined) {
       if (!PARAM_NAME.test(param.name)) return paramNameIssue(param.name);
+      if (RESERVED_PARAM_NAMES.has(param.name)) return reservedRefusal(param.name);
       if (param.regex === undefined) continue;
       if (optionalPath && param.regex.includes("/")) {
         return `param ${JSON.stringify(param.name)}: the regex ${JSON.stringify(param.regex)} contains "/", which a param regex must not contain when the path ends with "?"; drop the "?" at the end of the path, or write a regex without "/"`;

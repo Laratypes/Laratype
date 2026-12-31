@@ -116,6 +116,21 @@ describe('route path refusal', () => {
     ).toThrow(`[@laratype/http] route GET "/api/a|b/users/:id": ${literalRefused('a|b', '|')}`)
   })
 
+  it('refuses a reserved param name at Route.api and 0.5 registration', () => {
+    for (const name of ['__proto__', 'constructor', 'prototype']) {
+      const path = `/api/p/:${name}`
+      const detail = `param "${name}": a param must not be named "__proto__", "constructor" or "prototype"`
+      expect(() =>
+        Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get(path as never, () => 'bad')]),
+      ).toThrow(`[@laratype/http] Route.api: r.get('${path}'): ${detail}`)
+      expect(() =>
+        defineRouteGroup('', { path, method: 'get', controller: [LegacyController, 'show'] } as never, {
+          apps: new Hono(),
+        } as never),
+      ).toThrow(`[@laratype/http] route GET "${path}": ${detail}`)
+    }
+  })
+
   it('adds no route of a 0.5 group when one of its routes is refused', () => {
     const good = { path: '/ok', method: 'get', controller: [LegacyController, 'show'] }
     const bad = { path: '/a|b/:id', method: 'get', controller: [LegacyController, 'show'] }

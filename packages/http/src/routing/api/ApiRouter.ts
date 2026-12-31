@@ -602,12 +602,6 @@ const checkBindingKeys = (
     // The implicit keys: only the ones no explicit binder already checked, with their own wording and fix (H14 #163)
     for (const key of route.implicitBindings) {
       if (Object.hasOwn(route.bindings, key)) continue;
-      if (key === "__proto__") {
-        fail(
-          "model binding: `__proto__` cannot be an implicit model key: every object reads it as its prototype, and Hono drops a `:__proto__` path param, " +
-            "so the binding would be dropped. Fix: rename the model file.",
-        );
-      }
       checkOptionalLayout("model binding:", key, route.path, {
         dropped:
           "Fix: drop the `?` of the optional params, move the static segment before them, or mount the contract with .withoutImplicitBinding().",

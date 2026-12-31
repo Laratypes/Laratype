@@ -243,13 +243,13 @@ describe('r.bind()', () => {
   })
 
   it('an absent optional param does not read a member of Object.prototype', async () => {
-    // `:constructor?` is absent: `params['constructor']` would be Object's constructor without the own-key check
-    const named = defineContract()({ maybe: endpoint.get('/:constructor?').response(anything) })
+    // `:valueOf?` is absent: `params['valueOf']` would be Object's valueOf without the own-key check
+    const named = defineContract()({ maybe: endpoint.get('/:valueOf?').response(anything) })
     const namedApi = defineApi({ named: { contract: named, path: '/named', scopes: [] } })
     class NamedController extends Controller {
-      maybe(ctx: { params: { constructor?: User } }) { return { bound: ctx.params.constructor === undefined } }
+      maybe(ctx: { params: { valueOf?: User } }) { return { bound: ctx.params.valueOf === undefined } }
     }
-    const routes = mount(Route.api(namedApi, (r) => [r.bind({ constructor: User }).contract(named, NamedController)]))
+    const routes = mount(Route.api(namedApi, (r) => [r.bind({ valueOf: User }).contract(named, NamedController)]))
     expect(await (await routes.request('/named')).json()).toEqual({ bound: true })
     expect(lookups).toEqual([])
   })

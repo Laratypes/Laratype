@@ -58,14 +58,26 @@ describe('route path check', () => {
       '/api/:id',
       '/api/:user_id/:post-id/:A1',
       '/api/:1',
-      '/api/:__proto__',
-      '/api/:constructor{[a-z]+}',
+      '/api/:__proto',
+      '/api/:Constructor{[a-z]+}',
+      '/api/:prototypes',
       '/api/:a?',
       '/api/:a?/:b?',
       '/api/:a{[0-9]+}?',
       `/api/:${'a'.repeat(10_000)}`,
     ]) {
       expect(() => get(path), path).not.toThrow()
+    }
+  })
+
+  const reservedIssue = (name: string) =>
+    `param ${JSON.stringify(name)}: a param must not be named "__proto__", "constructor" or "prototype"`
+
+  it('refuses a param named __proto__, constructor or prototype', () => {
+    for (const name of ['__proto__', 'constructor', 'prototype']) {
+      for (const path of [`/api/:${name}`, `/api/:${name}{[0-9]+}`, `/api/:${name}?`, `/api/:id/:${name}/x`, `/api/:${name}(a)`]) {
+        endpointRefuses(path, reservedIssue(name))
+      }
     }
   })
 
@@ -299,7 +311,7 @@ describe('route path check', () => {
   })
 
   it('builds hints for prototype names, unicode and very long text', () => {
-    endpointRefuses('/:__proto__(a)', nameIssue('__proto__', 'write ":__proto__{a}"'))
+    endpointRefuses('/:__proto__(a)', reservedIssue('__proto__'))
     endpointRefuses('/:id(\u00e9\uD800)', nameIssue('id', 'write ":id{\u00e9\uD800}"'))
     const long = [`/:${'a.'.repeat(100_000)}`, `/:id(${'('.repeat(200_000)}`, `/:id${':'.repeat(200_000)}`, `/:${'?'.repeat(200_000)}x`]
     for (const path of long) {
@@ -622,7 +634,7 @@ describe('route path check', () => {
   })
 
   it('handles unicode, a lone surrogate, prototype-like names and long regex text', () => {
-    for (const path of ['/x/:p{[\u00e9]+}', `/x/:p{${'\uD800'}}`, '/x/:__proto__{[0-9]+}', '/x/:constructor{[a-z]+}']) {
+    for (const path of ['/x/:p{[\u00e9]+}', `/x/:p{${'\uD800'}}`, '/x/:toString{[0-9]+}', '/x/:valueOf{[a-z]+}']) {
       expect(() => get(path), path).not.toThrow()
     }
     const longRegex = `[a-z]{1,2}|${'a|'.repeat(5_000)}b`
