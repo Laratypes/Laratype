@@ -5,7 +5,7 @@ import { fixturesDir, runFixture, transformFixture } from './support/pipeline';
 /**
  * One directory per edge case (S3 #86 fixtures + T1 #101 additions). Each `main.ts` asserts at runtime.
  * - Snapshots: the DI transform output of every fixture file, in `__snapshots__/<case>/<file>`.
- * - Runtime: transform -> SWC (warmup.ts options) -> Node ESM, against the D2-shaped stub in `support/runtime.ts`.
+ * - Runtime: transform -> SWC (plugins.ts options) -> Node ESM, against the D2-shaped stub in `support/runtime.ts`.
  */
 const cases = readdirSync(fixturesDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort();
 

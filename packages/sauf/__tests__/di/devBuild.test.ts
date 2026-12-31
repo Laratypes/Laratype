@@ -1,10 +1,12 @@
 import { spawnSync } from 'node:child_process';
+import { symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createServer, type ViteDevServer } from 'vite';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createServer } from 'vite';
+import { afterAll, describe, expect, it } from 'vitest';
 import { laratypePlugins } from '../../src/plugins';
-import { makeRoot, remove, runSaufBuild, runTsc, writeProject } from '../support/buildProject';
+import { makeRoot, remove, runSaufBuild, runTsc, write, writeProject } from '../support/buildProject';
 
 /**
  * B2 #126: the DI metadata of an app is the same in `sauf dev` (the plugin chain) and in the output of `sauf build`
@@ -31,32 +33,17 @@ const files: Record<string, string> = {
   'app/services/Mts.mts':
     'import Svc from "./Svc";\nexport default class Mts { constructor(readonly svc: Svc) {} }\n',
   'lib/Outside.ts': 'import Svc from "../app/services/Svc";\nexport class Outside { constructor(readonly svc: Svc) {} }\n',
-  'app/probe.ts':
-    'import { getDeps, isAbstract } from "@laratype/core";\n' +
-    'import Base from "./services/Base";\nimport Child from "./services/Child";\nimport Longer from "./services/Longer";\n' +
-    'import Repo from "./services/Repo";\nimport Uses from "./services/Uses";\nimport Entity from "./models/Entity";\n' +
-    'import Mts from "./services/Mts.mjs";\nimport { Outside } from "../lib/Outside";\n' +
-    'const one = (cls: any) => {\n' +
-    '  const found = getDeps(cls);\n' +
-    '  const entry = found?.entry;\n' +
-    '  return {\n' +
-    '    abstract: isAbstract(cls),\n' +
-    '    owner: found ? found.owner.name : null,\n' +
-    '    slots: entry ? entry.slots.map((s: any) => (typeof s === "function" ? s().name : s)) : null,\n' +
-    '    meta: entry ? entry.meta : null,\n' +
-    '  };\n' +
-    '};\n' +
-    'export const snapshot = () =>\n' +
-    '  Object.fromEntries([Base, Child, Longer, Repo, Uses, Entity, Mts, Outside].map((c: any) => [c.name, one(c)]));\n',
 };
 
-let dir: string;
-let server: ViteDevServer;
+const roots: string[] = [];
 
-beforeAll(async () => {
-  dir = makeRoot('di-parity');
-  writeProject(dir, files);
-  server = await createServer({
+/** `app/probe.ts`'s `snapshot()` of one project, through the dev chain and from `tsc` + `sauf build`. */
+const snapshots = async (project: Record<string, string>, options: Record<string, unknown> = {}, prepare?: (dir: string) => void) => {
+  const dir = makeRoot('di-parity');
+  roots.push(dir);
+  writeProject(dir, project, options);
+  prepare?.(dir);
+  const server = await createServer({
     root: dir,
     configFile: false,
     logLevel: 'silent',
@@ -66,30 +53,57 @@ beforeAll(async () => {
     server: { middlewareMode: true, hmr: false, watch: null },
     plugins: laratypePlugins({ projectDir: dir }),
   });
-}, 60_000);
+  let dev: unknown;
+  try {
+    dev = (await server.ssrLoadModule(join(dir, 'app/probe.ts'))).snapshot();
+  } finally {
+    await server.close();
+  }
 
-afterAll(async () => {
-  await server?.close();
-  remove(dir);
+  runTsc(dir);
+  await runSaufBuild(dir);
+  const probe = pathToFileURL(join(dir, 'dist/app/probe.js')).href;
+  const run = spawnSync(
+    process.execPath,
+    ['--input-type=module', '-e', `const m = await import(${JSON.stringify(probe)}); console.log(JSON.stringify(m.snapshot()));`],
+    { encoding: 'utf8' },
+  );
+  expect(run.stderr).toBe('');
+  // JSON drops the `undefined` keys on both sides alike
+  return { dir, dev: JSON.parse(JSON.stringify(dev)), built: JSON.parse(run.stdout) };
+};
+
+afterAll(() => {
+  for (const dir of roots) remove(dir);
 });
+
+/** `app/probe.ts`: what the registry holds for `classes`, imported by the lines in `imports`. */
+const probeFor = (imports: string, classes: string) =>
+  'import { getDeps, isAbstract } from "@laratype/core";\n' +
+  imports +
+  'const value = (slot: any) => {\n' +
+  '  if (typeof slot !== "function") return slot;\n' +
+  '  try { const key = slot(); return key === undefined ? "undefined" : key.name ?? "object"; }\n' +
+  '  catch (error: any) { return `threw ${error.name}`; }\n' +
+  '};\n' +
+  'const one = (cls: any) => {\n' +
+  '  const found = getDeps(cls);\n' +
+  '  const entry = found?.entry;\n' +
+  '  return { abstract: isAbstract(cls), owner: found ? found.owner.name : null, slots: entry ? entry.slots.map(value) : null, meta: entry ? entry.meta : null };\n' +
+  '};\n' +
+  `export const snapshot = () => Object.fromEntries([${classes}].map((c: any) => [c.name, one(c)]));\n`;
+
+files['app/probe.ts'] = probeFor(
+  'import Base from "./services/Base";\nimport Child from "./services/Child";\nimport Longer from "./services/Longer";\n' +
+    'import Repo from "./services/Repo";\nimport Uses from "./services/Uses";\nimport Entity from "./models/Entity";\n' +
+    'import Mts from "./services/Mts.mjs";\nimport { Outside } from "../lib/Outside";\n',
+  'Base, Child, Longer, Repo, Uses, Entity, Mts, Outside',
+);
 
 describe('DI metadata in dev and in the build', () => {
   it('is the same, and records what each constructor takes', async () => {
-    const dev = (await server.ssrLoadModule(join(dir, 'app/probe.ts'))).snapshot();
-
-    runTsc(dir);
-    await runSaufBuild(dir);
-    const probe = pathToFileURL(join(dir, 'dist/app/probe.js')).href;
-    const run = spawnSync(
-      process.execPath,
-      ['--input-type=module', '-e', `const m = await import(${JSON.stringify(probe)}); console.log(JSON.stringify(m.snapshot()));`],
-      { encoding: 'utf8' },
-    );
-    expect(run.stderr).toBe('');
-    const built = JSON.parse(run.stdout);
-
-    // JSON drops the `undefined` keys on both sides alike
-    expect(built).toEqual(JSON.parse(JSON.stringify(dev)));
+    const { dev, built } = await snapshots(files);
+    expect(built).toEqual(dev);
     expect(built.Base.slots).toEqual(['Repo']);
     expect(built.Child.owner).toBe('Base');
     expect(built.Longer.slots).toEqual(['Repo', 'Svc']);
@@ -101,5 +115,59 @@ describe('DI metadata in dev and in the build', () => {
     expect(built.Entity.slots).toEqual(['Svc']);
     expect(built.Mts.slots).toEqual(['Svc']);
     expect(built.Outside.slots).toEqual(['Svc']);
+  }, 60_000);
+
+  // `verbatimModuleSyntax` off: a type imported without `type` is a thunk, and `tsc` drops its import
+  it('gives a type imported without `type` what dev has: no value, not a ReferenceError or a global', async () => {
+    const types: Record<string, string> = {
+      'app/services/Svc.ts': 'export default class Svc {}\n',
+      'app/types/mailer.ts': 'export interface Mailer { send(): void }\n',
+      'app/types/alias.ts': 'export type Port = number;\n',
+      'app/types/fallback.ts': 'export default interface Fallback { a: 1 }\n',
+      'app/types/space.ts': 'export interface Member { a: 1 }\n',
+      'app/types/http.ts': 'export interface Request { url: string }\n',
+      'app/types/barrel.ts': 'export { Mailer } from "./mailer";\n',
+      'app/types/typed.ts': 'import Svc from "../services/Svc";\nexport type { Svc };\n',
+    };
+    const uses = (name: string, imports: string, type: string) => ({
+      [`app/uses/${name}.ts`]:
+        `${imports}import Svc from "../services/Svc";\n` +
+        `export class ${name} { constructor(readonly dep: ${type}, readonly svc: Svc) {} }\n` +
+        `export class ${name}Default { constructor(readonly dep: ${type} = null as any, readonly svc: Svc) {} }\n`,
+    });
+    const cases = {
+      ...uses('Interface', 'import { Mailer } from "../types/mailer";\n', 'Mailer'),
+      ...uses('Alias', 'import { Port } from "../types/alias";\n', 'Port'),
+      ...uses('TypeSpecifier', 'import { type Mailer } from "../types/mailer";\n', 'Mailer'),
+      ...uses('DefaultImport', 'import Fallback from "../types/fallback";\n', 'Fallback'),
+      ...uses('Namespace', 'import * as space from "../types/space";\n', 'space.Member'),
+      ...uses('Reexported', 'import { Mailer } from "../types/barrel";\n', 'Mailer'),
+      ...uses('TypeExported', 'import { Svc as Typed } from "../types/typed";\n', 'Typed'),
+      ...uses('GlobalName', 'import { Request } from "../types/http";\n', 'Request'),
+    };
+    const names = Object.keys(cases).map((file) => file.slice('app/uses/'.length, -3));
+    const classes = names.flatMap((name) => [name, `${name}Default`]).join(', ');
+    const imports = names.map((name) => `import { ${name}, ${name}Default } from "./uses/${name}";\n`).join('');
+    const { dev, built } = await snapshots({ ...types, ...cases, 'app/probe.ts': probeFor(imports, classes) });
+    expect(built).toEqual(dev);
+    for (const name of names) {
+      expect(built[name].slots[1], name).toBe('Svc');
+      const slot = built[name].slots[0];
+      expect(typeof slot === 'object' ? 'unresolved' : slot, name).toMatch(/^(undefined|unresolved)$/);
+      expect(built[`${name}Default`].meta.optional, name).toEqual([0]);
+    }
+  }, 60_000);
+
+  it('follows the rule of dev for a folder linked from outside the project: no metadata', async () => {
+    const outside = makeRoot('di-outside', tmpdir());
+    roots.push(outside);
+    write(outside, 'Linked.ts', 'export default class Linked { constructor(readonly name: string) {} }\n');
+    const { dev, built } = await snapshots(
+      { 'app/probe.ts': probeFor('import Linked from "./linked/Linked";\n', 'Linked') },
+      {},
+      (dir) => symlinkSync(outside, join(dir, 'app/linked'), 'junction'),
+    );
+    expect(built).toEqual(dev);
+    expect(built.Linked.slots).toBeNull();
   }, 60_000);
 });

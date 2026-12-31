@@ -29,6 +29,16 @@ const freePort = () => new Promise<number>((resolve, reject) => {
   });
 });
 
+// app/config/auth.ts refuses to start in production without the Google ones; nothing here talks to Google
+const productionEnv = {
+  ...process.env, APP_KEY: "examples-basic-test-key",
+  AUTH_GOOGLE_CLIENT_ID: "test-client-id", AUTH_GOOGLE_CLIENT_SECRET: "test-client-secret",
+};
+
+/** The built CLI (`dist/cli.js`) with its output. */
+const cli = (...args: string[]) =>
+  spawnSync(process.execPath, ["dist/cli.js", ...args], { cwd: exampleDir, env: productionEnv, encoding: "utf8", timeout: 60_000 });
+
 describe("the production build", () => {
   let child: ChildProcess | undefined;
   let exited: Promise<void>;
@@ -46,11 +56,7 @@ describe("the production build", () => {
     base = `http://localhost:${port}`;
     child = spawn(process.execPath, ["--import", new URL("./support/listenPort.mjs", import.meta.url).href, "dist/index.js"], {
       cwd: exampleDir,
-      env: {
-        ...process.env, LISTEN_PORT: String(port), APP_KEY: "examples-basic-test-key",
-        // app/config/auth.ts refuses to start in production without them; nothing here talks to Google
-        AUTH_GOOGLE_CLIENT_ID: "test-client-id", AUTH_GOOGLE_CLIENT_SECRET: "test-client-secret",
-      },
+      env: { ...productionEnv, LISTEN_PORT: String(port) },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let done = false;
@@ -74,5 +80,23 @@ describe("the production build", () => {
     const response = await fetch(`${base}/api/greeting`);
     expect(await response.json(), output).toEqual({ message: "Hello Laratype, from GreetingService" });
     expect(response.status).toBe(200);
+  });
+
+  it("writes a CLI that Node can parse", () => {
+    const check = spawnSync(process.execPath, ["--check", "dist/cli.js"], { cwd: exampleDir, encoding: "utf8" });
+    expect(check.stderr).toBe("");
+    expect(check.status).toBe(0);
+  });
+
+  it("lists the routes with the built CLI", () => {
+    const result = cli("route:list");
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("/api/greeting");
+  });
+
+  it("runs a command with a constructor dependency with the built CLI", () => {
+    const result = cli("send:mail", "alice");
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("Hello alice, from GreetingService");
   });
 });

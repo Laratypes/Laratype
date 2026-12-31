@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { parseSync } from 'oxc-parser';
 import { transformSync } from '@swc/core';
 import { TraceMap, originalPositionFor } from '@jridgewell/trace-mapping';
 import { DI_DEFAULT_CLASS_NAME, transformDi, type DiTransformOptions } from '../../src/di';
@@ -448,5 +449,21 @@ describe('transformDi keeps the line numbers', () => {
     const code = transformDi(source, '/app/a.ts')!.code;
     expect(code.split('\n')).toHaveLength(source.split('\n').length);
     expect(code.split('\n')[4]).toBe('export const after = 1;');
+  });
+});
+
+describe('transformDi: the helper import and decorators', () => {
+  it.each([
+    ['export class', '@dec export class A { constructor() {} }'],
+    ['export default, two decorators', '@a @b export default class { constructor() {} }'],
+    ['decorator on its own line', '@dec()\nexport abstract class A {}'],
+    ['no export', '@dec class A { constructor() {} }'],
+    ['after a directive', '"use strict";\n@dec export class A { constructor() {} }'],
+  ])('goes before the first decorator: %s', (_, source) => {
+    const code = transformDi(source, '/a.ts')!.code;
+    const imported = code.indexOf('import {');
+    expect(imported).toBeLessThan(code.indexOf('@'));
+    const parsed = parseSync('a.ts', code, { sourceType: 'module', lang: 'ts' });
+    expect(parsed.errors).toEqual([]);
   });
 });

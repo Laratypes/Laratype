@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readdirSync, realpathSync, statSync, type Dirent } from "node:fs";
+import { existsSync, readdirSync, realpathSync, statSync, type Dirent } from "node:fs";
 import { Console } from "@laratype/console";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import type { ManifestKind } from "@laratype/support";
@@ -135,7 +135,7 @@ const scans = new WeakMap<object, ScanContext>();
 
 /**
  * Internal (not part of the package API): whether the folders read by a `scanManifest()` result or `ManifestScanError`
- * still list the same entries and every symlink it followed still resolves inside the project, so a cached manifest
+ * still list the same entries, and every one of them and every symlink it followed still resolves inside the project, so a cached manifest
  * module is not reused after a file was added, removed or renamed, or a link was pointed outside.
  * A folder the scan skipped as a symlink outside the project or a loop is not checked.
  */
@@ -144,13 +144,11 @@ export function isManifestScanUnchanged(scan: ScannedManifest | ManifestScanErro
   if (!ctx) return false;
   for (const [dir, expected] of ctx.snapshot) {
     if (currentDirSignature(dir) !== expected) return false;
+    // A parent folder may have become a link to the same names
+    if (expected !== null && !resolvesInProject(ctx, dir)) return false;
   }
   for (const link of ctx.links) {
-    try {
-      if (!inProject(ctx, realpathSync(link))) return false;
-    } catch {
-      return false;
-    }
+    if (!resolvesInProject(ctx, link)) return false;
   }
   return true;
 }
@@ -168,6 +166,15 @@ const skipEmitted = (ctx: ScanContext, name: string, siblings: ReadonlySet<strin
 
 /** Whether a real path is the project or inside it. */
 const inProject = (ctx: ScanContext, real: string) => real === ctx.root || inside(ctx.root, real);
+
+/** Whether `path` exists and its real path is the project or inside it. */
+const resolvesInProject = (ctx: ScanContext, path: string) => {
+  try {
+    return inProject(ctx, realpathSync(path));
+  } catch {
+    return false;
+  }
+};
 
 /**
  * Whether an entry is a file or a folder. A symlink is followed (the glob of the runtime discovery followed them),
@@ -212,7 +219,6 @@ function scanDir(ctx: ScanContext, projectDir: string, dir: string, kind: Manife
     ctx.skipped.push(`${rel} (a symlink loop)`);
     return [];
   }
-  if (lstatSync(abs).isSymbolicLink()) ctx.links.add(abs);
   const within = new Set([...ancestors, real]);
   const entries: ScannedEntry[] = [];
   const dirents = readdirSync(abs, { withFileTypes: true });
@@ -227,7 +233,10 @@ function scanDir(ctx: ScanContext, projectDir: string, dir: string, kind: Manife
       ctx.snapshot.set(join(abs, entry.name), dirSignature(filesDirents));
       const files = filesDirents.map((file) => file.name).sort();
       const names = new Set(files);
-      for (const file of files.filter((name) => isModuleIndex(name) && !skipEmitted(ctx, name, names, posix.join(dir, entry.name, name)))) {
+      // An index linked from outside the project is skipped, like a linked file of the other kinds
+      const isFile = (name: string) => kindOfEntry(ctx, join(abs, entry.name), filesDirents.find((file) => file.name === name)!,
+        posix.join(rel, entry.name, name)) === "file";
+      for (const file of files.filter((name) => isModuleIndex(name) && !skipEmitted(ctx, name, names, posix.join(dir, entry.name, name)) && isFile(name))) {
         entries.push({ name: entry.name, path: posix.join(dir, entry.name, file) });
       }
     } else if (type === "dir" && (NESTED.has(kind) || (kind === LOCALE_KIND && prefix === "")) && entry.name !== "node_modules") {

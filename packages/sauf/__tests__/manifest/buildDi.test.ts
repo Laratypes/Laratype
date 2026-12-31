@@ -141,6 +141,22 @@ describe('sauf build: DI metadata', () => {
   });
 });
 
+describe('sauf build: a decorated class in the first statement', () => {
+  it('keeps its decorator', async () => {
+    const dir = project({
+      'app/models/decorator.ts': 'export function Mark(): any { return () => {}; }\n',
+      'app/models/Marked.ts': '@Mark()\nexport default class Marked { constructor() {} }\n',
+    });
+    // The import of the decorator follows the class only in the output: the file starts with the decorator
+    write(dir, 'app/models/Marked.ts', 'import { Mark } from "./decorator";\n@Mark()\nexport default class Marked { constructor() {} }\n');
+    write(dir, 'app/models/First.ts', '@globalThis.mark\nexport default class First { constructor() {} }\n');
+    write(dir, 'app/types/mark.d.ts', 'declare var mark: any;\n');
+    const dist = await build(dir);
+    expect(dist['dist/app/models/Marked.js']).toContain('__decorate');
+    expect(dist['dist/app/models/First.js']).toContain('__decorate');
+  });
+});
+
 describe('isAppFile', () => {
   it.each([
     ['C:/my app', 'C:\\my app\\app\\services\\A.ts', true],

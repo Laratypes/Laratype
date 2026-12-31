@@ -108,7 +108,7 @@ export function readBuildConfig(ts: typeof TS, projectDir: string, tsconfig = "t
   if (errors.length) {
     throw new Error(`sauf build: ${tsconfig}: ${errors.map(message).join("; ")}`);
   }
-  // Before anything is written: tsc-alias runs after the manifest and the entry files and needs the emitted tree
+  // Before anything is written: tsc-alias runs after the manifest and needs the emitted tree
   if (!parsed.options.outDir) {
     throw new Error(`sauf build: ${tsconfig}: outDir is required (the tsc-alias step after the manifest needs the emitted tree)`);
   }
@@ -235,6 +235,13 @@ export default class LaratypeBuildCommand extends Command {
     Console.info(`Generated ${file}`);
 
     try {
+      // Before the entry files are copied: the paths step rewrites what it finds in dist, and those files are bundled
+      await replaceTscAliasPaths({
+        configFile: getProjectPath('tsconfig.build.json', false),
+        resolveFullPaths: true,
+        resolveFullExtension: '.js',
+      })
+
       const targets = {
         [resolvePathSync('sauf/resources/app/cli.js')]: getProjectPath('dist/cli.js', false),
         [resolvePathSync('sauf/resources/app/adapters/node/index.js')]: getProjectPath('dist/index.js', false),
@@ -249,12 +256,6 @@ export default class LaratypeBuildCommand extends Command {
 
         Console.info(`Generated ${targetFile}`);
       }
-
-      await replaceTscAliasPaths({
-        configFile: getProjectPath('tsconfig.build.json', false),
-        resolveFullPaths: true,
-        resolveFullExtension: '.js',
-      })
     } catch (error) {
       // Entry files or paths are half done: without the manifest the app does not start on them
       rmSync(manifestFile, { force: true });
