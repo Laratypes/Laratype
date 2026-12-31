@@ -28,7 +28,7 @@ Decision record: S1 [#84](https://github.com/Laratypes/Laratype/issues/84), [DEC
 | [Node adapter: stream errors](#node-adapter-stream-errors) | proposed: PR [#454](https://github.com/Laratypes/Laratype/pull/454) @ b8427f90 (H25 [#276](https://github.com/Laratypes/Laratype/issues/276), H28 [#292](https://github.com/Laratypes/Laratype/issues/292)) |
 | [Native Response](#native-response) | proposed: [#481](https://github.com/Laratypes/Laratype/issues/481) (H51) @ 302e755d |
 | [Exceptions](#exceptions) | proposed: PR [#404](https://github.com/Laratypes/Laratype/pull/404) @ 23875e4e (H29 [#295](https://github.com/Laratypes/Laratype/issues/295), X3 [#392](https://github.com/Laratypes/Laratype/issues/392), H32 [#312](https://github.com/Laratypes/Laratype/issues/312)); error handling merged (#267, #272, #275); contract errors PR #307 @ 1d24eb0 (#108) |
-| [Typed middleware](#typed-middleware) | merged @ 112ec823 (PR [#352](https://github.com/Laratypes/Laratype/pull/352)); one `next()` call proposed: [#502](https://github.com/Laratypes/Laratype/issues/502) (H58) @ [c0fed9ec](https://github.com/Laratypes/Laratype/commit/c0fed9ec7b1a332560e47911f590f7c68e4f8609); what `next()` takes proposed: [#507](https://github.com/Laratypes/Laratype/issues/507) (H59) @ [0a2da715](https://github.com/Laratypes/Laratype/commit/0a2da71579236903ec15c49dd3820ff338a2e017) |
+| [Typed middleware](#typed-middleware) | merged @ 112ec823 (PR [#352](https://github.com/Laratypes/Laratype/pull/352)); one `next()` call proposed: [#502](https://github.com/Laratypes/Laratype/issues/502) (H58) @ [c0fed9ec](https://github.com/Laratypes/Laratype/commit/c0fed9ec7b1a332560e47911f590f7c68e4f8609); what `next()` takes proposed: [#507](https://github.com/Laratypes/Laratype/issues/507) (H59) @ [7019c7b4](https://github.com/Laratypes/Laratype/commit/7019c7b47ac2ea820aee4493cf0d3037bf76c15d) |
 | [Model binding](#model-binding) | proposed: PR [#420](https://github.com/Laratypes/Laratype/pull/420) @ 076be51a (H14 [#163](https://github.com/Laratypes/Laratype/issues/163), M2: implicit binding, `.withoutImplicitBinding()`, `.scopeBindings()`, generated `Register['models']`) over H7 [#118](https://github.com/Laratypes/Laratype/issues/118) (PR [#379](https://github.com/Laratypes/Laratype/pull/379) @ 1821cd59) |
 | [Policies on routes: .can()](#policies-on-routes-can) | superseded by [Authorization from the contract](#authorization-from-the-contract) (merged @ eef408a8, PR [#416](https://github.com/Laratypes/Laratype/pull/416), [#122](https://github.com/Laratypes/Laratype/issues/122)): the `authorize` capability + `{ policy }` |
 | [Authorization from the contract](#authorization-from-the-contract) | merged @ eef408a8 (PR [#416](https://github.com/Laratypes/Laratype/pull/416), H8 [#122](https://github.com/Laratypes/Laratype/issues/122)) |
@@ -944,7 +944,7 @@ H58 [#502](https://github.com/Laratypes/Laratype/issues/502), one `next()` call 
 [c0fed9ec](https://github.com/Laratypes/Laratype/commit/c0fed9ec7b1a332560e47911f590f7c68e4f8609).
 
 H59 [#507](https://github.com/Laratypes/Laratype/issues/507), what `next()` takes and until when: proposed @
-[0a2da715](https://github.com/Laratypes/Laratype/commit/0a2da71579236903ec15c49dd3820ff338a2e017).
+[7019c7b4](https://github.com/Laratypes/Laratype/commit/7019c7b47ac2ea820aee4493cf0d3037bf76c15d).
 
 ### Public API
 [`packages/http/src/middleware/defineMiddleware.ts`](https://github.com/Laratypes/Laratype/blob/112ec823994208673974b071b1a57351042ae121/packages/http/src/middleware/defineMiddleware.ts) ·
