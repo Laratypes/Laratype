@@ -480,8 +480,6 @@ const plan = (api: unknown, entries: readonly TreeEntry[], items: readonly ApiRo
     if (!isHandler(mounted.controller, key)) {
       fail(`${route.name}: ${mounted.controller.name} has no method "${key}" (handlers must be class methods, not arrow-function fields)`);
     }
-    const pathIssue = routePathIssue(route.path);
-    if (pathIssue !== undefined) fail(`${route.name} (${route.method.toUpperCase()} ${route.path}): ${pathIssue}`);
     // The endpoint's status is the source of truth: a 0.5 status decorator that disagrees would be overridden silently
     const decorated = statusMetadata(mounted.controller, key);
     if (decorated !== undefined && decorated !== route.endpoint.def.status) {

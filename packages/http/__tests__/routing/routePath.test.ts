@@ -65,7 +65,7 @@ describe('route path refusal', () => {
     const contract = defineContract()({ show: endpoint.get('/a|b').response(anything) })
     const tree = defineApi({ users: { contract, path: '/api/:base', scopes: [] } })
     expect(() => Route.api(tree, (r) => [r.contract(contract, ShowController as never)])).toThrow(
-      `[@laratype/http] Route.api: users.show (GET /api/:base/a|b): ${literalRefused('a|b', '|')}`,
+      `[@laratype/contract] users.show (GET /api/:base/a|b): ${literalRefused('a|b', '|')}`,
     )
   })
 
@@ -155,12 +155,12 @@ describe('route path refusal', () => {
     const contract = defineContract()({ show: endpoint.get('/a|b').response(anything) })
     const tree = defineApi({ users: { contract, path: '/api/:base{[0-9]+}', scopes: [] } })
     expect(() => Route.api(tree, (r) => [r.contract(contract, ShowController as never)])).toThrow(
-      `[@laratype/http] Route.api: users.show (GET /api/:base{[0-9]+}/a|b): ${literalRefused('a|b', '|')}`,
+      `[@laratype/contract] users.show (GET /api/:base{[0-9]+}/a|b): ${literalRefused('a|b', '|')}`,
     )
     const colonContract = defineContract()({ show: endpoint.get('/posts:publish').response(anything) })
     const colonTree = defineApi({ posts: { contract: colonContract, path: '/api/:base', scopes: [] } })
     expect(() => Route.api(colonTree, (r) => [r.contract(colonContract, ShowController as never)])).toThrow(
-      `[@laratype/http] Route.api: posts.show (GET /api/:base/posts:publish): ${literalRefused('posts:publish', ':')}`,
+      `[@laratype/contract] posts.show (GET /api/:base/posts:publish): ${literalRefused('posts:publish', ':')}`,
     )
   })
 

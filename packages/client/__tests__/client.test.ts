@@ -27,6 +27,14 @@ const fakeFetch = (body: unknown = {}, status = 200) => {
 }
 
 describe('createClient', () => {
+  it('refuses a route whose joined path the route path check refuses', () => {
+    const contract = defineContract()({ show: endpoint.get('/posts:publish') })
+    const tree = defineApi({ posts: { contract, path: '/api/:base', scopes: [] } })
+    expect(() => createClient(tree)).toThrow(
+      '[@laratype/contract] posts.show (GET /api/:base/posts:publish): the segment "posts:publish" contains ":"',
+    )
+  })
+
   it('names calls after the folder tree, including folders without a contract', () => {
     const api = createClient(appApi, { fetch: fakeFetch().fetch })
     expect(Object.keys(api)).toEqual(['users', 'v1'])

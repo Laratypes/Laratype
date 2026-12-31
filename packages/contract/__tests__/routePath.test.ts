@@ -199,6 +199,28 @@ describe('route path check', () => {
     }
   })
 
+  it('checks the joined path of a mounted route in apiPaths and apiRoutes with one message', () => {
+    for (const [prefix, suffix, detail] of [
+      ['/api/:base', '/posts:publish', 'the segment "posts:publish" contains ":"'],
+      ['/api/:base{[0-9]+}', '/a|b', 'the segment "a|b" contains "|"'],
+      ['/api/a|b', '/:id', 'the segment "a|b" contains "|"'],
+      ['/api/:p{a/b}', '/x/:q?', 'param "p": the regex "a/b" contains "/"'],
+    ] as const) {
+      const contract = defineContract()({ show: endpoint.get(suffix) })
+      let tree: ReturnType<typeof defineApi>
+      try {
+        tree = defineApi({ users: { contract, path: prefix, scopes: [] } } as never)
+      } catch {
+        // the prefix alone is refused at definition
+        expect(prefix).toBe('/api/a|b')
+        continue
+      }
+      const message = `[@laratype/contract] users.show (GET ${prefix}${suffix}): ${detail}`
+      expect(() => apiPaths(tree)).toThrow(message)
+      expect(() => apiRoutes(tree)).toThrow(message)
+    }
+  })
+
   it('refuses # or @ followed by a backslash and a digit in a param regex, at definition and in defineApi', () => {
     const contract = defineContract()({ index: endpoint.get('/') })
     const rule = 'a param regex must not contain "#" or "@" followed by a digit, or by a backslash and a digit'
