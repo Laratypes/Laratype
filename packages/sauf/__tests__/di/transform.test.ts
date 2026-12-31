@@ -426,5 +426,18 @@ describe('transformDi', () => {
       expect(run('const X = class Self { constructor(s: Self) {} };'))
         .toContain('[{ unresolved: "Self", index: 0 }]');
     });
+
+    it('binds array destructuring names after an elided element', () => {
+      expect(calls(`
+        class Dep {}
+        class Other {}
+        function f() {
+          const [Dep, , Other] = make();
+          class A { constructor(d: Dep, o: Other) {} }
+        }
+      `)).toEqual([
+        'A: [{ unresolved: "Dep", index: 0 }, { unresolved: "Other", index: 1 }], { params: ["d","o"] }',
+      ]);
+    });
   });
 });
