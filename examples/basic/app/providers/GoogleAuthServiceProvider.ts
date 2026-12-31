@@ -4,6 +4,7 @@ import GoogleStrategy from "passport-google-oidc";
 import { findOrCreateGoogleUser, type IdTokenClaims } from "../services/google/accounts";
 import LoginAttemptStore from "../services/google/loginAttempts";
 import { googleCallbackUrl, googleConfigured, requireGoogleInProduction } from "../services/google/settings";
+import { settleTokenRequests, type TokenClient } from "../services/google/tokenClient";
 
 type Verified = (error: unknown, user?: unknown) => void;
 
@@ -33,14 +34,16 @@ export default class GoogleAuthServiceProvider extends AppServiceProvider {
         );
     }
 
-    app.make(PASSPORT).use("google", new GoogleStrategy({
+    const strategy = new GoogleStrategy({
       clientID: Env.get("AUTH_GOOGLE_CLIENT_ID", ""),
       clientSecret: Env.get("AUTH_GOOGLE_CLIENT_SECRET", ""),
       callbackURL: googleCallbackUrl(),
       scope: ["profile", "email"],
       nonce: true,
       store: new LoginAttemptStore(app),
-    }, verify));
+    }, verify);
+    settleTokenRequests((strategy as unknown as { _oauth2: TokenClient })._oauth2);
+    app.make(PASSPORT).use("google", strategy);
   }
 
   public async down() {
