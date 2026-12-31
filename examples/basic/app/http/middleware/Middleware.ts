@@ -20,7 +20,16 @@ const notConfigured = () =>
   response({ code: "GOOGLE_NOT_CONFIGURED", message: "Google sign-in is not configured." }, 503);
 
 type Request = Parameters<MiddlewareHandler>[0];
+type Response = Parameters<MiddlewareHandler>[1];
 type Next = Parameters<MiddlewareHandler>[2];
+
+/** A `GET` route also gets `HEAD` requests, and both of these change state, so `HEAD` is refused before anything. */
+const isHead = (request: Request) => request.method() === "HEAD";
+
+const getOnly = (res: Response) => {
+  res.headers.set("Allow", "GET");
+  return response({ code: "METHOD_NOT_ALLOWED", message: "Method Not Allowed." }, 405);
+};
 
 /** Every value of a query parameter, repeats included. */
 const queryValues = (request: Request, name: string) => new URL(request.url()).searchParams.getAll(name);
@@ -39,7 +48,7 @@ const isSingle = (request: Request, name: string) => {
  * Runs the `google` strategy of GoogleAuthServiceProvider and passes its completion through: success continues to the
  * handler, a redirect is answered, an error takes the error path, and a failure (no user) is the refusal.
  */
-const authenticate = async (options: { state?: string }, res: Parameters<MiddlewareHandler>[1], next: Next) => {
+const authenticate = async (options: { state?: string }, res: Response, next: Next) => {
   let continued = false;
   const run = await Passport.authenticate("google", options);
   const result = await run(res, (value) => {
@@ -55,6 +64,7 @@ const authenticate = async (options: { state?: string }, res: Parameters<Middlew
  */
 export class GoogleLogin extends Middleware {
   handle: MiddlewareHandler = async (request, res, next) => {
+    if (isHead(request)) return getOnly(res);
     if (!googleConfigured()) return notConfigured();
     // The strategy reads these as a callback from Google
     if (["code", "state", "error"].some((name) => carries(request, name))) return refusal();
@@ -65,9 +75,11 @@ export class GoogleLogin extends Middleware {
   };
 }
 
-/** The callback of a Google sign-in. The browser cookie is cleared on every outcome. */
+/** The callback of a Google sign-in. The browser cookie is cleared on every outcome of a `GET`. */
 export class GoogleAuthentication extends Middleware {
   handle: MiddlewareHandler = async (request, res, next) => {
+    // Before the cookie is cleared: the GET that follows needs it
+    if (isHead(request)) return getOnly(res);
     res.headers.append("Set-Cookie", clearedBrowserCookie);
     res.headers.set("Cache-Control", "no-store");
     if (!googleConfigured()) return notConfigured();

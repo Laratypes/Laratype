@@ -47,6 +47,7 @@ Run `bunx sauf db:init` to create the tables, `google_accounts` and `google_logi
 | `GET /api/google/login` | redirects to Google and sets the `__Host-google_login` cookie |
 | `GET /api/google/callback` | answers `{ user, token }`, like the password login |
 
+- `HEAD` on either route answers 405 with `Allow: GET`: it starts no login and leaves the state and cookie as they are.
 - A callback without a valid, unused, unexpired state from the same browser is refused. A state lasts 10 minutes and only the last login started in a browser can finish.
 - The start route refuses a request that carries `code`, `state` or `error`. The callback needs exactly one `code` and one `state`, and refuses an `error`.
 - An account is identified by Google's issuer and subject. The first sign-in creates a user, and needs a verified email.

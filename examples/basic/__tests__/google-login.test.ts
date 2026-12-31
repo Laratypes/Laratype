@@ -267,6 +267,36 @@ describe("the start route", () => {
   });
 });
 
+describe("a HEAD request", () => {
+  const head = (path: string, cookie?: string) =>
+    example.app.request(path, { method: "HEAD", headers: cookie === undefined ? {} : { cookie } });
+
+  const expectNotAllowed = (response: Response) => {
+    expect(response.status).toBe(405);
+    expect(response.headers.get("allow")).toBe("GET");
+    expect(response.headers.get("location")).toBeNull();
+    expect(response.headers.getSetCookie()).toEqual([]);
+  };
+
+  it("starts no login", async () => {
+    expectNotAllowed(await head("/api/google/login"));
+    expect(await attempts()).toBe(0);
+    await expectNothingHappened();
+  });
+
+  it("leaves a state and its cookie to the GET that follows", async () => {
+    const login = await start();
+    grant("code-1", login.nonce);
+    const query = `?code=code-1&state=${login.state}`;
+
+    expectNotAllowed(await head(`/api/google/callback${query}`, login.cookie));
+    expect(await attempts()).toBe(1);
+    await expectNothingHappened();
+
+    expect((await callback(query, login.cookie)).status).toBe(200);
+  });
+});
+
 describe("the ID token", () => {
   it.each([
     ["a wrong nonce", { nonce: "another" }],
