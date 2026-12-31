@@ -215,7 +215,7 @@ const PARAM_NAME_START = /^[A-Za-z0-9_-]*/;
 /** A param written with its regex in parentheses: the name, the regex text and an optional "?". */
 const PARAM_IN_PARENTHESES = /^:([A-Za-z0-9_-]+)\(([\s\S]*)\)(\??)$/;
 
-/** Names a param must not have: every object reads them as members of its prototype chain. */
+/** Names a param must not have. */
 const RESERVED_PARAM_NAMES: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 const reservedRefusal = (name: string): string =>
   `param ${JSON.stringify(name)}: a param must not be named "__proto__", "constructor" or "prototype"`;

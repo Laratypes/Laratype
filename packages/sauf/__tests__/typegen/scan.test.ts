@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { routePathIssue } from '@laratype/contract';
 import { ScanError, emitApiIndex, emitTypesFile, isTreeFile, scanFiles, scopeWarnings } from '../../src/typegen';
 
 // Scan rules of the contract folder tree (docs/v1/contract.md › Contract folder tree): names and paths only.
@@ -214,5 +215,34 @@ describe('scopeWarnings', () => {
   it('is silent when every scope has a contract below it, however deep', () => {
     expect(scopeWarnings(scanFiles(['_scope.ts', 'admin/_scope.ts', 'admin/a/b.ts'], '/api'))).toEqual([]);
     expect(scopeWarnings(scanFiles([], '/api'))).toEqual([]);
+  });
+});
+
+describe('reserved param folders', () => {
+  const RULE = 'a param must not be named "__proto__", "constructor" or "prototype"';
+
+  it('refuses a reserved name in every param folder form', () => {
+    for (const name of ['__proto__', 'constructor', 'prototype']) {
+      for (const folder of [`[${name}]`, `[[${name}]]`, `[${name}?]`, `[...${name}]`]) {
+        expect(() => scanFiles([`users/${folder}/posts.ts`], '/api'), folder).toThrow(
+          new ScanError(`"users/${folder}": "${folder}" is not a valid param folder: ${RULE}`),
+        );
+      }
+    }
+    // a folder that is not a param may have such a name
+    expect(() => scanFiles(['constructor/prototype.ts'], '/api')).not.toThrow();
+  });
+
+  it('refuses the same names as the route path check of @laratype/contract', () => {
+    for (const name of ['id', 'Constructor', 'toString', 'valueOf', 'hasOwnProperty', 'prototypes', ...Object.getOwnPropertyNames(Object.prototype), '__proto__', 'constructor', 'prototype']) {
+      const refusedByContract = routePathIssue(`/:${name}`)?.includes(RULE) ?? false;
+      let refusedByScan = false;
+      try {
+        scanFiles([`[${name}]/x.ts`], '/api');
+      } catch {
+        refusedByScan = true;
+      }
+      expect(refusedByScan, name).toBe(refusedByContract);
+    }
   });
 });

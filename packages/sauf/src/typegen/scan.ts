@@ -69,6 +69,11 @@ const PARAM = /^\[([A-Za-z_][A-Za-z0-9_]*)\]$/;
 const OPTIONAL_PARAM = /^(?:\[\[([A-Za-z_][A-Za-z0-9_]*)\]\]|\[([A-Za-z_][A-Za-z0-9_]*)\?\])$/;
 const REST_PARAM = /^\[\.\.\.([A-Za-z_][A-Za-z0-9_]*)\]$/;
 const SEGMENT = /^[A-Za-z0-9_-]+$/;
+/**
+ * Names a param folder must not have: the param name rule of `@laratype/contract`, which the scan does not import. A
+ * test compares the two.
+ */
+const RESERVED_PARAM_NAMES: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 
 /** The URL base of the root: `""` or a path that starts with `/` and does not end with `/`. Shared by the scan and config `api.base`. */
 export function checkBase(base: unknown, label: string): asserts base is string {
@@ -128,6 +133,13 @@ const paramFolderError = (folder: string, dir: string): ScanError => {
 /** `users` → name `users`, URL `/users`; `[user]` → no name, URL `/:user`. */
 const folderSegment = (folder: string, dir: string): Segment => {
   if (folder.startsWith("[")) {
+    const optional = OPTIONAL_PARAM.exec(folder);
+    const named = PARAM.exec(folder)?.[1] ?? optional?.[1] ?? optional?.[2] ?? REST_PARAM.exec(folder)?.[1];
+    if (named !== undefined && RESERVED_PARAM_NAMES.has(named)) {
+      throw new ScanError(
+        `${quote(dir)}: ${quote(folder)} is not a valid param folder: a param must not be named "__proto__", "constructor" or "prototype"`,
+      );
+    }
     const param = PARAM.exec(folder);
     if (!param) throw paramFolderError(folder, dir);
     return { name: undefined, url: `/:${param[1]}` };
