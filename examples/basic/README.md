@@ -8,7 +8,7 @@ The example uses the v1 project layout (`docs/v1/overview.md` › Project struct
 
 The DB-backed routes (`POST /api/register`, `POST /api/admin/register`, `POST /api/login`, `POST /api/login/manual`, `POST /api/admin/login`, `GET /api/admin/admins/:admin`, `GET /api/google/login`, `GET /api/google/callback`) connect to MySQL (`DB_HOST`, `DB_PORT`, `DB_USERNAME`, `DB_PASSWORD`, `DB_DATABASE`; defaults `localhost:3306`, `root`, no password, database `test`, in `app/config/config.ts`). Google sign-in reads `AUTH_GOOGLE_CLIENT_ID`, `AUTH_GOOGLE_CLIENT_SECRET` and `AUTH_GOOGLE_CALLBACK_URL` (see [Google sign-in](#google-sign-in)). Set them in your environment or an `.env` file in `examples/basic`. Google sign-in is skipped when the client id or secret is missing only in an explicit non-production environment: `sauf dev` (`__PROD__ === false`), or `development`/`test` in `NODE_ENV` or `APP_ENV`. A `production` in either variable wins and requires them, and any other value (`local`, `staging`, unset) alone is treated as production and fails the boot until the credentials are set.
 
-`GET /api/users` and `POST /api/users` use the in-memory `UserService` and are **behind the contract's auth capability**: send a bearer token. The 0.5 signup/login routes stay DB-backed, so they need MySQL for a successful sign-in. `/api/users` is a demo store, not a database: it starts empty on each boot, has no size limit, and is reachable only by an authenticated caller.
+`GET /api/users` and `POST /api/users` use the in-memory `UserService` and are **behind the contract's auth capability**: send a bearer token. The signup and login routes are contracts too; they stay DB-backed, so they need MySQL for a successful sign-in. `/api/users` is a demo store, not a database: it starts empty on each boot, has no size limit, and is reachable only by an authenticated caller.
 
 Then start the example:
 ```
@@ -49,7 +49,7 @@ Run `bunx sauf db:init` to create the tables, `google_accounts` and `google_logi
 | `GET /api/google/login` | redirects to Google and sets the `__Host-google_login` cookie |
 | `GET /api/google/callback` | answers `{ user, token }`, like the password login |
 
-- `HEAD` on either route answers 405 with `Allow: GET`: it starts no login and leaves the state and cookie as they are.
+- `HEAD` on either route answers 405 with `Allow: GET`: it starts no login and leaves the state and cookie as they are. It counts against the route's 5 requests a minute, so a request over that limit gets 429.
 - A callback without a valid, unused, unexpired state from the same browser is refused. A state lasts 10 minutes and only the last login started in a browser can finish.
 - The start route refuses a request that carries `code`, `state` or `error`. The callback needs exactly one `code` and one `state`, and refuses an `error`.
 - An account is identified by Google's issuer and subject. The first sign-in creates a user, and needs a verified email.
