@@ -3,7 +3,7 @@
  * import `virtual:laratype/di` to `@laratype/core`.
  */
 import type { Plugin } from 'vite';
-import { isTransformable, normalize } from './files';
+import { isAppFile, normalize } from './files';
 import { DI_VIRTUAL_ID, transformDi, type DiTransformOptions } from './transform';
 
 export const DI_PLUGIN_NAME = 'laratype:di';
@@ -19,11 +19,8 @@ export function laratypeDi(options: DiTransformOptions = {}): Plugin {
    * App files only: under the Vite root and outside `node_modules`. Framework sources are skipped too
    * (in the monorepo `sauf dev` loads them from each package's `src`), so `@laratype/core` never imports itself.
    */
-  const isAppFile = (id: string) => {
-    if (id.startsWith('\0') || id.startsWith('virtual:')) return false;
-    const file = normalize(id.replace(queryRE, ''));
-    return isTransformable(file) && file.startsWith(`${root}/`);
-  };
+  const isAppModule = (id: string) =>
+    !id.startsWith('\0') && !id.startsWith('virtual:') && isAppFile(root, id.replace(queryRE, ''));
 
   return {
     name: DI_PLUGIN_NAME,
@@ -41,7 +38,7 @@ export function laratypeDi(options: DiTransformOptions = {}): Plugin {
       return kernel ? this.resolve(DI_RUNTIME_ID, kernel.id, { ...resolveOptions, skipSelf: true }) : null;
     },
     transform(code, id) {
-      if (!isAppFile(id)) return null;
+      if (!isAppModule(id)) return null;
       const result = transformDi(code, id, options);
       // Vite composes this map with the SWC plugin's.
       return result && { code: result.code, map: result.map };

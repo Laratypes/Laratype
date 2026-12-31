@@ -1,5 +1,4 @@
-import { __laratype_deps } from "virtual:laratype/di";
-import { Container, getDeps, assertEqual, assertThrows } from 'virtual:laratype/di';
+import { __laratype_deps } from "virtual:laratype/di";import { Container, getDeps, assertEqual, assertThrows } from 'virtual:laratype/di';
 import type { Cache } from './types.js';
 import { type Real as RealType, Real } from './types.js';
 
@@ -23,13 +22,11 @@ export class Mixed {
     public either: Real | undefined,
     public union: Real | string,
   ) {}
-}
-__laratype_deps(Mixed, [() => Real, { unresolved: "string", index: 1 }, { unresolved: "LocalIface", index: 2 }, { unresolved: "Alias", index: 3 }, { unresolved: "Cache", index: 4 }, { unresolved: "RealType", index: 5 }, { unresolved: "Mode", index: 6 }, { unresolved: "Date", index: 7 }, { unresolved: "Map<string, number>", index: 8 }, () => Real, { unresolved: "Real | string", index: 10 }], { params: ["real","name","local","alias","cache","realType","mode","date","map","either","union"], optional: [9] });
+};__laratype_deps(Mixed, [() => Real, { unresolved: "string", index: 1 }, { unresolved: "LocalIface", index: 2 }, { unresolved: "Alias", index: 3 }, { unresolved: "Cache", index: 4 }, { unresolved: "RealType", index: 5 }, { unresolved: "Mode", index: 6 }, { unresolved: "Date", index: 7 }, { unresolved: "Map<string, number>", index: 8 }, () => Real, { unresolved: "Real | string", index: 10 }], { params: ["real","name","local","alias","cache","realType","mode","date","map","either","union"], optional: [9] });
 
 export class OptionalPrimitive {
   constructor(public real: Real, public label?: string) {}
-}
-__laratype_deps(OptionalPrimitive, [() => Real, { unresolved: "string", index: 1 }], { params: ["real","label"], optional: [1] });
+};__laratype_deps(OptionalPrimitive, [() => Real, { unresolved: "string", index: 1 }], { params: ["real","label"], optional: [1] });
 
 const entry = getDeps(Mixed)!.entry;
 assertEqual(entry.slots.length, 11, 'no param is skipped');

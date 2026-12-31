@@ -1,5 +1,4 @@
-import { __laratype_deps } from "virtual:laratype/di";
-import { Container, getDeps, assertEqual } from 'virtual:laratype/di';
+import { __laratype_deps } from "virtual:laratype/di";import { Container, getDeps, assertEqual } from 'virtual:laratype/di';
 import * as ns from './ns.js';
 
 export class Dep {}
@@ -7,21 +6,18 @@ export class Dep {}
 export namespace Services {
   export class InNamespace {
     constructor(public dep: Dep, public mailer: ns.Mailer) {}
-  }
-__laratype_deps(InNamespace, [() => Dep, () => ns.Mailer], { params: ["dep","mailer"] });
+  };__laratype_deps(InNamespace, [() => Dep, () => ns.Mailer], { params: ["dep","mailer"] });
 }
 
 export function make<T>(Dep: number) {
   class Local {}
   class UsesLocal {
     constructor(public local: Local, public generic: T) {}
-  }
-__laratype_deps(UsesLocal, [() => Local, { unresolved: "T", index: 1 }], { params: ["local","generic"] });
+  };__laratype_deps(UsesLocal, [() => Local, { unresolved: "T", index: 1 }], { params: ["local","generic"] });
   // The param `Dep` shadows the class at runtime, so the slot must stay unresolved.
   class Shadowed {
     constructor(public dep: Dep) {}
-  }
-__laratype_deps(Shadowed, [{ unresolved: "Dep", index: 0 }], { params: ["dep"] });
+  };__laratype_deps(Shadowed, [{ unresolved: "Dep", index: 0 }], { params: ["dep"] });
   return { UsesLocal, Shadowed, Local };
 }
 

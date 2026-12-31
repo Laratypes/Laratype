@@ -5,11 +5,9 @@ import { resolve } from "node:path";
 import { importRootCommands, importRouteConsoleCommands, type EntryLoader } from "../utils";
 import { slash } from "../typegen/sync";
 import Transpile from "../utils/transplie";
-import { RollupPluginSwc } from "../utils/plugin";
-import { laratypeDi } from "../di/plugin";
-import { laratypeApi } from "../typegen/plugin";
+import { laratypePlugins } from "../plugins";
 import { MANIFEST_DIRS, ManifestScanError, scanManifest, type ScannedEntry } from "../manifest";
-import { MANIFEST_PLUGIN_NAME, laratypeManifest, primeManifest } from "../manifest/plugin";
+import { MANIFEST_PLUGIN_NAME, primeManifest } from "../manifest/plugin";
 import { applyAppManifest } from "../manifest/load";
 import Command, { assertCommandNameFree } from "../utils/command";
 import "../utils/banner"
@@ -55,7 +53,8 @@ export class CommandManager {
       loggerWarn(msg, options)
     }
 
-    const manifestPlugin = laratypeManifest();
+    const plugins = laratypePlugins();
+    const manifestPlugin = plugins.find((plugin) => plugin.name === MANIFEST_PLUGIN_NAME)!;
 
     const transpiler = new Transpile({
       // appType: 'custom',
@@ -69,32 +68,7 @@ export class CommandManager {
         ],
       },
       esbuild: false,
-      plugins: [
-        // `virtual:laratype/app`: the app's providers, configs, routes, commands, models... found at load time
-        manifestPlugin,
-        // Before SWC: the DI transform reads the TypeScript param types SWC erases.
-        laratypeDi(),
-        // `$api`: the generated contract tree, scanned the first time the app imports it.
-        laratypeApi(),
-        RollupPluginSwc({
-          sourceMaps: true,
-          module: {
-            type: 'es6',
-          },
-          jsc: {
-            target: 'es2022',
-            parser: {
-              syntax: 'typescript',
-              decorators: true,
-              tsx: false,
-            },
-            transform: {
-              legacyDecorator: true,
-              decoratorMetadata: true,
-            },
-          },
-        })
-      ]
+      plugins,
     });
 
     const runner = await transpiler.init();

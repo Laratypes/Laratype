@@ -1,5 +1,4 @@
-import { __laratype_deps } from "virtual:laratype/di";
-import { Container, DiError, Inject, Inject as Use, Injectable, depsRegistry } from '@laratype/core';
+import { __laratype_deps } from "virtual:laratype/di";import { Container, DiError, Inject, Inject as Use, Injectable, depsRegistry } from '@laratype/core';
 import type { Mailer } from './tokens.js';
 import { APP_NAME, MAILER } from './tokens.js';
 
@@ -19,22 +18,19 @@ export class Notifier {
   notify() {
     return this.mailer.send(this.appName);
   }
-}
-__laratype_deps(Notifier, [() => MAILER, () => APP_NAME, () => Clock], { params: ["mailer","appName","clock"] });
+};__laratype_deps(Notifier, [() => MAILER, () => APP_NAME, () => Clock], { params: ["mailer","appName","clock"] });
 
 @Injectable()
 export class Job {
   constructor(public notifier: Notifier) {}
-}
-__laratype_deps(Job, [() => Notifier], { params: ["notifier"] });
+};__laratype_deps(Job, [() => Notifier], { params: ["notifier"] });
 
 // Wrapper decorators are invisible to the build transform: the runtime @Inject record supplies the token.
 const InjectMailer = () => Inject(MAILER);
 
 export class Digest {
   constructor(@InjectMailer() public mailer: Mailer) {}
-}
-__laratype_deps(Digest, [{ unresolved: "Mailer", index: 0 }], { params: ["mailer"] });
+};__laratype_deps(Digest, [{ unresolved: "Mailer", index: 0 }], { params: ["mailer"] });
 
 class ConsoleMailer implements Mailer {
   send(to: string) {
@@ -44,8 +40,7 @@ class ConsoleMailer implements Mailer {
 
 export class Conflicting {
   constructor(@InjectMailer() public mailer: ConsoleMailer) {}
-}
-__laratype_deps(Conflicting, [() => ConsoleMailer], { params: ["mailer"] });
+};__laratype_deps(Conflicting, [() => ConsoleMailer], { params: ["mailer"] });
 
 const mailer: Mailer = { send: (to) => `sent:${to}` };
 const c = new Container({ deps: depsRegistry }).instance(MAILER, mailer).instance(APP_NAME, 'laratype');

@@ -1,5 +1,4 @@
-import { __laratype_deps as __laratype_deps_2 } from "virtual:laratype/di";
-import { Container, hasOwnDeps, assertEqual } from 'virtual:laratype/di';
+import { __laratype_deps as __laratype_deps_2 } from "virtual:laratype/di";import { Container, hasOwnDeps, assertEqual } from 'virtual:laratype/di';
 
 // User code may use any names, including the transform's internals: the emitted helper is aliased if needed.
 function bind<T>(value: T) {
@@ -12,8 +11,7 @@ class Dep {}
 
 export class Svc {
   constructor(public dep: Dep) {}
-}
-__laratype_deps_2(Svc, [() => Dep], { params: ["dep"] });
+};__laratype_deps_2(Svc, [() => Dep], { params: ["dep"] });
 
 export const Expr = bind(__laratype_deps_2(class {
   constructor(public dep: Dep) {}

@@ -1,5 +1,4 @@
-import { __laratype_deps } from "virtual:laratype/di";
-import { getDeps, assertEqual } from 'virtual:laratype/di';
+import { __laratype_deps } from "virtual:laratype/di";import { getDeps, assertEqual } from 'virtual:laratype/di';
 
 export class Dep {}
 
@@ -12,8 +11,7 @@ export function build() {
   }
   class Service {
     constructor(public dep: Dep) {}
-  }
-__laratype_deps(Service, [{ unresolved: "Dep", index: 0 }], { params: ["dep"] });
+  };__laratype_deps(Service, [{ unresolved: "Dep", index: 0 }], { params: ["dep"] });
   return Service;
 }
 

@@ -1,5 +1,4 @@
-import { __laratype_deps } from "virtual:laratype/di";
-import { Container, assertEqual } from 'virtual:laratype/di';
+import { __laratype_deps } from "virtual:laratype/di";import { Container, assertEqual } from 'virtual:laratype/di';
 
 class Dep {}
 const identity = <T>(x: T) => x;

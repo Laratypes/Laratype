@@ -16,7 +16,8 @@ export function RollupPluginSwc(options: Options): Plugin {
     ...options,
   };
 
-  const filter = createFilter(/\.(tsx?|jsx)$/, /\.js$/);
+  // `.mts` and `.cts` included: with esbuild off they would reach Node untransformed
+  const filter = createFilter(/\.(?:[cm]?ts|[jt]sx)$/, /\.js$/);
 
   return {
     name: 'rollup-plugin-swc',
@@ -44,6 +45,11 @@ export function RollupPluginSwc(options: Options): Plugin {
         const result = await swc.transform(code, {
           ...config,
           filename: id,
+          jsc: {
+            ...config.jsc,
+            // `.tsx` and `.jsx` need `tsx: true`; `.ts`, `.mts` and `.cts` keep angle-bracket assertions
+            parser: { syntax: 'typescript', decorators: true, tsx: /\.[jt]sx$/.test(cleanUrl(id)) },
+          },
         });
         return {
           code: result.code,

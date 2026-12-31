@@ -12,6 +12,7 @@ import { dirname, join, posix, relative, resolve } from "path";
 import type * as TS from "typescript";
 import { emitManifest, MANIFEST_FILE, scanManifest, type ScannedEntry } from "../manifest";
 import { slash } from "../typegen/sync";
+import { compileDiOutputs, writeDiOutputs } from "../utils/build/di";
 import { loadTypeScript } from "../typegen";
 
 /** `typescript` for `sauf build` only (an optional peer of sauf): app boot and `sauf dev` never pull it in. */
@@ -81,19 +82,14 @@ function emitRoot(ts: typeof TS, parsed: TS.ParsedCommandLine, configFile: strin
 }
 
 /**
- * Writes `<distDir>/app.manifest.js`: the app manifest of the sources, each pointing at the file tsc emitted for it, as
- * TypeScript computes it from `tsconfig` (`getOutputFileNames`: outDir and rootDir, whatever the layout) and the root
- * tsc mirrors (`emitRoot`). The build needs an `outDir`: the manifest points into the emitted tree and `tsc-alias` runs
- * after it, so a config without one fails before anything is written. A config error fails, except an option or value
- * the loaded `typescript` does not know (`UNKNOWN_CONFIG_OPTION`, a warning); a warning diagnostic is a warning too.
- * An empty program (an `include` that matches nothing) is an error: the manifest would be empty. A source that is not
- * in the build program (excluded, such as test-only factories) is left out and returned in `omitted`; one in the
- * program whose output file is missing is an error. `appDir` records where `app/` is emitted, for `getAppPath()`.
- * Replaced by the bundle step of B4 (#128).
+ * The build tsconfig, parsed once, with the root tsc mirrors (`emitRoot`). The build needs an `outDir`: the manifest
+ * points into the emitted tree and `tsc-alias` runs after it, so a config without one fails before anything is written.
+ * A config error fails, except an option or value the loaded `typescript` does not know (`UNKNOWN_CONFIG_OPTION`, a
+ * warning); a warning diagnostic is a warning too. A program without a source file (an `include` that matches nothing)
+ * is an error: the manifest would be empty.
  */
-export function writeDistManifest(ts: typeof TS, projectDir: string, tsconfig = "tsconfig.build.json", distDir = "dist") {
+export function readBuildConfig(ts: typeof TS, projectDir: string, tsconfig = "tsconfig.build.json") {
   const configFile = resolve(projectDir, tsconfig);
-  const dist = resolve(projectDir, distDir);
   const message = (diagnostic: TS.Diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n");
   const parsed = ts.getParsedCommandLineOfConfigFile(configFile, {}, {
     ...ts.sys,
@@ -112,7 +108,7 @@ export function writeDistManifest(ts: typeof TS, projectDir: string, tsconfig = 
   if (errors.length) {
     throw new Error(`sauf build: ${tsconfig}: ${errors.map(message).join("; ")}`);
   }
-  // Before the manifest or any entry file is written: tsc-alias runs after them and needs the emitted tree
+  // Before anything is written: tsc-alias runs after the manifest and the entry files and needs the emitted tree
   if (!parsed.options.outDir) {
     throw new Error(`sauf build: ${tsconfig}: outDir is required (the tsc-alias step after the manifest needs the emitted tree)`);
   }
@@ -120,11 +116,29 @@ export function writeDistManifest(ts: typeof TS, projectDir: string, tsconfig = 
   if (!sources.length) {
     throw new Error(`sauf build: ${tsconfig} has no source file to build (its "include": ${includeOf(parsed)})`);
   }
+  const root = emitRoot(ts, parsed, configFile, !ts.sys.useCaseSensitiveFileNames);
+  return { parsed, root };
+}
+
+/**
+ * Writes `<distDir>/app.manifest.js`: the app manifest of the sources, each pointing at the file tsc emitted for it, as
+ * TypeScript computes it from the build tsconfig (`getOutputFileNames`: outDir and rootDir, whatever the layout) and the
+ * root tsc mirrors (`readBuildConfig`). A source that is not in the build program (excluded, such as test-only
+ * factories) is left out and returned in `omitted`; one in the program whose output file is missing is an error.
+ * `appDir` records where `app/` is emitted, for `getAppPath()`. Replaced by the bundle step of B4 (#128).
+ */
+export function writeDistManifest(
+  ts: typeof TS,
+  projectDir: string,
+  tsconfig = "tsconfig.build.json",
+  distDir = "dist",
+  config = readBuildConfig(ts, projectDir, tsconfig),
+) {
+  const { parsed, root } = config;
+  const dist = resolve(projectDir, distDir);
   const ignoreCase = !ts.sys.useCaseSensitiveFileNames;
   const key = (file: string) => (ignoreCase ? slash(resolve(file)).toLowerCase() : slash(resolve(file)));
   const program = new Set(parsed.fileNames.map(key));
-
-  const root = emitRoot(ts, parsed, configFile, ignoreCase);
   const emit = { ...parsed, options: { ...parsed.options, rootDir: root } };
   const app = resolve(projectDir, "app");
   const appDir = posix.relative(slash(dist), slash(resolve(parsed.options.outDir!, relative(root, app))));
@@ -212,30 +226,40 @@ export default class LaratypeBuildCommand extends Command {
     const manifestFile = getProjectPath(`dist/${MANIFEST_FILE}`, false);
     rmSync(manifestFile, { force: true });
     const ts = await loadBuildTypeScript();
-    const { file, omitted } = writeDistManifest(ts, getProjectPath('', false));
+    const projectDir = getProjectPath('', false);
+    const config = readBuildConfig(ts, projectDir);
+    // Every file is compiled before one is written; a failure from here on leaves no manifest, so nothing starts
+    writeDiOutputs(compileDiOutputs(ts, { projectDir, parsed: config.parsed, rootDir: config.root }));
+    const { file, omitted } = writeDistManifest(ts, projectDir, undefined, undefined, config);
     warnOmitted(omitted);
     Console.info(`Generated ${file}`);
 
-    const targets = {
-      [resolvePathSync('sauf/resources/app/cli.js')]: getProjectPath('dist/cli.js', false),
-      [resolvePathSync('sauf/resources/app/adapters/node/index.js')]: getProjectPath('dist/index.js', false),
+    try {
+      const targets = {
+        [resolvePathSync('sauf/resources/app/cli.js')]: getProjectPath('dist/cli.js', false),
+        [resolvePathSync('sauf/resources/app/adapters/node/index.js')]: getProjectPath('dist/index.js', false),
+      }
+
+      for (const sourceFile in targets) {
+        const targetFile = targets[sourceFile];
+        cpSync(
+          sourceFile,
+          targetFile,
+        );
+
+        Console.info(`Generated ${targetFile}`);
+      }
+
+      await replaceTscAliasPaths({
+        configFile: getProjectPath('tsconfig.build.json', false),
+        resolveFullPaths: true,
+        resolveFullExtension: '.js',
+      })
+    } catch (error) {
+      // Entry files or paths are half done: without the manifest the app does not start on them
+      rmSync(manifestFile, { force: true });
+      throw error;
     }
-
-    for (const sourceFile in targets) {
-      const targetFile = targets[sourceFile];
-      cpSync(
-        sourceFile,
-        targetFile,
-      );
-
-      Console.info(`Generated ${targetFile}`);
-    }
-
-    await replaceTscAliasPaths({
-      configFile: getProjectPath('tsconfig.build.json', false),
-      resolveFullPaths: true,
-      resolveFullExtension: '.js',
-    })
 
     const endTime = performance.now();
 

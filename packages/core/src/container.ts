@@ -399,15 +399,14 @@ const leadingConstructorParamCount = (cls: Function): number | undefined => {
 }
 
 /**
- * `Cannot autowire` hints (di.md › Resolution errors with fix hints). Production `sauf build` runs no laratype:di
- * transform yet (B2 #126, B4 #128), so only a factory binding can add the class. In dev both fixes exist, and the
- * factory comes first because the plugin only reaches app code under the Vite root: a class outside the app (a
+ * `Cannot autowire` hints (di.md › Resolution errors with fix hints). The factory comes first because the DI
+ * transform (`sauf dev` and `sauf build`) only reaches app code under the project root: a class outside the app (a
  * third-party class) can only be bound.
  */
 const NO_METADATA_DEV_HINT = ' Fix: bind it with a factory in a service provider `register()` of the app container'
   + ' (the only fix for a class outside the app, such as a third-party class); for app code, the laratype:di plugin compiles it under `sauf dev`.'
 const NO_METADATA_PRODUCTION_HINT = ' Fix: bind it with a factory in a service provider `register()` of the app container;'
-  + ' a production `sauf build` does not run the laratype:di plugin yet, so it cannot add the metadata.'
+  + ' `sauf build` adds the metadata to app classes only, after `tsc`.'
 
 /** `DiError` messages with fix hints (D5a). The first sentence of each is the D1 base message. */
 const errors = {

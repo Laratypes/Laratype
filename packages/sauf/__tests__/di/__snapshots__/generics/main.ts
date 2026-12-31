@@ -1,5 +1,4 @@
-import { __laratype_deps } from "virtual:laratype/di";
-import { Container, assertEqual } from 'virtual:laratype/di';
+import { __laratype_deps } from "virtual:laratype/di";import { Container, assertEqual } from 'virtual:laratype/di';
 
 class User {}
 class Post {}
@@ -9,8 +8,7 @@ export class Repo<T> {
 
 export class Feed {
   constructor(public users: Repo<User>, public posts: Repo<Post>) {}
-}
-__laratype_deps(Feed, [() => Repo, () => Repo], { params: ["users","posts"] });
+};__laratype_deps(Feed, [() => Repo, () => Repo], { params: ["users","posts"] });
 
 const feed = new Container().resolve<Feed>(Feed);
 assertEqual(feed.users instanceof Repo, true, 'Repo<User> -> Repo');

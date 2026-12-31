@@ -9,6 +9,7 @@ import {
   emitManifest, emitManifestError, inManifestDirs, isManifestFile, laratypeManifest, MANIFEST_DIRS, MANIFEST_ID,
   ManifestScanError, scanManifest, useAppManifest, type ScannedManifest,
 } from '../../src/manifest';
+import { isManifestScanUnchanged } from '../../src/manifest/scan';
 import { importRootCommands, importRouteConsoleCommands } from '../../src/utils';
 import { shouldRestart } from '../../src/utils/restarter';
 
@@ -248,6 +249,34 @@ describe('symlinks', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+describe('a cached scan and a symlink that moved', () => {
+  // #472 follow-up: the listing still says "link", so only resolving it tells that it left the project
+  const retarget = (path: string, target: string) => {
+    rmSync(path, { recursive: true, force: true });
+    symlinkSync(target, path, 'junction');
+  };
+
+  it.each([
+    ['an entry in a scanned folder', 'app/database/seeders/Shared'],
+    ['a scanned folder itself', 'app/models'],
+  ])('is not reused once %s resolves outside the project', (_, linkPath) => {
+    const dir = mkdtempSync(join(tmp, 'moved link '));
+    const outside = mkdtempSync(join(tmp, 'moved-outside-'));
+    write(dir, 'shared/Thing.ts');
+    write(outside, 'Thing.ts');
+    write(dir, 'app/database/seeders/DatabaseSeeder.ts');
+    try {
+      symlinkSync(join(dir, 'shared'), join(dir, linkPath), 'junction');
+    } catch {
+      return;
+    }
+    const scan = scanManifest(dir);
+    expect(isManifestScanUnchanged(scan)).toBe(true);
+    retarget(join(dir, linkPath), outside);
+    expect(isManifestScanUnchanged(scan)).toBe(false);
   });
 });
 

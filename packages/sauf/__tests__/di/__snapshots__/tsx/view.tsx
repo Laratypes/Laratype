@@ -1,5 +1,4 @@
-import { __laratype_deps } from "virtual:laratype/di";
-import { Clock } from './main.js';
+import { __laratype_deps } from "virtual:laratype/di";import { Clock } from './main.js';
 
 export const h = (tag: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => ({ tag, props, children });
 
@@ -10,5 +9,4 @@ export class Page {
   render() {
     return <Badge value={this.clock.now()} />;
   }
-}
-__laratype_deps(Page, [() => Clock], { params: ["clock"] });
+};__laratype_deps(Page, [() => Clock], { params: ["clock"] });

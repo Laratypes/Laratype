@@ -66,8 +66,8 @@ const applicableDeps = (cls: Function, owner: Function, entry: DepsEntry): { own
  * only ever uses its own params, and a class without one inherits the nearest ancestor's.
  *
  * An inherited entry only stands for `cls` when `cls` declares no more constructor params than the
- * entry has slots. A class with its own, untransformed constructor (`sauf build` runs no transform
- * yet) resolves to no entry, so the container fails closed with `Cannot autowire` instead of
+ * entry has slots. A class with its own, untransformed constructor (outside the app, so no
+ * transform saw it) resolves to no entry, so the container fails closed with `Cannot autowire` instead of
  * building the subclass with the ancestor's arguments.
  */
 export function getDeps(cls: Function): { owner: Function, entry: DepsEntry } | undefined {
