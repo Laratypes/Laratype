@@ -313,8 +313,9 @@ const resolveNativeResponse = (ctx: Context, response: globalThis.Response, rout
     headers,
   });
   // A statusText in a lightweight Response's init is not in its cache, and reading it would materialize the Response:
-  // a put-back drops it (the Node adapter never writes one)
-  if (status >= 500) {
+  // a put-back drops it (the Node adapter never writes one). After a thrown error this is that error's answer, not a
+  // returned 5xx: recording it would cancel the stream being sent
+  if (status >= 500 && !ctx.error) {
     returnedAnswers.set(ctx, { status, statusText: cache ? undefined : response.statusText, headers: new Headers(headers), body });
   }
   return sent;

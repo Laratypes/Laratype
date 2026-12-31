@@ -289,6 +289,61 @@ describe("the headers of a put-back 5xx", () => {
   });
 });
 
+describe("a native 5xx built to answer a thrown error", () => {
+  const sources = [["lightweight", () => Response], ["native", () => NativeResponse]] as const;
+
+  /** The status and body a client reads over HTTP, `complete` false for a failed transfer */
+  const read = async (app: Hono) => {
+    const server = listen({ fetch: app.fetch, port: 0 });
+    await new Promise((resolve) => server.once("listening", resolve));
+    try {
+      return await new Promise<{ status?: number, complete: boolean, body: string }>((resolve) => {
+        const request = httpRequest({ host: "127.0.0.1", port: (server.address() as AddressInfo).port, path: "/target" }, (res) => {
+          let body = "";
+          res.on("data", (chunk) => { body += chunk; });
+          res.on("error", () => {});
+          res.on("close", () => resolve({ status: res.statusCode, complete: res.complete, body }));
+        });
+        request.on("error", () => resolve({ complete: false, body: "" }));
+        request.end();
+      });
+    }
+    finally {
+      server.close();
+    }
+  };
+
+  const errorAnswer = (c: Context, Source: typeof Response) => {
+    let sent = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        if (sent++ < 3) controller.enqueue(new TextEncoder().encode("part;"));
+        else controller.close();
+      },
+    });
+    return ResponseKernel.resolveResponse(c, new Source(stream, { status: 503 })) as Response;
+  };
+
+  const whole = { status: 503, complete: true, body: "part;part;part;" };
+  const failing = () => {
+    throw new Error("handler failed");
+  };
+
+  it.each(sources)("is sent whole from a middleware that reads c.error (%s)", async (_label, source) => {
+    const app = serve(bootApp((c) => {
+      if (c.error) c.res = errorAnswer(c, source());
+    }), failing);
+    expect(await read(app)).toEqual(whole);
+  });
+
+  it.each(sources)("is sent whole from an app.onError override (%s)", async (_label, source) => {
+    const app = serve(bootApp(), failing);
+    app.onError((_error, c) => errorAnswer(c, source()));
+    expect(await read(app)).toEqual(whole);
+  });
+});
+
 describe("a thrown error after a returned 5xx", () => {
   it.each([
     ["as it is", () => {}],
