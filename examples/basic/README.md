@@ -98,6 +98,9 @@ bun run start          # node ./dist/index.js
 bun run saufx -- route:list   # the sauf CLI of the build (node ./dist/cli.js)
 ```
 
+A controller with constructor dependencies (`GreetingController`, `UserController`) does not work in the production
+build yet ([#126](https://github.com/Laratypes/Laratype/issues/126)): its routes that reach it answer 500. `sauf dev` runs them.
+
 Tests, at the repo root (`bun run test --run` runs them with the rest):
 ```
 bunx vitest run --project examples
