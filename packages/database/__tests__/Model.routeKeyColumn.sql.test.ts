@@ -2,7 +2,7 @@
 // resolve it, over real TypeORM metadata
 import "reflect-metadata";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { Column, DataSource, Entity, EntityPropertyNotFoundError, PrimaryColumn } from "typeorm";
+import { Column, DataSource, Entity, EntityPropertyNotFoundError, EntitySchema, JoinColumn, ManyToOne, PrimaryColumn } from "typeorm";
 import Model from "../src/eloquent/Model";
 import ModelError from "../src/exceptions/ModelError";
 
@@ -43,6 +43,28 @@ class NullName extends Model {
   @PrimaryColumn({ type: Number }) id!: number;
 }
 
+@Entity("account")
+class Account extends Model {
+  @PrimaryColumn({ type: Number }) id!: number;
+}
+
+@Entity("join_key")
+class JoinKey extends Model {
+  @PrimaryColumn({ type: Number }) userId!: number;
+  @ManyToOne(() => Account) @JoinColumn({ name: "userId" }) user!: Account;
+}
+
+@Entity("join_override")
+class JoinOverride extends Model {
+  static override get primaryKey(): string {
+    return "userId";
+  }
+  @PrimaryColumn({ type: Number }) id!: number;
+  @Column({ type: Number }) userId!: number;
+  @ManyToOne(() => Account) @JoinColumn({ name: "userId" }) user!: Account;
+}
+
+let found = false;
 const queries: { sql: string; parameters: unknown[] }[] = [];
 const runner = {
   isTransactionActive: false,
@@ -50,12 +72,14 @@ const runner = {
   release: async () => {},
   query: async (sql: string, parameters: unknown[] = [], structured = false) => {
     queries.push({ sql, parameters });
-    return structured ? { records: [], raw: [], affected: 0 } : [];
+    const row = Object.fromEntries([...sql.matchAll(/AS `(\w+)`/g)].map((match) => [match[1], 7]));
+    const records = found ? [row] : [];
+    return structured ? { records, raw: records, affected: 0 } : records;
   },
 };
 
 beforeAll(async () => {
-  const entities = [EmbeddedOnly, BesideId, Composite, Override, NullName];
+  const entities = [EmbeddedOnly, BesideId, Composite, Override, NullName, Account, JoinKey, JoinOverride];
   const dataSource = new DataSource({ type: "mysql", host: "localhost", username: "x", database: "x", entities, synchronize: false });
   await (dataSource as unknown as { buildMetadatas(): Promise<void> }).buildMetadatas();
   (dataSource as unknown as { createQueryRunner: () => unknown }).createQueryRunner = () => runner;
@@ -65,6 +89,7 @@ beforeAll(async () => {
 beforeEach(() => {
   queries.length = 0;
   Override.keyName = "id";
+  found = false;
 });
 
 describe("Model.findByRouteKey() without routeKeyName", () => {
@@ -126,5 +151,45 @@ describe("Model.getRouteKey() without routeKeyName", () => {
 
   it("refuses a composite model", () => {
     expect(() => Object.assign(new Composite(), { id: 7, tenantId: "a" }).getRouteKey()).toThrow(ModelError);
+  });
+});
+
+describe.each([
+  ["a primary key that is a declared join column", JoinKey],
+  ["a primaryKey override naming a declared join column", JoinOverride],
+])("the default route key of %s", (_case, model) => {
+  const where = () => queries.at(-1)?.sql.split(" WHERE ")[1];
+
+  it("filters as find() does, on a hit and a miss", async () => {
+    await model.find(7);
+    const built = where();
+    expect(await model.findByRouteKey("7")).toBeNull();
+    expect(where()).toBe(built);
+    expect(queries.at(-1)?.parameters).toEqual([7]);
+    found = true;
+    expect(await model.findByRouteKey("7")).toBeInstanceOf(model);
+  });
+
+  it.each(["", "07", "7.0", "a", "__proto__", "x".repeat(10_000), "\uD800", "7\u0000"])("answers malformed key %# as a miss before any query", async (key) => {
+    expect(await model.findByRouteKey(key)).toBeNull();
+    expect(queries).toEqual([]);
+  });
+
+  it("reads the scalar property in getRouteKey()", () => {
+    expect(Object.assign(new model(), { userId: 7 }).getRouteKey()).toBe(7);
+    expect(() => new model().getRouteKey()).toThrow(/no route key "userId" loaded/);
+  });
+});
+
+// Why the route key needs no refusal of its own for it: such a model never gets metadata
+describe("a primary key that is only a relation", () => {
+  it("is refused by TypeORM when the DataSource builds", async () => {
+    const entity = new EntitySchema({
+      name: "RelationKey",
+      columns: {},
+      relations: { user: { type: "many-to-one", target: () => Account, primary: true } },
+    });
+    const dataSource = new DataSource({ type: "mysql", host: "localhost", username: "x", database: "x", entities: [Account, entity] });
+    await expect((dataSource as unknown as { buildMetadatas(): Promise<void> }).buildMetadatas()).rejects.toThrow(/RelationKey#user/);
   });
 });

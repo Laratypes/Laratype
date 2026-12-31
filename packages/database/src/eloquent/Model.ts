@@ -375,9 +375,9 @@ const rawParameterNames = (parameters: unknown): string[] =>
   parameters !== null && typeof parameters === "object" ? Object.getOwnPropertyNames(parameters) : [];
 
 /**
- * The column the route key reads. A `routeKeyName` names an own column. Without it the key is the primary key, resolved
- * as the id lookups resolve it (`resolvePrimaryIdColumn`), so a composite or ambiguous one throws; a key inside an
- * embed is its column, addressed by its property path.
+ * The column the route key reads. A `routeKeyName` names an own column. Without it, it is the column the id lookups use
+ * (`resolvePrimaryIdColumn`), addressed by its property path: a composite or ambiguous primary key throws, a declared
+ * join column is a column, and a key inside an embed is nested.
  */
 const findRouteKeyColumn = (
   model: typeof Model,
@@ -389,10 +389,7 @@ const findRouteKeyColumn = (
     return { property: name, column: ownColumn(metadata, name) };
   }
   const target = resolvePrimaryIdColumn(model, metadata);
-  if (target.column.embeddedMetadata !== undefined && target.column.relationMetadata === undefined) {
-    return { property: target.column.propertyPath, column: target.column };
-  }
-  return { property: target.property, column: ownColumn(metadata, target.property) };
+  return { property: target.column.propertyPath, column: target.column };
 };
 
 /**

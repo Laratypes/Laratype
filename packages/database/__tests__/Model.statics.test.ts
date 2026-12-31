@@ -148,7 +148,8 @@ const model = (options: {
   const repository = {
     metadata: {
       targetName: 'User',
-      primaryColumns: primary.map((name) => ({ propertyName: name })),
+      // As in TypeORM, a primary column is one of the entity's columns
+      primaryColumns: primary.map((name) => columns.find((column) => column.propertyName === name) ?? { propertyName: name }),
       columns,
     },
     // routeKeyColumn() reads the driver for the time range; the stub mirrors TypeORM's repository shape
@@ -280,7 +281,7 @@ describe('Model.find and findOrFail', () => {
   it('takes a hostile, long or unicode string key as a bound value', async () => {
     const keys = ['__proto__', 'id; DROP TABLE users', 'x'.repeat(10_000), '\uD800', 'a\u0000b']
     for (const key of keys) {
-      const { User, findOneCalls } = model({ rows: [{ id: key }] })
+      const { User, findOneCalls } = model({ rows: [{ id: key }], columns: [{ propertyName: 'id', propertyPath: 'id', type: String }] })
       await expect(User.findOrFail(key)).resolves.toMatchObject({ id: key })
       // The key is a value in the where object, never SQL text
       expect(findOneCalls).toEqual([{ where: { id: key } }])
