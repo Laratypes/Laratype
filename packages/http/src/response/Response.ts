@@ -9,7 +9,7 @@ import { ControllerMethodHttpStatusCode } from "../request/Request";
 import { BODY_HEADERS, REDIRECT_HEADERS, isBodyHeader, isRedirectHeader } from "./bodyHeaders";
 import { isBodylessResponse } from "./bodyless";
 import {
-  cancelResponseBody, isBodyStream, isBodyStreamPassedOn, isNativeResponse, isResponseBodyUsed, isStreamSendable, markBodyStreamPassedOn, nativeResponseStatus, nativeResponseUrl,
+  cancelResponseBody, isBodyStreamPassedOn, isNativeResponse, isResponseBodyUsed, isStreamSendable, markBodyStreamPassedOn, nativeResponseStatus, nativeResponseUrl,
   readResponseCache,
 } from "./nativeResponse";
 import { quietLog } from "./undeclaredError";
@@ -313,9 +313,8 @@ const resolveNativeResponse = (ctx: Context, response: globalThis.Response, rout
     headers,
   });
   // A statusText in a lightweight Response's init is not in its cache, and reading it would materialize the Response:
-  // a put-back drops it (the Node adapter never writes one). After a thrown error this is that error's answer, not a
-  // returned 5xx: recording it would cancel the stream being sent
-  if (status >= 500 && !ctx.error) {
+  // a put-back drops it (the Node adapter never writes one)
+  if (status >= 500) {
     returnedAnswers.set(ctx, { status, statusText: cache ? undefined : response.statusText, headers: new Headers(headers), body });
   }
   return sent;
@@ -413,8 +412,6 @@ const installErrorScrub = (app: Hono) => {
         if (returned) finishReturnedAnswer(c, returned);
       }
       else {
-        // The thrown error's answer is sent: the returned 5xx stream is not
-        if (returned && isBodyStream(returned.body) && isStreamSendable(returned.body)) cancelBody(returned.body as ReadableStream);
         // A middleware answered the error with a non-error response (etag()'s 304): the error's own answer is put back,
         // with every cookie it kept, and the dropped body is cancelled. Any other path cancels the stored clone: a
         // branch no response sends would otherwise queue every chunk the sent branch reads, and keep an upstream body

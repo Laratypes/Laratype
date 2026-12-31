@@ -313,17 +313,19 @@ describe("a native 5xx built to answer a thrown error", () => {
     }
   };
 
-  const errorAnswer = (c: Context, Source: typeof Response) => {
+  const parts = () => {
     let sent = 0;
-    const stream = new ReadableStream<Uint8Array>({
+    return new ReadableStream<Uint8Array>({
       async pull(controller) {
         await new Promise((resolve) => setTimeout(resolve, 5));
         if (sent++ < 3) controller.enqueue(new TextEncoder().encode("part;"));
         else controller.close();
       },
     });
-    return ResponseKernel.resolveResponse(c, new Source(stream, { status: 503 })) as Response;
   };
+
+  const errorAnswer = (c: Context, Source: typeof Response) =>
+    ResponseKernel.resolveResponse(c, new Source(parts(), { status: 503 })) as Response;
 
   const whole = { status: 503, complete: true, body: "part;part;part;" };
   const failing = () => {
@@ -342,23 +344,25 @@ describe("a native 5xx built to answer a thrown error", () => {
     app.onError((_error, c) => errorAnswer(c, source()));
     expect(await read(app)).toEqual(whole);
   });
+
+  const reuses = [
+    ["c.res", 503, (c: Context) => c.res],
+    ["a Response around c.res.body", 500, (c: Context) => new Response(c.res.body, { status: 500 })],
+  ] as const;
+
+  it.each(sources.flatMap(([label, source]) => reuses.map(([name, status, answer]) => [name, label, status, answer, source] as const)))(
+    "sends the returned stream whole when onError answers a later throw with %s (%s)",
+    async (_name, _label, status, answer, source) => {
+      const app = serve(bootApp(() => {
+        throw new Error("commit failed");
+      }), () => new (source())(parts(), { status: 503 }));
+      app.onError((_error, c) => answer(c));
+      expect(await read(app)).toEqual({ ...whole, status });
+    },
+  );
 });
 
 describe("a thrown error after a returned 5xx", () => {
-  it.each([
-    ["as it is", () => {}],
-    ["replaced", (c: Context) => { c.res = new Response("ok"); }],
-  ])("cancels the returned stream, with the answer %s", async (_label, change) => {
-    const { stream, state } = trackedStream();
-    const app = serve(bootApp((c) => {
-      change(c);
-      throw new Error("commit failed");
-    }), () => new Response(stream, { status: 503 }));
-    const response = await app.request("/target");
-    expect(response.status).toBe(500);
-    expect(state.cancelled).toBe(true);
-  });
-
   it("answers the thrown error's 500 after a returned string body", async () => {
     const app = serve(bootApp(() => {
       throw new Error("commit failed");
@@ -366,18 +370,6 @@ describe("a thrown error after a returned 5xx", () => {
     const response = await app.request("/target");
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ message: "Server Error" });
-    expect(errors).toHaveBeenCalledTimes(1);
-  });
-
-  it("leaves a stream that was read", async () => {
-    const { stream, state } = trackedStream();
-    const app = serve(bootApp(async (c) => {
-      await c.res.body!.getReader().read();
-      c.res = new Response("ok");
-      throw new Error("commit failed");
-    }), () => new Response(stream, { status: 503 }));
-    expect((await app.request("/target")).status).toBe(500);
-    expect(state.cancelled).toBe(false);
     expect(errors).toHaveBeenCalledTimes(1);
   });
 });
