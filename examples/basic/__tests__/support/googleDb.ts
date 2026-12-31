@@ -1,6 +1,7 @@
 import type { Container } from "@laratype/core";
 import { DataSource } from "@laratype/database";
 import { SqliteDatabase } from "../../../../packages/auth/__tests__/fixtures/sqlite";
+import Admin from "../../app/models/Admin";
 import GoogleAccount from "../../app/models/GoogleAccount";
 import GoogleLoginAttempt from "../../app/models/GoogleLoginAttempt";
 import PersonalAccessToken from "../../app/models/PersonalAccessToken";
@@ -26,7 +27,7 @@ export const useSqlite = async (app: Container): Promise<DataSource> => {
     database: ":memory:",
     driver: Database,
     synchronize: true,
-    entities: [User, Post, PersonalAccessToken, GoogleAccount, GoogleLoginAttempt],
+    entities: [Admin, User, Post, PersonalAccessToken, GoogleAccount, GoogleLoginAttempt],
   });
   await dataSource.initialize();
   app.instance(DataSource, dataSource);
