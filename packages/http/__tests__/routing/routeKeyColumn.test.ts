@@ -3,7 +3,7 @@
 import 'reflect-metadata'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
-import { ChildEntity, Column, DataSource, Entity, EntitySchema, ManyToOne, PrimaryColumn, TableInheritance } from 'typeorm'
+import { ChildEntity, Column, DataSource, Entity, EntitySchema, JoinColumn, ManyToOne, PrimaryColumn, TableInheritance } from 'typeorm'
 import { Container, Facade, depsRegistry } from '@laratype/core'
 import { HTTP_APP, ModelBindingRegistry, peekAppManifest, setAppManifest } from '@laratype/support'
 import type { AppManifest } from '@laratype/support'
@@ -22,7 +22,7 @@ class Owner extends Model {
   @PrimaryColumn({ type: Number }) id!: number
 }
 
-// ---- refused: the default lookup would filter something else than the one primary column
+// ---- refused: the default route key lookup needs a model with one own primary column
 @Entity('beside_id')
 class BesideId extends Model {
   @Column({ type: Number }) id!: number
@@ -44,6 +44,16 @@ class Composite extends Model {
 }
 
 // ---- accepted
+@Entity('account')
+class Account extends Model {
+  @PrimaryColumn({ type: Number }) id!: number
+}
+@Entity('join_key')
+class JoinKey extends Model {
+  @PrimaryColumn({ type: Number }) userId!: number
+  @ManyToOne(() => Account) @JoinColumn({ name: 'userId' }) user!: Account
+  @ManyToOne(() => Owner) owner!: Owner
+}
 @Entity('single')
 class Single extends Model {
   @PrimaryColumn({ type: Number }) id!: number
@@ -113,11 +123,11 @@ const schemedSchema = new EntitySchema({
 
 const entities = [
   Owner, BesideId, OverridePart, Composite, Single, NamedKey, PathOverride, EmbeddedOnly, PartName, Renamed, Animal, Dog,
-  Inherited, schemedSchema,
+  Inherited, schemedSchema, Account, JoinKey,
 ]
 const targets = [
   Owner, BesideId, OverridePart, Composite, Single, NamedKey, PathOverride, EmbeddedOnly, PartName, Renamed, OwnLookup, Animal,
-  Dog, Inherited, Schemed,
+  Dog, Inherited, Schemed, Account, JoinKey,
 ]
 
 const queries: { sql: string; parameters: unknown[] }[] = []
@@ -249,6 +259,7 @@ describe.each(ways)('the default route key lookup on %s', (_name, mount) => {
 
   it.each<[string, ModelClassValue, string, string]>([
     ['one primary column', Single, '`id`', 'Single'],
+    ['a primary column that is also a declared join column', JoinKey, '`userId`', 'JoinKey'],
     ['a primaryKey override naming the one primary column', NamedKey, '`code`', 'NamedKey'],
     ['a primaryKey override naming the path of an embedded key', PathOverride, '`tenantId`', 'PathOverride'],
     ['a key inside an embed with no plain column of its name', EmbeddedOnly, '`tenantId`', 'EmbeddedOnly'],
