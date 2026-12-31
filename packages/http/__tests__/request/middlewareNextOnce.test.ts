@@ -511,7 +511,17 @@ describe("an Error passed to a refused next(error)", () => {
     }
   }
 
-  it.each(failures)("$label: a catch that does not return next(error) answers the error", async (failure) => {
+  class AwaitsForward extends Middleware {
+    async handle(request: Request, _res: globalThis.Response, next: Next) {
+      try {
+        return await next(request);
+      } catch (error) {
+        await next(error);
+      }
+    }
+  }
+
+  it.each(failures)("$label: a catch that neither returns nor awaits next(error) answers the error", async (failure) => {
     failure.arrange?.();
     const original = await send(failure.app([]), failure.path, failure.body);
     expect(original.status).toBe(failure.status);
@@ -529,13 +539,18 @@ describe("an Error passed to a refused next(error)", () => {
     }
   });
 
-  it.each(failures)("$label: `return next(error)` in the catch answers the TypeError, the generic 500", async (failure) => {
-    failure.arrange?.();
-    const answer = await send(failure.app([ReturnsForward]), failure.path, failure.body);
-    expect(answer.status).toBe(500);
-    expect(answer.text).not.toContain(HANDLER_DATA);
-    expect(handled).toBe(failure.calls);
-    expect(loggedText()).toContain("[@laratype/http] middleware ReturnsForward called next() more than once");
+  describe.each([
+    ["return next(error)", ReturnsForward],
+    ["await next(error)", AwaitsForward],
+  ])("`%s` in the catch", (_label, middleware) => {
+    it.each(failures)("$label: answers the TypeError, the generic 500", async (failure) => {
+      failure.arrange?.();
+      const answer = await send(failure.app([middleware]), failure.path, failure.body);
+      expect(answer.status).toBe(500);
+      expect(answer.text).not.toContain(HANDLER_DATA);
+      expect(handled).toBe(failure.calls);
+      expect(loggedText()).toContain(`[@laratype/http] middleware ${middleware.name} called next() more than once`);
+    });
   });
 
   it("is the answer when a middleware around catches the TypeError of `return next(error)`", async () => {

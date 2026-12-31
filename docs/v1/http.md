@@ -1037,10 +1037,11 @@ interface EndpointRouteBuilder {                       // the r of an endpoints 
   whatever it passes. A second call is refused also when it is made without `await` beside the first one, after the
   middleware returned, or after `next(error)`. The promise a refused call returns raises no unhandled rejection when
   nobody awaits it, for an interceptor too; a promise derived from it (`next().then(...)`) is the caller's to handle.
-  An `Error` passed to a refused `next(error)` of a 0.5 class is still the answer of the request, as with a first
-  `next(error)`. `return next(error)` is different: the middleware then rejects with the `TypeError`, which answers the
-  generic 500; if a middleware around it catches that `TypeError`, the passed error is the answer. A middleware that
-  catches the `TypeError` can still return its own answer when the refused call passed no `Error`. In a `catch` around
+  An `Error` passed to a refused `next(error)` of a 0.5 class, in a call made before the request is answered, is the
+  answer of the request, as with a first `next(error)`, unless the `TypeError` leaves the middleware
+  (`return next(error)` or `await next(error)`): that answers the generic 500; if a middleware around it catches that
+  `TypeError`, the passed error is the answer. A 0.5 class that catches the `TypeError` can still return its own answer
+  when the refused call passed no `Error`; typed middleware records no error. In a `catch` around
   `next()`, rethrow with `throw error` instead of calling `next(error)`. Put a retry inside the handler or around the
   outgoing call, not around `next()`.
 - **`withoutMiddleware`:** drops every middleware of the arguments from what the builder accumulated, by identity (the

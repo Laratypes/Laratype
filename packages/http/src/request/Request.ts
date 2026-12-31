@@ -538,7 +538,7 @@ export default class Request extends AppServiceProvider {
               let called = false;
               const once = (value?: unknown): Promise<unknown> => {
                 if(called) {
-                  // An error handed to next() is the answer even when the call is refused: `next(error)` in a catch
+                  // An error handed to a refused next() is still recorded as the answer, as a first next(error) is
                   if(value instanceof Error) error ??= value;
                   return refuseSecondNext(`middleware ${currentPipeline.handler.name || "(anonymous)"}`);
                 }
