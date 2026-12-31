@@ -189,21 +189,30 @@ const guardFor = (provider: unknown, tokenModel?: unknown) =>
   new TokenGuard('api', { provider, verification: 'jwt' } as any, tokenModel as any)
 
 const tokenRecord = (type: string, id: unknown) => {
+  const update = vi.fn()
   const record: any = {
+    id: 1,
     token: 'stored.token',
     expires_at: new Date(Date.now() + 60_000),
     verification_type: 'jwt',
     tokenable_type: type,
     tokenable_id: id,
-    save: vi.fn(),
   }
   const tokenModel = {
+    getRepository: () => ({
+      metadata: {
+        primaryColumns: [{ propertyName: 'id' }],
+        getEntityIdMap: () => ({ id: record.id }),
+        findColumnWithPropertyPath: () => ({ isUpdate: true }),
+      },
+      update,
+    }),
     createQueryBuilder: () => {
       const query = { where: () => query, getOne: async () => record }
       return query
     },
   }
-  return { record, tokenModel }
+  return { record: { ...record, write: update }, tokenModel }
 }
 
 const verifyAs = async (Provider: any, id: unknown, viaRecord: boolean) => {
@@ -269,7 +278,7 @@ describe('TokenGuard.verify() lookups over real TypeORM metadata (A10)', () => {
       serveRows(PlainUser, [])
       const empty = await verifyAs(PlainUser, 7, viaRecord)
       expect(empty.result).toBe(false)
-      if (empty.record) expect(empty.record.save).not.toHaveBeenCalled()
+      if (empty.record) expect(empty.record.write).not.toHaveBeenCalled()
       expect(queries).toHaveLength(1)
       expect(queries[0]!.sql).toContain('FROM `plain_user` `PlainUser`')
       expect(queries[0]!.sql).toMatch(/`PlainUser`\.`id` = \?/)
@@ -283,25 +292,18 @@ describe('TokenGuard.verify() lookups over real TypeORM metadata (A10)', () => {
       ])
       const found = await verifyAs(PlainUser, 7, viaRecord)
       expect(found.result).toMatchObject({ id: 7, name: 'Grace' })
-      if (found.record) expect(found.record.save).toHaveBeenCalledOnce()
+      if (found.record) expect(found.record.write).toHaveBeenCalledOnce()
       expect(queries).toHaveLength(1)
       expect(queries[0]!.parameters).toEqual([7])
     }
   })
 
-  it('keeps a composite-key Model lookup on its first primary column and ignores an override of primaryKey', async () => {
+  it('refuses a composite-key Model before any query and ignores an override of primaryKey', async () => {
     for (const viaRecord of [false, true]) {
       queries.length = 0
-      serveRows(CompositeUser, [
-        { id: 1, tenantId: 't1', name: 'Ada' },
-        { id: 7, tenantId: 't2', name: 'Grace' },
-      ])
-      const found = await verifyAs(CompositeUser, 7, viaRecord)
-      expect(found.result).toMatchObject({ id: 7, tenantId: 't2', name: 'Grace' })
-      expect(queries).toHaveLength(1)
-      expect(queries[0]!.sql).toContain('FROM `composite_user` `CompositeUser`')
-      expect(queries[0]!.sql).toMatch(/`CompositeUser`\.`id` = \?/)
-      expect(queries[0]!.parameters).toEqual([7])
+      serveRows(CompositeUser, [{ id: 7, tenantId: 't2', name: 'Grace' }])
+      await expect(verifyAs(CompositeUser, 7, viaRecord)).rejects.toThrow('composite or embedded primary key')
+      expect(queries).toEqual([])
     }
 
     for (const viaRecord of [false, true]) {
@@ -309,7 +311,7 @@ describe('TokenGuard.verify() lookups over real TypeORM metadata (A10)', () => {
       serveRows(OverrideUser, [{ id: 7, slug: 'ada', name: 'Wrong' }])
       const refused = await verifyAs(OverrideUser, 'ada', viaRecord)
       expect(refused.result).toBe(false)
-      if (refused.record) expect(refused.record.save).not.toHaveBeenCalled()
+      if (refused.record) expect(refused.record.write).not.toHaveBeenCalled()
       expect(queries).toEqual([])
     }
   })
@@ -336,7 +338,7 @@ describe('TokenGuard.verify() lookups over real TypeORM metadata (A10)', () => {
       const found = await verifyAs(OverrideUser, 7, viaRecord)
       expect(found.result).toMatchObject({ id: 7, slug: 'ada', name: 'Grace' })
       expect(found.result).not.toMatchObject({ id: 8, slug: '7', name: 'Other' })
-      if (found.record) expect(found.record.save).toHaveBeenCalledOnce()
+      if (found.record) expect(found.record.write).toHaveBeenCalledOnce()
       expectOneQuery(OverrideUser, /`OverrideUser`\.`id` = \?/, [7])
       expect(queries[0]!.sql).not.toContain('`slug` = ?')
 
@@ -345,7 +347,7 @@ describe('TokenGuard.verify() lookups over real TypeORM metadata (A10)', () => {
       serve(raw.filter((row) => String(row[idKey]) !== '7'))
       const missing = await verifyAs(OverrideUser, 7, viaRecord)
       expect(missing.result).toBe(false)
-      if (missing.record) expect(missing.record.save).not.toHaveBeenCalled()
+      if (missing.record) expect(missing.record.write).not.toHaveBeenCalled()
       expectOneQuery(OverrideUser, /`OverrideUser`\.`id` = \?/, [7])
     }
   })
@@ -386,7 +388,7 @@ describe('TokenGuard.verify() lookups over real TypeORM metadata (A10)', () => {
       serveRows(IntUser, [{ id: 1, name: 'Ada' }])
       const missing = await verifyAs(IntUser, 7, viaRecord)
       expect(missing.result).toBe(false)
-      if (missing.record) expect(missing.record.save).not.toHaveBeenCalled()
+      if (missing.record) expect(missing.record.write).not.toHaveBeenCalled()
       expect(queries).toHaveLength(1)
       expect(queries[0]!.parameters).toEqual([7])
 
@@ -394,7 +396,7 @@ describe('TokenGuard.verify() lookups over real TypeORM metadata (A10)', () => {
       serveRows(TransformerUser, [])
       const deleted = await verifyAs(TransformerUser, 7, viaRecord)
       expect(deleted.result).toBe(false)
-      if (deleted.record) expect(deleted.record.save).not.toHaveBeenCalled()
+      if (deleted.record) expect(deleted.record.write).not.toHaveBeenCalled()
       expectOneQuery(TransformerUser, /`TransformerUser`\.`id` = \?/, ['7'])
     }
   })
@@ -406,7 +408,7 @@ describe('TokenGuard.verify() lookups over real TypeORM metadata (A10)', () => {
         serveRows(IntUser, [{ id: 7, name: 'Grace' }])
         const { result, record } = await verifyAs(IntUser, id, viaRecord)
         expect(result, `${String(id)}`).toBe(false)
-        if (record) expect(record.save).not.toHaveBeenCalled()
+        if (record) expect(record.write).not.toHaveBeenCalled()
         expect(queries, `${String(id)}`).toEqual([])
       }
       queries.length = 0
@@ -418,7 +420,7 @@ describe('TokenGuard.verify() lookups over real TypeORM metadata (A10)', () => {
       serveRows(BooleanUser, [{ id: '7', name: 'Wrong' }])
       const secondRefusal = await verifyAs(BooleanUser, 7, viaRecord)
       expect(secondRefusal.result).toBe(false)
-      if (secondRefusal.record) expect(secondRefusal.record.save).not.toHaveBeenCalled()
+      if (secondRefusal.record) expect(secondRefusal.record.write).not.toHaveBeenCalled()
       expect(queries).toEqual([])
     }
   })
@@ -430,7 +432,7 @@ describe('TokenGuard.verify() lookups over real TypeORM metadata (A10)', () => {
       expect(found.result).toMatchObject({ id: 7, name: 'Grace' })
       expect(CustomLookupUser.findOneBy).toHaveBeenCalledWith({ id: 7 })
       expect(CustomLookupUser.findOneBy).toHaveBeenCalledTimes(1)
-      if (found.record) expect(found.record.save).toHaveBeenCalledOnce()
+      if (found.record) expect(found.record.write).toHaveBeenCalledOnce()
     }
   })
 
@@ -443,7 +445,7 @@ describe('TokenGuard.verify() lookups over real TypeORM metadata (A10)', () => {
         guardFor(CodedUser, tokenRecordForTest?.tokenModel).verify(token),
       ).rejects.toBe(codedTransformerError)
       expect((codedTransformerError as { code?: unknown }).code).toBe('COLUMN_VALUE_TYPE')
-      if (tokenRecordForTest) expect(tokenRecordForTest.record.save).not.toHaveBeenCalled()
+      if (tokenRecordForTest) expect(tokenRecordForTest.record.write).not.toHaveBeenCalled()
     }
   })
 
@@ -456,7 +458,7 @@ describe('TokenGuard.verify() lookups over real TypeORM metadata (A10)', () => {
       await expect(
         guardFor(IntUser, firstRecord?.tokenModel).verify(signToken(7, IntUser.name)),
       ).rejects.toThrow('database down')
-      if (firstRecord) expect(firstRecord.record.save).not.toHaveBeenCalled()
+      if (firstRecord) expect(firstRecord.record.write).not.toHaveBeenCalled()
       expect(queries).toHaveLength(1)
       expect(queries[0]!.parameters).toEqual([7])
 
@@ -467,7 +469,7 @@ describe('TokenGuard.verify() lookups over real TypeORM metadata (A10)', () => {
       await expect(
         guardFor(StringUser, retriedRecord?.tokenModel).verify(signToken(7, StringUser.name)),
       ).rejects.toThrow('database down on retry')
-      if (retriedRecord) expect(retriedRecord.record.save).not.toHaveBeenCalled()
+      if (retriedRecord) expect(retriedRecord.record.write).not.toHaveBeenCalled()
       expect(queries).toHaveLength(1)
       expect(queries[0]!.parameters).toEqual(['7'])
     }
