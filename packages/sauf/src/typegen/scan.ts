@@ -70,10 +70,14 @@ const OPTIONAL_PARAM = /^(?:\[\[([A-Za-z_][A-Za-z0-9_]*)\]\]|\[([A-Za-z_][A-Za-z
 const REST_PARAM = /^\[\.\.\.([A-Za-z_][A-Za-z0-9_]*)\]$/;
 const SEGMENT = /^[A-Za-z0-9_-]+$/;
 /**
- * Names a param folder must not have: the param name rule of `@laratype/contract`, which the scan does not import. A
- * test compares the two.
+ * Names a param folder must not have, shared with the make generators: the param name rule of `@laratype/contract`,
+ * which the scan does not import. A test checks that the scan and the contract's route path check agree on a fixed list
+ * of names: the reserved ones, the members of `Object.prototype` and a few others.
  */
-const RESERVED_PARAM_NAMES: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+export const RESERVED_PARAM_NAMES: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+const [first, second, third] = [...RESERVED_PARAM_NAMES].map((name) => `"${name}"`);
+/** The rule's text, as a diagnostic states it. */
+export const RESERVED_PARAM_RULE = `a param must not be named ${first}, ${second} or ${third}`;
 
 /** The URL base of the root: `""` or a path that starts with `/` and does not end with `/`. Shared by the scan and config `api.base`. */
 export function checkBase(base: unknown, label: string): asserts base is string {
@@ -137,7 +141,7 @@ const folderSegment = (folder: string, dir: string): Segment => {
     const named = PARAM.exec(folder)?.[1] ?? optional?.[1] ?? optional?.[2] ?? REST_PARAM.exec(folder)?.[1];
     if (named !== undefined && RESERVED_PARAM_NAMES.has(named)) {
       throw new ScanError(
-        `${quote(dir)}: ${quote(folder)} is not a valid param folder: a param must not be named "__proto__", "constructor" or "prototype"`,
+        `${quote(dir)}: ${quote(folder)} is not a valid param folder: ${RESERVED_PARAM_RULE}`,
       );
     }
     const param = PARAM.exec(folder);
