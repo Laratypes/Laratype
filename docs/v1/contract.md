@@ -93,7 +93,7 @@ See [`examples/contract/endpoint.ts`](./examples/contract/endpoint.ts) (`InferIn
 ## Path params
 
 ### Status
-merged @ d70daa7 (C2 [#90](https://github.com/Laratypes/Laratype/issues/90)). The route path check is proposed: [#483](https://github.com/Laratypes/Laratype/issues/483) (H52) @ 30d5d748; the param name and regex `^` rules proposed: [#488](https://github.com/Laratypes/Laratype/issues/488) (H55) @ 8a745236; the reserved param names, the joined path check in the API walk and nested groups in a leading lookaround proposed: [#491](https://github.com/Laratypes/Laratype/issues/491) (H57) @ 19594f9c.
+merged @ d70daa7 (C2 [#90](https://github.com/Laratypes/Laratype/issues/90)). The route path check is proposed: [#483](https://github.com/Laratypes/Laratype/issues/483) (H52) @ 30d5d748; the param name and regex `^` rules proposed: [#488](https://github.com/Laratypes/Laratype/issues/488) (H55) @ 8a745236; the reserved param names, the joined path check in the API walk and nested groups in a leading lookaround proposed: [#491](https://github.com/Laratypes/Laratype/issues/491) (H57) @ bdd0ecd9.
 
 ### Public API
 [`path.ts` @ d70daa7](https://github.com/Laratypes/Laratype/blob/d70daa77bfceeb99bba44938431535908784a9ce/packages/contract/src/path.ts#L1-L33)
