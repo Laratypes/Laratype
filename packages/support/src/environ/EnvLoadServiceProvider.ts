@@ -9,7 +9,8 @@ import { resolve } from "node:path";
 
 /**
  * The `.env.*` names that are never loaded: the templates hold placeholders for the app's keys, `.env.vault` holds
- * ciphertext, `.env.keys` decryption keys and `.env.me` an access token, none of them env values. A file is left out
+ * ciphertext, `.env.keys` decryption keys, `.env.me` an access token and `.env.project` the old form of the vault
+ * file, none of them env values. A file is left out
  * by its name alone, its content is not read, and a symbolic link is judged by its own name and followed. The list is
  * fixed on purpose, and compared lowercased, so `.env.EXAMPLE` is a template and `.env.VAULT` is a vault too (K4 #314).
  */
@@ -21,13 +22,20 @@ const IGNORED_ENV_FILES: readonly string[] = [
   '.env.vault',
   '.env.keys',
   '.env.me',
+  '.env.project',
 ];
+
+/** A backup of an env file (`.env.previous`, `.env.production.previous`), never loaded either. */
+const BACKUP_SUFFIX = '.previous';
 
 /** `NODE_ENV` names `.env.<NODE_ENV>` only when it is one plain file-name segment, never a path. */
 const NODE_ENV_NAME = /^[A-Za-z0-9_-]+$/;
 
-/** Whether `name` is one of the names that are never loaded, in any case. */
-const isIgnoredEnvFile = (name: string): boolean => IGNORED_ENV_FILES.includes(name.toLowerCase());
+/** Whether `name` is one of the names that are never loaded, or a backup, in any case. */
+const isIgnoredEnvFile = (name: string): boolean => {
+  const lowered = name.toLowerCase();
+  return IGNORED_ENV_FILES.includes(lowered) || lowered.endsWith(BACKUP_SUFFIX);
+};
 
 /** A regular file at `file`, symbolic links followed: a directory or a broken link named like one is not an env file. */
 const isEnvFile = (file: string): boolean => {
@@ -67,8 +75,9 @@ function envFilesIn(dir: string): string[] {
 /**
  * Loads the project's env file into `process.env`, in this order: `.env`, `.env.local`, `.env.<NODE_ENV>` when `NODE_ENV`
  * is one plain name and the file exists, then the first other `.env.*` in name order. The template names
- * `.env.example`, `.env.sample`, `.env.template` and `.env.dist`, and `.env.vault`, `.env.keys` and `.env.me`, are
- * never loaded, in any case. They are left out by file name alone, and symbolic links are followed.
+ * `.env.example`, `.env.sample`, `.env.template` and `.env.dist`, the tool files `.env.vault`, `.env.keys`,
+ * `.env.me` and `.env.project`, and the backups ending in `.previous` are never loaded, in any case. They are left
+ * out by file name alone, and symbolic links are followed.
  * Values already set are kept. Called by `loadEnvOnce()` (both providers, once per app boot) and by the `sauf`
  * contract-tree scan, which reads the config before the providers boot. Returns the file it loaded, or `undefined`
  * when nothing loads (no env file, or only ignored names): that is not an error. A file that exists but cannot be

@@ -243,8 +243,9 @@ describe('loadEnv', () => {
     }
   })
 
-  // One test per name: a key file and a token file are never the env file, in any case, whatever NODE_ENV says
-  for (const name of ['.env.keys', '.env.me']) {
+  // One test per name: files a tool keeps next to the env files are never the env file, in any case, whatever NODE_ENV
+  // says. A `.previous` name is a backup, of any env file
+  for (const name of ['.env.keys', '.env.me', '.env.project', '.env.previous', '.env.ci.previous']) {
     it(`never loads ${name}, in any case`, () => {
       for (const file of [name, `.env.${name.slice('.env.'.length).toUpperCase()}`]) {
         const project = tmp()
@@ -258,7 +259,7 @@ describe('loadEnv', () => {
           expect(process.env.K4_FALLBACK_LEFT_OUT).toBeUndefined()
         }
 
-        // The name-ordered fallback goes on to the next file ("production" sorts after "keys" and "me")
+        // The name-ordered fallback goes on to the next file
         delete process.env.NODE_ENV
         writeFileSync(join(project, '.env.production'), 'K4_FALLBACK_PROD=production\n')
         expect(loadEnv(project)).toBe(join(project, '.env.production'))
@@ -284,7 +285,7 @@ describe('loadEnv', () => {
     expect(process.env.K4_FALLBACK_LINKED).toBe('linked')
   })
 
-  it('ignores a NODE_ENV that is not one plain name:it never forms a path outside the project directory', () => {
+  it('ignores a NODE_ENV that is not one plain name: it never forms a path outside the project directory', () => {
     const cwd = tmp()
     writeFileSync(join(cwd, '.env'), 'K4_FALLBACK_LEAKED=leaked\n')
     vi.spyOn(process, 'cwd').mockReturnValue(cwd)
