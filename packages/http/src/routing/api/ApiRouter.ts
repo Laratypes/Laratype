@@ -910,10 +910,17 @@ const checkSameRoutes = (routes: readonly RouteEntry[], adHoc: readonly AdHocRou
   }
 };
 
+/** Why a path without a param or wildcard is refused: a "|" would read as an alternative, which a path cannot express. */
+const plainPathIssue = (path: string): string | undefined =>
+  !path.includes("/:") && !path.includes("*") && path.includes("|")
+    ? 'the path contains "|"; a path must not contain "|", register one route for each alternative'
+    : undefined;
+
 /** The registry entry of `r.get(path, handler)`: no contract or controller, and no capabilities to enforce. */
 const adHocEntry = (item: MountedRoute): AdHocRouteEntry => {
   if (typeof item.path === "string") {
-    const issue = routePathIssue(item.path);
+    // routePathIssue leaves a plain path (no param or wildcard) unchecked
+    const issue = routePathIssue(item.path) ?? plainPathIssue(item.path);
     if (issue !== undefined) fail(`r.${item.method}('${item.path}'): ${issue}`);
   }
   return Object.freeze({

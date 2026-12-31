@@ -131,6 +131,18 @@ describe('route path refusal', () => {
     }
   })
 
+  it('refuses "|" in a plain ad-hoc path at Route.api', () => {
+    for (const path of ['/a|b', '/x/a|b', '/a|', '/|', '/a|b:publish', '/a|b?']) {
+      expect(() =>
+        Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get(path as never, () => 'bad')]),
+      ).toThrow(`[@laratype/http] Route.api: r.get('${path}'): the path contains "|"; a path must not contain "|", register one route for each alternative`)
+    }
+    // a "|" in the regex of a param is an alternation, not path text
+    expect(() =>
+      Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get('/x/:p{a|b}', () => 'ok')]),
+    ).not.toThrow()
+  })
+
   it('adds no route of a 0.5 group when one of its routes is refused', () => {
     const good = { path: '/ok', method: 'get', controller: [LegacyController, 'show'] }
     const bad = { path: '/a|b/:id', method: 'get', controller: [LegacyController, 'show'] }
@@ -305,7 +317,7 @@ describe('route path refusal', () => {
   it('does not check a path without a param or a wildcard', () => {
     expect(() => endpoint.get('/a|b')).not.toThrow()
     expect(() =>
-      Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get('/a|b', () => 'ok')]),
+      Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get('/a^b', () => 'ok')]),
     ).not.toThrow()
     const app = new Hono()
     expect(() =>
