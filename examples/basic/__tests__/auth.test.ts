@@ -95,6 +95,33 @@ describe("contract auth", () => {
     expect(await response.json()).toEqual({ code: "FORBIDDEN", message: "This action is unauthorized." });
   });
 
+  // As above, a User put behind the admin guard: the policy of each admin route refuses it on its own
+  it("answers the derived 403 on admin registration and on an admin lookup for a User behind the admin guard", async () => {
+    const auth = install({ adminProvider: "user" });
+    const headers = bearer(await auth.issue("admin", auth.user(1)));
+    auth.admin(7);
+    const lookup = swapAdminLookup();
+    const save = swapAdminSave();
+    try {
+      const register = await postJson("/api/admin/register", {
+        email: "new-admin@example.com",
+        password: "secret123",
+        name: "New Admin",
+        firstName: "New",
+        lastName: "Admin",
+        age: 30,
+      }, headers);
+      const show = await request("/api/admin/admins/7", { headers });
+      for (const response of [register, show]) {
+        expect(response.status).toBe(403);
+        expect(await response.json()).toEqual({ code: "FORBIDDEN", message: "This action is unauthorized." });
+      }
+    } finally {
+      lookup.restore();
+      save.restore();
+    }
+  });
+
   it("answers 401 for a user token on an admin route (wrong guard claim)", async () => {
     const auth = install();
     const headers = bearer(await auth.issue("web", auth.user(1)));
