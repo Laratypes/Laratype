@@ -8,11 +8,12 @@
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
+import { Console } from '@laratype/console';
 import type { Plugin, ViteDevServer } from 'vite';
 import { DEFAULT_OUT, DEFAULT_ROOT, apiTreeConfig, readApiTreeConfig, resolveApiTree } from './config';
 import type { ApiTreeConfig } from './config';
 import { isModelFile } from '../manifest/scan';
-import { ScanError, isTreeFile } from './scan';
+import { ScanError, isTreeFile, scopeWarnings } from './scan';
 import { inside, slash, syncContractTree } from './sync';
 
 export const API_PLUGIN_NAME = 'laratype:api';
@@ -75,11 +76,19 @@ export function laratypeApi(options: ApiPluginOptions = {}): Plugin<ApiPluginApi
     return lastConfig.value;
   };
 
+  // A rescan finds the same scope files again: each is reported once
+  const warned = new Set<string>();
+
   const scan = async () => {
     const tree = resolveApiTree({}, await loadConfig());
     rootPath = resolve(projectDir, tree.root);
     const result = syncContractTree({ projectDir, outDir, ...tree });
     missingRoot = result ? undefined : tree.root;
+    for (const warning of result ? scopeWarnings(result.tree) : []) {
+      if (warned.has(warning)) continue;
+      warned.add(warning);
+      Console.warn(`[${API_PLUGIN_NAME}] ${warning}`);
+    }
     // A rewritten index must not be served from the module cache, nor a stale one once the root is gone: invalidate
     // it and its importers (the module graph is keyed by normalized ids), so the next load reaches load() below
     if (server && (missingRoot !== undefined || result?.changed.length)) {

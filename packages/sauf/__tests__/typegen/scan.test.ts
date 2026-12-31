@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ScanError, emitApiIndex, emitTypesFile, isTreeFile, scanFiles } from '../../src/typegen';
+import { ScanError, emitApiIndex, emitTypesFile, isTreeFile, scanFiles, scopeWarnings } from '../../src/typegen';
 
 // Scan rules of the contract folder tree (docs/v1/contract.md › Contract folder tree): names and paths only.
 
@@ -195,5 +195,24 @@ describe('emit', () => {
     expect(file.content).toContain("  'users.posts': { contract: c1, path: '/api/users/:user/posts', scopes: [{ scope: s0, dir: '' }, { scope: s1, dir: 'users/[user]' }] },");
     expect(file.content).toContain('export type AppApi = typeof appApi');
     expect(emitApiIndex(scanFiles([], '/api'), options).content).toContain('export const appApi = defineApi({})');
+  });
+});
+
+describe('scopeWarnings', () => {
+  const warning = (file: string) => `"${file}": this scope file has no contract below it and is not part of the generated tree`;
+
+  it('names every scope file without a contract in its folder or below it', () => {
+    const files = ['_scope.ts', 'admin/_scope.ts', 'users/[user]/_scope.ts', 'users/[user]/likes/_scope.ts', 'users/index.ts'];
+    expect(scopeWarnings(scanFiles(files, '/api'))).toEqual([
+      warning('admin/_scope.ts'),
+      warning('users/[user]/_scope.ts'),
+      warning('users/[user]/likes/_scope.ts'),
+    ]);
+    expect(scopeWarnings(scanFiles(['_scope.ts'], '/api'))).toEqual([warning('_scope.ts')]);
+  });
+
+  it('is silent when every scope has a contract below it, however deep', () => {
+    expect(scopeWarnings(scanFiles(['_scope.ts', 'admin/_scope.ts', 'admin/a/b.ts'], '/api'))).toEqual([]);
+    expect(scopeWarnings(scanFiles([], '/api'))).toEqual([]);
   });
 });

@@ -3,11 +3,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { Console } from '@laratype/console';
 import { createClient } from '@laratype/client';
 import type { Manifest } from '@laratype/client';
 import { ApiGenerationError, ScanError, TypeScriptMissingError, generateApiFile, generateTypes, loadTypeScript } from '../../src/typegen';
 import type { GenerateResult } from '../../src/typegen';
+import { runTypesGenerate } from '../../src/commands/types/generate';
 
 /**
  * End to end (G1 #133): copy fixtures/project to a tmp dir, run the generator, then compile
@@ -358,4 +360,24 @@ describe('loadTypeScript', () => {
       '[sauf types:generate] sauf types:generate needs the typescript package (>=5): add it to the project\'s devDependencies',
     );
   });
+});
+
+describe('sauf types:generate with a scope file that has no contract below it', () => {
+  it('warns once and still generates', async () => {
+    const dir = join(tmp, 'orphan-scope');
+    cpSync(join(fixtures, 'project'), dir, { recursive: true });
+    writeFileSync(join(dir, 'tsconfig.json'), JSON.stringify(appTsconfig, null, 2));
+    mkdirSync(join(dir, 'app/api/admin'), { recursive: true });
+    writeFileSync(join(dir, 'app/api/admin/_scope.ts'), "import { defineScope } from '@laratype/contract';\nexport default defineScope()({ auth: true });\n");
+    const warn = vi.spyOn(Console, 'warn').mockImplementation(() => {});
+    try {
+      const generated = await runTypesGenerate(dir, {});
+      expect(generated.files.map((f) => f.path)).toContain('.laratype/api/index.gen.ts');
+      expect(warn.mock.calls.map(([message]) => message).filter((message) => String(message).includes('_scope'))).toEqual([
+        '[sauf types:generate] "admin/_scope.ts": this scope file has no contract below it and is not part of the generated tree',
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  }, 60_000);
 });
