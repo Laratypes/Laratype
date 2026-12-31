@@ -14,6 +14,7 @@ import {
   Route,
   defineInterceptor,
   defineMiddleware,
+  redirect,
   response,
 } from "../../src/index";
 import type { AnyInterceptor, MiddlewareItem, Request } from "../../src/index";
@@ -124,6 +125,22 @@ const errorValues: ReadonlyArray<[string, () => unknown]> = [
   ["a DOMException", () => new DOMException(SECRET, "AbortError")],
 ];
 
+/** What another realm's `Response` looks like: the brand tag and the members. */
+const otherRealmResponse = () => ({
+  [Symbol.toStringTag]: "Response",
+  status: 401,
+  headers: new Headers(),
+  bodyUsed: false,
+  clone() { return this; },
+});
+
+const responseValues: ReadonlyArray<[string, () => unknown]> = [
+  ["a Response", () => new globalThis.Response(SECRET, { status: 401 })],
+  ["a Response of another realm", otherRealmResponse],
+  ["response()", () => response({ denied: SECRET }, 401)],
+  ["redirect()", () => redirect(`/login?${SECRET}`)],
+];
+
 let logged: ReturnType<typeof vi.spyOn>;
 const loggedLines = (message: string) =>
   logged.mock.calls.filter((call: unknown[]) => call.some((value) => String(value).includes(message))).length;
@@ -158,16 +175,25 @@ describe.each(routes)("next(error) on a %s route", (_route, mount, path) => {
       expect(handled).toBe(0);
     });
 
-    it.each([
-      ...errorValues,
-      ["a Response", () => new globalThis.Response(SECRET, { status: 401 })],
-    ] as const)("of a typed middleware refuses %s", async (label, value) => {
+    it.each(errorValues)("of a typed middleware refuses %s", async (_label, value) => {
       const passed = await send(mount(typedOf((_request, next) => guard(value(), next))), path);
       expect(passed.status).toBe(500);
       expect(passed.text).not.toContain(SECRET);
       expect(handled).toBe(0);
-      const kind = label === "a Response" ? "a Response" : "an Error";
-      expect(loggedLines(`[@laratype/http] typed middleware Probe passed ${kind} to next()`)).toBe(1);
+      expect(loggedLines("[@laratype/http] typed middleware Probe passed an Error to next()")).toBe(1);
+    });
+
+    describe.each([
+      ["typed middleware", typedOf],
+      ["middleware", classOf],
+    ] as const)("of a %s", (kind, of) => {
+      it.each(responseValues)("refuses %s", async (_label, value) => {
+        const passed = await send(mount(of((_request, next) => guard(value(), next))), path);
+        expect(passed.status).toBe(500);
+        expect(passed.text).not.toContain(SECRET);
+        expect(handled).toBe(0);
+        expect(loggedLines(`[@laratype/http] ${kind} Probe passed a Response to next()`)).toBe(1);
+      });
     });
 
     it("of a typed middleware refuses an object with a throwing getter", async () => {
@@ -203,6 +229,17 @@ describe("a contract route refuses a reserved key of a typed middleware", () => 
     const passed = await send(contract(typedOf((_request, next) => guard(Object.freeze({ body: SECRET }), next))), "/api/plain");
     expect(passed.status).toBe(500);
     expect(passed.text).not.toContain(SECRET);
+    expect(handled).toBe(0);
+  });
+});
+
+describe("a middleware that returns an answer after a refused Response", () => {
+  it.each([["typed", typedOf], ["class", classOf]] as const)("keeps it: %s", async (_kind, of) => {
+    const answer = await send(legacy(of(async (_request, next) => {
+      await next(response({ denied: true }, 401)).catch(() => {});
+      return response({ own: true }, 202);
+    })), "/it");
+    expect(answer).toEqual({ status: 202, text: JSON.stringify({ own: true }) });
     expect(handled).toBe(0);
   });
 });

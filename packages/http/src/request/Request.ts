@@ -24,7 +24,7 @@ import { resolveRouteBindings } from "../routing/api/bindings";
 import type { RouteBindingInput } from "../routing/api/bindings";
 import { ensureTrustProxy } from "../supports/trustProxy";
 import { isError } from "../supports/isError";
-import { isNativeResponse } from "../response/nativeResponse";
+import { isResponse } from "../supports/isResponse";
 
 /** The Hono variable holding the request scope of the app container, set by `RequestKernel.boot()`. */
 const CONTAINER = "laratype.container";
@@ -527,7 +527,7 @@ export default class Request extends AppServiceProvider {
                   try {
                     if(ext !== undefined) {
                       // An error or a Response is no context: the middleware meant to end the request (H59 #507)
-                      const kind = isError(ext) ? "an Error" : isNativeResponse(ext) ? "a Response" : undefined;
+                      const kind = isError(ext) ? "an Error" : isResponse(ext) ? "a Response" : undefined;
                       if(kind !== undefined || !isObject(ext)) {
                         throw new TypeError(
                           `[@laratype/http] typed middleware ${name} passed ${kind ?? typeof ext} to next(): pass an object of context keys, or call next()`,
@@ -590,7 +590,15 @@ export default class Request extends AppServiceProvider {
                   caller: `middleware ${currentPipeline.handler.name || "(anonymous)"}`,
                   handle: (run) => middleware.handle(requestInstance, middlewareRes, run),
                   hasError: () => error !== undefined,
-                  proceed: (value) => next(value),
+                  proceed: (value, refuse) => {
+                    // A Response is an answer, never a value for the next step (H59 #507)
+                    if(isResponse(value)) {
+                      return refuse(new TypeError(
+                        `[@laratype/http] middleware ${currentPipeline.handler.name || "(anonymous)"} passed a Response to next(): return it instead`,
+                      ));
+                    }
+                    return next(value);
+                  },
                   // An error handed to a refused next() is still recorded as the answer, as a first next(error) is
                   onRefused: (value) => {
                     if(isError(value)) error ??= value;
