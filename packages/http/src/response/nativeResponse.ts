@@ -150,6 +150,10 @@ const isStreamDisturbed = (stream: ReadableStream<unknown>): boolean => {
   }
 };
 
+/** Whether a kept body can still be sent: anything but a stream that is locked or was already read. */
+export const isStreamSendable = (body: unknown): boolean =>
+  !isBodyStream(body) || !((body as ReadableStream<unknown>).locked || isStreamDisturbed(body as ReadableStream<unknown>));
+
 /**
  * Whether the Response's body was already read, its stream is locked or drained: sending such a body would crash the
  * adapter or answer empty. A cached lightweight Response has not materialized its body yet, so its raw cached stream is

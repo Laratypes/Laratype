@@ -9,7 +9,7 @@ import { ControllerMethodHttpStatusCode } from "../request/Request";
 import { BODY_HEADERS, REDIRECT_HEADERS, isBodyHeader, isRedirectHeader } from "./bodyHeaders";
 import { isBodylessResponse } from "./bodyless";
 import {
-  cancelResponseBody, isBodyStreamPassedOn, isNativeResponse, isResponseBodyUsed, markBodyStreamPassedOn, nativeResponseStatus, nativeResponseUrl,
+  cancelResponseBody, isBodyStreamPassedOn, isNativeResponse, isResponseBodyUsed, isStreamSendable, markBodyStreamPassedOn, nativeResponseStatus, nativeResponseUrl,
   readResponseCache,
 } from "./nativeResponse";
 import { quietLog } from "./undeclaredError";
@@ -263,9 +263,12 @@ const resolveNativeResponse = (ctx: Context, response: globalThis.Response, rout
       unsent = ["content-encoding", "content-length"];
     }
   }
+  const emptied = status === 204 || status === 205;
   // The context's headers, without initializing Hono's response store when it has only prepared headers: ctx.body(null)
   // copies whichever store is current, so Hono can still assign the returned Response without rebuilding it.
   const contextHeaders = new Headers(ctx.body(null).headers);
+  // A 204 or 205 that is not lightweight keeps its own Content-Length, never the context's
+  if (!cache && emptied && contextHeaders.has("content-length")) unsent = ["content-length"];
   if (status >= 500) {
     scrubErrorHeaders(contextHeaders, CONTEXT_ERROR_HEADERS);
     // The context's own store is scrubbed too, so Hono's own header merge after `next()` cannot put a dropped cookie or
@@ -308,15 +311,26 @@ const resolveNativeResponse = (ctx: Context, response: globalThis.Response, rout
     statusText: response.statusText,
     headers,
   });
-  if (status >= 500) returnedErrors.add(keepErrorAnswer(ctx, sent));
+  // A lightweight Response has no statusText of its own, and reading it would materialize it
+  if (status >= 500) {
+    returnedAnswers.set(ctx, { status, statusText: cache ? undefined : response.statusText, headers: new Headers(headers), body });
+  }
   return sent;
 };
 
 /** The error's own answer, kept so the outermost scrub can put it back when a middleware replaces it (H29 #295) */
 const errorResponses = new WeakMap<Context, globalThis.Response>();
 
-/** The kept answers that are a returned native 5xx: the scrub runs over them although nothing was thrown */
-const returnedErrors = new WeakSet<globalThis.Response>();
+/** A returned native 5xx, for the outermost scrub: what puts it back when a middleware replaces it */
+interface ReturnedAnswer {
+  readonly status: number;
+  readonly statusText: string | undefined;
+  readonly headers: Headers;
+  /** The body as it was handed on, never cloned or teed: a stream has one reader */
+  readonly body: unknown;
+}
+
+const returnedAnswers = new WeakMap<Context, ReturnedAnswer>();
 
 /**
  * Keeps a clone of an error's answer for the outermost scrub: compose wraps the returned response in a new one that
@@ -328,9 +342,31 @@ const returnedErrors = new WeakSet<globalThis.Response>();
  */
 const keepErrorAnswer = (c: Context, response: globalThis.Response) => {
   cancelBody(errorResponses.get(c)?.body);
-  const kept = response.clone();
-  errorResponses.set(c, kept);
-  return kept;
+  errorResponses.set(c, response.clone());
+};
+
+/**
+ * The outermost scrub of a returned native 5xx: a middleware's non-error answer is replaced by the 5xx, and the header
+ * rules run over what is sent. A stream that a middleware locked or read cannot be sent: the 5xx then has no body
+ */
+const finishReturnedAnswer = (c: Context, { status, statusText, headers, body }: ReturnedAnswer) => {
+  if (!isFailureStatus(c.res.status)) {
+    const replaced = c.res;
+    const cookies = headers.getSetCookie();
+    const sendable = isStreamSendable(body);
+    c.res = new globalThis.Response(sendable ? body as BodyInit | null : null, { status, statusText, headers });
+    for (const cookie of cookies) {
+      if (!c.res.headers.getSetCookie().includes(cookie)) c.res.headers.append("Set-Cookie", cookie);
+    }
+    // The body headers are the 5xx's: Hono's `res` setter copied the replaced response's over
+    for (const name of BODY_HEADERS) {
+      const value = sendable ? headers.get(name) : null;
+      if (value === null) c.res.headers.delete(name);
+      else c.res.headers.set(name, value);
+    }
+    if (replaced.body !== body) cancelBody(replaced.body);
+  }
+  scrubErrorHeaders(c.res.headers, NATIVE_ERROR_HEADERS);
 };
 
 const scrubInstalled = new WeakSet<Hono>();
@@ -355,9 +391,11 @@ const installErrorScrub = (app: Hono) => {
       const answer = errorResponses.get(c);
       // Taken once: the scrub is the only reader, and an entry no put back uses is cancelled below (H29 #388)
       errorResponses.delete(c);
-      const returned = answer !== undefined && returnedErrors.has(answer);
-      if (!c.error && !returned) {
+      const returned = returnedAnswers.get(c);
+      returnedAnswers.delete(c);
+      if (!c.error) {
         cancelBody(answer?.body);
+        if (returned) finishReturnedAnswer(c, returned);
       }
       else {
         // A middleware answered the error with a non-error response (etag()'s 304): the error's own answer is put back,
@@ -371,20 +409,12 @@ const installErrorScrub = (app: Hono) => {
           for (const cookie of cookies) {
             if (!c.res.headers.getSetCookie().includes(cookie)) c.res.headers.append("Set-Cookie", cookie);
           }
-          // A returned Response keeps its own body headers: Hono's `res` setter copied the replaced response's over
-          if (returned) {
-            for (const name of BODY_HEADERS) {
-              const value = answer.headers.get(name);
-              if (value === null) c.res.headers.delete(name);
-              else c.res.headers.set(name, value);
-            }
-          }
           cancelBody(replaced.body);
         }
         else {
           cancelBody(answer?.body);
         }
-        scrubErrorHeaders(c.res.headers, returned ? NATIVE_ERROR_HEADERS : DROPPED_ERROR_HEADERS);
+        scrubErrorHeaders(c.res.headers);
       }
     }
   };

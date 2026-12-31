@@ -1,10 +1,10 @@
 // What is sent for a native Response after every middleware ran (docs/v1/http.md › Native Response): the 5xx rules, the
 // header rules of a bodyless status and of a decoded fetch() result, unsent streams and the refusal diagnostics.
 import "reflect-metadata";
-import { createServer, type Server } from "node:http";
+import { createServer, request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { gzipSync } from "node:zlib";
-import { getRequestListener } from "@hono/node-server";
+import { getRequestListener, serve as listen } from "@hono/node-server";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import type { Context } from "hono";
@@ -12,6 +12,7 @@ import { Container, depsRegistry } from "@laratype/core";
 import { HTTP_APP } from "@laratype/support";
 import { defineApi, defineContract, endpoint } from "@laratype/contract";
 import { Controller, Middleware, RequestKernel, ResponseKernel, Route } from "../../src/index";
+import { guardStreamErrors } from "../../../sauf/src/adapters/node/streamErrors";
 
 const NativeResponse = globalThis.Response;
 const anything = { "~standard": { version: 1, vendor: "test", validate: (value: unknown) => ({ value }) } } as const;
@@ -135,6 +136,103 @@ describe("a returned native 5xx keeps its rules after an outer middleware", () =
   });
 });
 
+describe("a returned 5xx with a stream body an outer middleware replaces", () => {
+  const source = () => {
+    const state = { pulls: 0, cancelled: false };
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        state.pulls += 1;
+        controller.enqueue(new TextEncoder().encode("x"));
+      },
+      cancel() { state.cancelled = true; },
+    }, { highWaterMark: 0 });
+    return { stream, state };
+  };
+  const headers = { "Content-Type": "text/plain", "Content-Disposition": "inline" };
+
+  it("is put back with one reader: nothing queues and a cancel reaches the source", async () => {
+    const { stream, state } = source();
+    const app = serve(bootApp((c) => { c.res = new Response("ok"); }), () => new Response(stream, { status: 503, headers }));
+    const response = await app.request("/target");
+    expect(response.status).toBe(503);
+    expect(response.headers.get("content-disposition")).toBe("inline");
+    const reader = response.body!.getReader();
+    for (let i = 0; i < 3; i++) await reader.read();
+    // One reader: no second branch pulls or keeps what the client read
+    expect(state.pulls).toBeLessThanOrEqual(4);
+    await reader.cancel();
+    expect(state.cancelled).toBe(true);
+  });
+
+  it("is put back when the replacing answer carries the same stream", async () => {
+    const { stream, state } = source();
+    const app = serve(bootApp((c) => { c.res = new Response(c.res.body, { status: 200 }); }), () => new Response(stream, { status: 503, headers }));
+    const response = await app.request("/target");
+    expect(response.status).toBe(503);
+    const reader = response.body!.getReader();
+    expect((await reader.read()).done).toBe(false);
+    expect(state.cancelled).toBe(false);
+    await reader.cancel();
+  });
+
+  it.each([
+    ["cloned", (c: Context) => { c.res.clone(); }],
+    ["read", async (c: Context) => { await c.res.body!.getReader().read(); }],
+  ])("is sent without a body or body headers when a middleware %s it first", async (_label, use) => {
+    const { stream } = source();
+    const app = serve(bootApp(async (c) => {
+      await use(c);
+      c.res = new Response("ok", { headers: { "Content-Type": "text/html", "Content-Length": "2" } });
+    }), () => new Response(stream, { status: 503, headers: { ...headers, "Retry-After": "5" } }));
+    const response = await app.request("/target");
+    expect(response.status).toBe(503);
+    for (const name of ["content-type", "content-disposition", "content-length"]) {
+      expect(response.headers.get(name)).toBeNull();
+    }
+    expect(response.headers.get("retry-after")).toBe("5");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.text()).toBe("");
+    expect(errors).not.toHaveBeenCalled();
+  });
+});
+
+describe("a returned 5xx whose stream fails is a failed transfer over HTTP", () => {
+  const transfer = async (chunks: number, guarded: boolean) => {
+    const app = serve(bootApp(), () => {
+      let sent = 0;
+      return new Response(new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (sent++ < chunks) controller.enqueue(new TextEncoder().encode("part;"));
+          else controller.error(new Error("stream failed"));
+        },
+      }), { status: 503, headers: { "Content-Type": "text/plain" } });
+    });
+    const server = listen({ fetch: guarded ? guardStreamErrors(app.fetch, () => {}) : app.fetch, port: 0 });
+    await new Promise((resolve) => server.once("listening", resolve));
+    try {
+      return await new Promise<{ status?: number, complete: boolean }>((resolve) => {
+        const request = httpRequest({ host: "127.0.0.1", port: (server.address() as AddressInfo).port, path: "/target" }, (res) => {
+          res.on("data", () => {});
+          res.on("error", () => {});
+          res.on("close", () => resolve({ status: res.statusCode, complete: res.complete }));
+        });
+        request.on("error", () => resolve({ complete: false }));
+        request.end();
+      });
+    }
+    finally {
+      server.close();
+    }
+  };
+
+  it.each([[0, false], [1, false], [0, true], [1, true]])("after %i chunks, guarded: %s", async (chunks, guarded) => {
+    const { status, complete } = await transfer(chunks, guarded);
+    expect(complete).toBe(false);
+    // The guard destroys a response that fails before its first chunk, which can be before the status line leaves
+    if (!(guarded && chunks === 0)) expect(status).toBe(503);
+  });
+});
+
 describe("header rules hold after the context headers are merged", () => {
   // Reads ctx.res, so Hono merges the context's store into the returned Response
   const describingAnotherBody = (c: Context) => {
@@ -147,6 +245,11 @@ describe("header rules hold after the context headers are merged", () => {
     const response = await app.request("/target");
     expect(response.status).toBe(status);
     expect(response.headers.get("content-length")).toBeNull();
+  });
+
+  it.each([204, 205])("sends no context Content-Length with a %i that is not lightweight", async (status) => {
+    const app = serve(bootApp(undefined, describingAnotherBody), () => new NativeResponse(null, { status }));
+    expect((await app.request("/target")).headers.get("content-length")).toBeNull();
   });
 
   it("sends no Content-Encoding or Content-Length with a decoded fetch() result", async () => {
