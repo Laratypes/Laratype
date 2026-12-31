@@ -940,6 +940,9 @@ merged @ 112ec823 (PR [#352](https://github.com/Laratypes/Laratype/pull/352), H6
 stays for 0.5 routes; `Route.api` builders take both it and the typed middleware. `MiddlewareHandler` stays the 0.5
 `(request, res, next)` type; the typed handler is `TypedMiddlewareHandler`, so the two names don't shadow each other.
 
+H58 [#502](https://github.com/Laratypes/Laratype/issues/502), one `next()` call for a 0.5 middleware class too: proposed @
+[fb04e3cb](https://github.com/Laratypes/Laratype/commit/fb04e3cb5b98fb95635ded34955a664639a5149b).
+
 ### Public API
 [`packages/http/src/middleware/defineMiddleware.ts`](https://github.com/Laratypes/Laratype/blob/112ec823994208673974b071b1a57351042ae121/packages/http/src/middleware/defineMiddleware.ts) ·
 [`routing/api/types.ts`](https://github.com/Laratypes/Laratype/blob/112ec823994208673974b071b1a57351042ae121/packages/http/src/routing/api/types.ts)
@@ -1030,6 +1033,10 @@ interface EndpointRouteBuilder {                       // the r of an endpoints 
   and run in route order, each once (duplicates removed, as [Router v2](#router-v2) says). The registry's
   `RouteEntry.middleware` keeps both, in order. `sauf route:list` names a typed middleware by its handle's function name;
   an anonymous handle shows as `middleware`, so name it: `defineMiddleware(function audit(...) {...})`.
+- **One `next()` call:** a middleware, 0.5 class or typed, may call `next()` once; a second call is a `TypeError`,
+  whatever it passes. This holds for a call made without `await` next to the first one, after the middleware returned,
+  and after `next(error)`. A middleware that catches the `TypeError` can still return its own answer. Put a retry inside
+  the handler or around the outgoing call, not around `next()`.
 - **`withoutMiddleware`:** drops every middleware of the arguments from what the builder accumulated, by identity (the
   0.5 semantics), and returns a new builder: `r.middleware(Audit).withoutMiddleware(Audit)`. A dropped typed
   middleware's extension leaves the proof with it. Two distinct middleware of structurally identical types (two
@@ -1062,6 +1069,8 @@ Runtime `Error`s, prefixed `[@laratype/http] `:
   (a `TypeError` on a route without a contract: a method or a data field of the 0.5 request, own or inherited)
 - `typed middleware <name> called next() more than once` (a `TypeError`: the rest of the pipeline runs at most once per
   middleware)
+- `middleware <ClassName> called next() more than once` (a `TypeError`: the same rule for a 0.5 `Middleware` class;
+  `<ClassName>` is the class name, or `(anonymous)`)
 - `defineMiddleware(): expected a function (request, next), got <typeof>` (a `TypeError`)
 
 Type-level, at `r.contract()`:
@@ -1100,7 +1109,8 @@ Tests: [`packages/http/__tests__/routing/typedMiddleware.test.ts`](../../package
 [`typedMiddleware.test-d.ts`](../../packages/http/__tests__/routing/typedMiddleware.test-d.ts) (the accumulated ctx, the
 0.5 `MiddlewareHandler`, last-wins at the top level, four keys deep and in `params`, a declared `never` at the top level
 and nested, an `undefined`-only key, a self-referencing extension type, the reserved keys, and the missing middleware at
-`r.contract()`).
+`r.contract()`). [`packages/http/__tests__/request/middlewareNextOnce.test.ts`](../../packages/http/__tests__/request/middlewareNextOnce.test.ts)
+covers the one `next()` call of a 0.5 class on 0.5 and contract routes.
 
 ### Non-goals
 - **No typed middleware in `endpoints` callbacks yet** (0.5 classes only). TypeScript checks the controller parameter of
