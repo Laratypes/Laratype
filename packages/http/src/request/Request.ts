@@ -5,7 +5,7 @@ import ResponseKernel from "../response/Response";
 import { resolveContractResponse } from "../response/contractResponse";
 import { checkUndeclaredError } from "../response/undeclaredError";
 import type { KernelRouteParams, PolicyFactory, RouteParams } from "../contracts/Route";
-import { AppServiceProvider, ContextApi, InternalException, MetaDataKey, ModelBindingRegistry, ModelManagement, NotFoundException, UnauthorizedException, ValidationException } from "@laratype/support"
+import { AppServiceProvider, ContextApi, InternalException, MetaDataKey, ModelBindingRegistry, NotFoundException, UnauthorizedException, ValidationException } from "@laratype/support"
 import { FormValidation } from "@laratype/validation";
 import type { MiddlewareClass } from "../routing/api/types";
 import { Container } from "@laratype/core";
@@ -194,7 +194,35 @@ export default class Request extends AppServiceProvider {
     return (binding.model.constructor && binding.model.constructor.dataSource) || binding.model.dataSource;
   }
 
+  /**
+   * The property a 0.5 route filters a bound model by: its one primary column, declared on the model itself
+   * (docs/v1/http.md › Model binding). Any other primary key needs a resolver function.
+   */
+  private static bindingKey(param: string, model: any): string {
+    const columns = model.getRepository().metadata?.primaryColumns;
+    if(!columns?.length) {
+      throw new InternalException(`Model ${model.name} does not have a primary key defined.`)
+    }
+    const [{ propertyName, propertyPath = propertyName }] = columns;
+    if(columns.length > 1 || propertyPath !== propertyName) {
+      const reason = columns.length > 1 ? "composite" : "inside an embedded class";
+      throw new InternalException(
+        `[@laratype/http] model binding: \`${param}\` binds \`${model.name}\`, whose primary key is ${reason}: model binding`
+        + ` needs a model with one primary column. Fix: bind the param with a resolver function, Route.bind('${param}', (value) => ...).`,
+      )
+    }
+    return propertyName;
+  }
+
   public static async queryFromModelBinding(modelBindings: Record<string, any>) {
+    // Every bound model is checked before the first lookup, so a refused binding runs no query
+    const keys = new Map<string, string>();
+    for (const [param, binding] of Object.entries(modelBindings)) {
+      if (typeof binding.param === "string" && this.isModel(binding)) {
+        keys.set(param, this.bindingKey(param, binding.model));
+      }
+    }
+
     const models = await Promise.all(
       Object.entries(modelBindings).map(async ([key, binding]) => {
         const isModel = this.isModel(binding);
@@ -206,10 +234,7 @@ export default class Request extends AppServiceProvider {
         else if(isModel) {
           const modelClass = binding.model;
           const paramValue = binding.param;
-          const primaryKey = ModelManagement.getPrimaryKeyFromModel(modelClass);
-          if(!primaryKey) {
-            throw new InternalException(`Model ${modelClass.name} does not have a primary key defined.`)
-          }
+          const primaryKey = keys.get(key)!;
           try {
             modelInstance = await modelClass.findOne({
               where: {
