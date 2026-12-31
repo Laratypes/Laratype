@@ -1,6 +1,5 @@
 // H58 #502: a middleware may call next() once; a second call is a TypeError (docs/v1/http.md › Typed middleware)
 import "reflect-metadata";
-import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -28,6 +27,7 @@ type Next = (request: unknown) => Promise<unknown>;
 
 const HANDLER_DATA = "handler-data";
 let handled = 0;
+let handlerFails = false;
 /** What the retrying middleware got from its second call. */
 let refused: unknown[] = [];
 let denyContractAuth = false;
@@ -79,6 +79,7 @@ class RetryAndKeep extends Middleware {
 class Reads extends Controller {
   index() {
     handled++;
+    if (handlerFails) throw errors.unauthorized();
     return { secret: HANDLER_DATA };
   }
 }
@@ -214,6 +215,7 @@ beforeEach(() => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
   logged = vi.spyOn(console, "error").mockImplementation(() => {});
   handled = 0;
+  handlerFails = false;
   refused = [];
   denyContractAuth = false;
   scopeDenies = false;
@@ -317,8 +319,6 @@ describe("a second next() otherwise", () => {
     ["undefined", undefined],
     ["null", null],
     ["a string", "again"],
-    ["an Error", new Error("late")],
-    ["an Error of another realm", runInNewContext("new Error('late')")],
   ])("is refused whatever it passes: %s", async (_label, value) => {
     let second: unknown;
     const app = route(using(async (request, next) => {
@@ -326,7 +326,7 @@ describe("a second next() otherwise", () => {
       second = await next(value).catch((error: unknown) => error);
       return first;
     }));
-    // The answer the middleware returns after catching is sent; a refused next(error) records no error
+    // The answer the middleware returns after catching is sent
     expect(await send(app, "/legacy")).toEqual({ status: 200, text: JSON.stringify({ secret: HANDLER_DATA }) });
     expect(second).toEqual(new TypeError(MESSAGE));
     expect(handled).toBe(1);
@@ -464,5 +464,130 @@ describe("a second next() nobody awaits", () => {
     } finally {
       process.off("unhandledRejection", unhandled);
     }
+  });
+});
+
+describe("an Error passed to a refused next(error)", () => {
+  const forbidding = { args: [], ability: "view", modelPolicy: Article, handle: async () => { throw errors.forbidden(); } };
+
+  interface Failure {
+    readonly label: string;
+    readonly status: number;
+    readonly calls: number;
+    readonly path: string;
+    readonly body?: string;
+    readonly arrange?: () => void;
+    readonly app: (middleware: MiddlewareItem[]) => Hono;
+  }
+
+  const failures: Failure[] = [
+    { label: "0.5: auth 401", status: 401, calls: 0, path: "/legacy", app: legacy([Throws]) },
+    { label: "0.5: policy 403", status: 403, calls: 0, path: "/legacy", app: legacy([], { can: forbidding }) },
+    { label: "0.5: 422", status: 422, calls: 0, path: "/legacy", body: "{}", app: legacy([], { request: NameRequired }) },
+    { label: "0.5: a handler error", status: 401, calls: 1, path: "/legacy", arrange: () => { handlerFails = true; }, app: legacy([]) },
+    { label: "contract: auth 401", status: 401, calls: 0, path: "/api/plain", app: contract("plain", denyingTyped) },
+    { label: "contract: policy 403", status: 403, calls: 0, path: "/api/scoped", arrange: () => { policyDenies = true; }, app: contract("scoped") },
+    { label: "contract: 422", status: 422, calls: 0, path: "/api/plain", body: "{}", app: contract("plain") },
+    { label: "contract: a handler error", status: 401, calls: 1, path: "/api/plain", arrange: () => { handlerFails = true; }, app: contract("plain") },
+  ];
+
+  class Forwards extends Middleware {
+    async handle(request: Request, _res: globalThis.Response, next: Next) {
+      try {
+        return await next(request);
+      } catch (error) {
+        next(error);
+      }
+    }
+  }
+
+  class ReturnsForward extends Middleware {
+    async handle(request: Request, _res: globalThis.Response, next: Next) {
+      try {
+        return await next(request);
+      } catch (error) {
+        return next(error);
+      }
+    }
+  }
+
+  it.each(failures)("$label: a catch that does not return next(error) answers the error", async (failure) => {
+    failure.arrange?.();
+    const original = await send(failure.app([]), failure.path, failure.body);
+    expect(original.status).toBe(failure.status);
+    handled = 0;
+
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      expect(await send(failure.app([Forwards]), failure.path, failure.body)).toEqual(original);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(handled).toBe(failure.calls);
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it.each(failures)("$label: `return next(error)` in the catch answers the TypeError, the generic 500", async (failure) => {
+    failure.arrange?.();
+    const answer = await send(failure.app([ReturnsForward]), failure.path, failure.body);
+    expect(answer.status).toBe(500);
+    expect(answer.text).not.toContain(HANDLER_DATA);
+    expect(handled).toBe(failure.calls);
+    expect(loggedText()).toContain("[@laratype/http] middleware ReturnsForward called next() more than once");
+  });
+
+  it("is the answer when a middleware around catches the TypeError of `return next(error)`", async () => {
+    const around = using((request, next) => next(request).catch(() => response({ own: true }, 202)));
+    const inner = using(async (request, next) => {
+      await next(request);
+      return next(errors.forbidden());
+    });
+    expect((await send(route(around, inner), "/legacy")).status).toBe(403);
+    expect(handled).toBe(1);
+  });
+
+  it("is kept when a later one passes another", async () => {
+    const app = route(using(async (_request, next) => {
+      await next(errors.unauthorized());
+      next(errors.forbidden());
+      next(errors.forbidden());
+    }));
+    expect((await send(app, "/legacy")).status).toBe(401);
+  });
+
+  it("is the first of two refused ones", async () => {
+    const app = route(using(async (request, next) => {
+      await next(request);
+      next(errors.unauthorized());
+      next(errors.forbidden());
+    }));
+    expect((await send(app, "/legacy")).status).toBe(401);
+    expect(handled).toBe(1);
+  });
+
+  it("is the answer after a success", async () => {
+    const app = route(using(async (request, next) => {
+      const result = await next(request);
+      next(errors.forbidden());
+      return result;
+    }));
+    const answer = await send(app, "/legacy");
+    expect(answer.status).toBe(403);
+    expect(answer.text).not.toContain(HANDLER_DATA);
+    expect(handled).toBe(1);
+  });
+
+  it("is the answer of a middleware that catches the TypeError and returns its own", async () => {
+    let second: unknown;
+    const app = route(using(async (request, next) => {
+      await next(request);
+      second = await next(errors.forbidden()).catch((error: unknown) => error);
+      return response({ own: true }, 202);
+    }));
+    expect((await send(app, "/legacy")).status).toBe(403);
+    expect(second).toEqual(new TypeError(MESSAGE));
+    expect(handled).toBe(1);
   });
 });

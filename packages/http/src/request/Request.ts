@@ -537,7 +537,11 @@ export default class Request extends AppServiceProvider {
               // A middleware may call next() once per run: a second call is a TypeError (H58 #502)
               let called = false;
               const once = (value?: unknown): Promise<unknown> => {
-                if(called) return refuseSecondNext(`middleware ${currentPipeline.handler.name || "(anonymous)"}`);
+                if(called) {
+                  // An error handed to next() is the answer even when the call is refused: `next(error)` in a catch
+                  if(value instanceof Error) error ??= value;
+                  return refuseSecondNext(`middleware ${currentPipeline.handler.name || "(anonymous)"}`);
+                }
                 called = true;
                 return next(value);
               };
