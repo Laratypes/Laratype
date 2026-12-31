@@ -76,6 +76,16 @@ const snapshotExtension = (ext: object): object => {
   return Object.freeze(snapshot);
 };
 
+/**
+ * The TypeError of a second next(), as a rejection already marked handled: a call nobody awaits does not end the
+ * process, and a caller that awaits it still gets the error.
+ */
+const refuseSecondNext = (caller: string): Promise<never> => {
+  const refused = Promise.reject(new TypeError(`[@laratype/http] ${caller} called next() more than once`));
+  refused.catch(() => {});
+  return refused;
+};
+
 /** The ctx keys of a contract route an extension cannot replace: the validated input and the pinned endpoint. */
 const RESERVED_EXTENSION_KEYS: ReadonlySet<string> = new Set(["query", "body", "endpoint"]);
 
@@ -468,11 +478,7 @@ export default class Request extends AppServiceProvider {
               // One run of the rest of the pipeline per middleware: a second next() would advance the shared index again
               // and run the controller a second time (H6 #117)
               let called = false;
-              return await middleware.handle(requestInstance, async (ext): Promise<unknown> => {
-                if(called) {
-                  throw new TypeError(`[@laratype/http] typed middleware ${name} called next() more than once`);
-                }
-                called = true;
+              const proceed = async (ext: unknown): Promise<unknown> => {
                 if(ext !== undefined) {
                   if(!isObject(ext)) {
                     throw new TypeError(`[@laratype/http] typed middleware ${name} passed ${typeof ext} to next(): pass an object of context keys, or call next()`);
@@ -484,6 +490,12 @@ export default class Request extends AppServiceProvider {
                   extensions.push(extension);
                 }
                 return await next(arg);
+              };
+              // Not async: that would wrap the refusal in a new promise, which nothing has marked handled
+              return await middleware.handle(requestInstance, (ext): Promise<unknown> => {
+                if(called) return refuseSecondNext(`typed middleware ${name}`);
+                called = true;
+                return proceed(ext);
               });
             }
             else if(currentPipelineType === 'interceptors') {
@@ -497,12 +509,10 @@ export default class Request extends AppServiceProvider {
                 const name = interceptorName(interceptor);
                 let called = false;
                 const handle = interceptor.handle as unknown as (ctx: unknown, next: () => Promise<unknown>) => unknown;
-                return await handle(handlerArg, async () => {
-                  if(called) {
-                    throw new TypeError(`[@laratype/http] interceptor ${name} called next() more than once`);
-                  }
+                return await handle(handlerArg, () => {
+                  if(called) return refuseSecondNext(`interceptor ${name}`);
                   called = true;
-                  return await run();
+                  return run();
                 });
               };
               const answer = await run();
@@ -524,10 +534,21 @@ export default class Request extends AppServiceProvider {
               // one to read after `next()` (H21 #269)
               const previousResult = middleware.getPreviousResult();
               middleware.setPreviousResult(arg);
+              // A middleware may call next() once per run: a second call is a TypeError (H58 #502)
+              let called = false;
+              const once = (value?: unknown): Promise<unknown> => {
+                if(called) {
+                  // An error handed to a refused next() is still recorded as the answer, as a first next(error) is
+                  if(value instanceof Error) error ??= value;
+                  return refuseSecondNext(`middleware ${currentPipeline.handler.name || "(anonymous)"}`);
+                }
+                called = true;
+                return next(value);
+              };
               try {
                 // Read ctx.res lazily only here, for the 0.5 middleware: it gets the real context Response
                 const middlewareRes = typeof res === 'function' ? res() : res;
-                return await middleware.handle(requestInstance, middlewareRes, next);
+                return await middleware.handle(requestInstance, middlewareRes, once);
               } finally {
                 middleware.setPreviousResult(previousResult);
               }

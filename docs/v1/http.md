@@ -28,7 +28,7 @@ Decision record: S1 [#84](https://github.com/Laratypes/Laratype/issues/84), [DEC
 | [Node adapter: stream errors](#node-adapter-stream-errors) | proposed: PR [#454](https://github.com/Laratypes/Laratype/pull/454) @ b8427f90 (H25 [#276](https://github.com/Laratypes/Laratype/issues/276), H28 [#292](https://github.com/Laratypes/Laratype/issues/292)) |
 | [Native Response](#native-response) | proposed: [#481](https://github.com/Laratypes/Laratype/issues/481) (H51) @ 302e755d |
 | [Exceptions](#exceptions) | proposed: PR [#404](https://github.com/Laratypes/Laratype/pull/404) @ 23875e4e (H29 [#295](https://github.com/Laratypes/Laratype/issues/295), X3 [#392](https://github.com/Laratypes/Laratype/issues/392), H32 [#312](https://github.com/Laratypes/Laratype/issues/312)); error handling merged (#267, #272, #275); contract errors PR #307 @ 1d24eb0 (#108) |
-| [Typed middleware](#typed-middleware) | merged @ 112ec823 (PR [#352](https://github.com/Laratypes/Laratype/pull/352)) |
+| [Typed middleware](#typed-middleware) | merged @ 112ec823 (PR [#352](https://github.com/Laratypes/Laratype/pull/352)); one `next()` call proposed: [#502](https://github.com/Laratypes/Laratype/issues/502) (H58) @ [c0fed9ec](https://github.com/Laratypes/Laratype/commit/c0fed9ec7b1a332560e47911f590f7c68e4f8609) |
 | [Model binding](#model-binding) | proposed: PR [#420](https://github.com/Laratypes/Laratype/pull/420) @ 076be51a (H14 [#163](https://github.com/Laratypes/Laratype/issues/163), M2: implicit binding, `.withoutImplicitBinding()`, `.scopeBindings()`, generated `Register['models']`) over H7 [#118](https://github.com/Laratypes/Laratype/issues/118) (PR [#379](https://github.com/Laratypes/Laratype/pull/379) @ 1821cd59) |
 | [Policies on routes: .can()](#policies-on-routes-can) | superseded by [Authorization from the contract](#authorization-from-the-contract) (merged @ eef408a8, PR [#416](https://github.com/Laratypes/Laratype/pull/416), [#122](https://github.com/Laratypes/Laratype/issues/122)): the `authorize` capability + `{ policy }` |
 | [Authorization from the contract](#authorization-from-the-contract) | merged @ eef408a8 (PR [#416](https://github.com/Laratypes/Laratype/pull/416), H8 [#122](https://github.com/Laratypes/Laratype/issues/122)) |
@@ -940,6 +940,9 @@ merged @ 112ec823 (PR [#352](https://github.com/Laratypes/Laratype/pull/352), H6
 stays for 0.5 routes; `Route.api` builders take both it and the typed middleware. `MiddlewareHandler` stays the 0.5
 `(request, res, next)` type; the typed handler is `TypedMiddlewareHandler`, so the two names don't shadow each other.
 
+H58 [#502](https://github.com/Laratypes/Laratype/issues/502), one `next()` call for a 0.5 middleware class too: proposed @
+[c0fed9ec](https://github.com/Laratypes/Laratype/commit/c0fed9ec7b1a332560e47911f590f7c68e4f8609).
+
 ### Public API
 [`packages/http/src/middleware/defineMiddleware.ts`](https://github.com/Laratypes/Laratype/blob/112ec823994208673974b071b1a57351042ae121/packages/http/src/middleware/defineMiddleware.ts) ·
 [`routing/api/types.ts`](https://github.com/Laratypes/Laratype/blob/112ec823994208673974b071b1a57351042ae121/packages/http/src/routing/api/types.ts)
@@ -1030,6 +1033,17 @@ interface EndpointRouteBuilder {                       // the r of an endpoints 
   and run in route order, each once (duplicates removed, as [Router v2](#router-v2) says). The registry's
   `RouteEntry.middleware` keeps both, in order. `sauf route:list` names a typed middleware by its handle's function name;
   an anonymous handle shows as `middleware`, so name it: `defineMiddleware(function audit(...) {...})`.
+- **One `next()` call:** a middleware, 0.5 class or typed, may call `next()` once; a second call is a `TypeError`,
+  whatever it passes. A second call is refused also when it is made without `await` beside the first one, after the
+  middleware returned, or after `next(error)`. The promise a refused call returns raises no unhandled rejection when
+  nobody awaits it, for an interceptor too; a promise derived from it (`next().then(...)`) is the caller's to handle.
+  An `Error` passed to a refused `next(error)` of a 0.5 class, in a call made before the request is answered, is the
+  answer of the request, as with a first `next(error)`, unless the `TypeError` leaves the middleware
+  (`return next(error)` or `await next(error)`): that answers the generic 500; if a middleware around it catches that
+  `TypeError`, the passed error is the answer. A 0.5 class that catches the `TypeError` can still return its own answer
+  when the refused call passed no `Error`; typed middleware records no error. In a `catch` around
+  `next()`, rethrow with `throw error` instead of calling `next(error)`. Put a retry inside the handler or around the
+  outgoing call, not around `next()`.
 - **`withoutMiddleware`:** drops every middleware of the arguments from what the builder accumulated, by identity (the
   0.5 semantics), and returns a new builder: `r.middleware(Audit).withoutMiddleware(Audit)`. A dropped typed
   middleware's extension leaves the proof with it. Two distinct middleware of structurally identical types (two
@@ -1062,6 +1076,8 @@ Runtime `Error`s, prefixed `[@laratype/http] `:
   (a `TypeError` on a route without a contract: a method or a data field of the 0.5 request, own or inherited)
 - `typed middleware <name> called next() more than once` (a `TypeError`: the rest of the pipeline runs at most once per
   middleware)
+- `middleware <ClassName> called next() more than once` (a `TypeError`: the same rule for a 0.5 `Middleware` class;
+  `<ClassName>` is the class name, or `(anonymous)`)
 - `defineMiddleware(): expected a function (request, next), got <typeof>` (a `TypeError`)
 
 Type-level, at `r.contract()`:
@@ -1100,7 +1116,8 @@ Tests: [`packages/http/__tests__/routing/typedMiddleware.test.ts`](../../package
 [`typedMiddleware.test-d.ts`](../../packages/http/__tests__/routing/typedMiddleware.test-d.ts) (the accumulated ctx, the
 0.5 `MiddlewareHandler`, last-wins at the top level, four keys deep and in `params`, a declared `never` at the top level
 and nested, an `undefined`-only key, a self-referencing extension type, the reserved keys, and the missing middleware at
-`r.contract()`).
+`r.contract()`). [`packages/http/__tests__/request/middlewareNextOnce.test.ts`](../../packages/http/__tests__/request/middlewareNextOnce.test.ts)
+covers the one `next()` call of a 0.5 class on 0.5 and contract routes.
 
 ### Non-goals
 - **No typed middleware in `endpoints` callbacks yet** (0.5 classes only). TypeScript checks the controller parameter of
