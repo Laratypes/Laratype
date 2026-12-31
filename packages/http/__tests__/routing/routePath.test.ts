@@ -116,6 +116,29 @@ describe('route path refusal', () => {
     ).toThrow(`[@laratype/http] route GET "/api/a|b/users/:id": ${literalRefused('a|b', '|')}`)
   })
 
+  it('adds no route of a 0.5 group when one of its routes is refused', () => {
+    const good = { path: '/ok', method: 'get', controller: [LegacyController, 'show'] }
+    const bad = { path: '/a|b/:id', method: 'get', controller: [LegacyController, 'show'] }
+    for (const group of [
+      [good, bad],
+      [good, { path: '/nested', children: [good, bad] }],
+      { path: '', children: [good, bad] },
+      { ...good, children: [bad] },
+    ]) {
+      const app = new Hono()
+      expect(() => defineRouteGroup('/api', group as never, { apps: app } as never)).toThrow(literalRefused('a|b', '|'))
+      expect(app.routes, JSON.stringify(group)).toEqual([])
+    }
+  })
+
+  it('adds every route of an accepted 0.5 group, parents before children', () => {
+    const route = (path: string) => ({ path, method: 'get', controller: [LegacyController, 'show'] })
+    const app = new Hono()
+    const routes = defineRouteGroup('/api', [{ ...route('/a'), children: [route('/b')] }, route('/c')] as never, { apps: app } as never)
+    expect(routes.map((r) => r.path)).toEqual(['/api/a', '/api/a/b', '/api/c'])
+    expect([...new Set(app.routes.map((r) => r.path))]).toEqual(['/api/a', '/api/a/b', '/api/c'])
+  })
+
   it('refuses the named paths at Route.api ad-hoc, Route.api contract full path and 0.5 registration', () => {
     const paths: Array<[path: string, detail: string]> = [
       [String.raw`/api/p/:a{[\.$'*$]}`, `param "a": ${dollarRefused(String.raw`[\.$'*$]`)}`],
