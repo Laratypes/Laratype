@@ -524,10 +524,20 @@ export default class Request extends AppServiceProvider {
               // one to read after `next()` (H21 #269)
               const previousResult = middleware.getPreviousResult();
               middleware.setPreviousResult(arg);
+              // A middleware may call next() once per request: a second call is a TypeError (H58 #502)
+              let called = false;
+              const once = async (value?: unknown): Promise<unknown> => {
+                if(called) {
+                  const { name } = currentPipeline.handler;
+                  throw new TypeError(`[@laratype/http] middleware ${name || "(anonymous)"} called next() more than once`);
+                }
+                called = true;
+                return await next(value);
+              };
               try {
                 // Read ctx.res lazily only here, for the 0.5 middleware: it gets the real context Response
                 const middlewareRes = typeof res === 'function' ? res() : res;
-                return await middleware.handle(requestInstance, middlewareRes, next);
+                return await middleware.handle(requestInstance, middlewareRes, once);
               } finally {
                 middleware.setPreviousResult(previousResult);
               }
