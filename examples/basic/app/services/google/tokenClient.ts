@@ -11,7 +11,6 @@ export interface TokenClient {
 
 /**
  * Makes every request of the client settle: it fails after 10 seconds, and an answer the library throws on fails it too.
- * The library reads the answer outside its own `try`, in an event listener, where a throw would reach no one.
  */
 export const settleTokenRequests = (client: TokenClient) => {
   const execute = client._executeRequest;
