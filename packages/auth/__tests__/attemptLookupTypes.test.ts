@@ -45,9 +45,11 @@ const throwingTransformer = {
   from: (value: unknown) => String(value),
 }
 const codedTransformerError = Object.assign(new Error('transformer coded failed'), { code: 'COLUMN_VALUE_TYPE' })
+let thrownByTransformer: unknown
 const codedThrowingTransformer = {
   to: (value: unknown) => {
     if (value === 'boom') throw codedTransformerError
+    if (value === 'odd') throw thrownByTransformer
     return String(value)
   },
   from: (value: unknown) => String(value),
@@ -821,6 +823,34 @@ describe('TokenGuard.attempt() lookup field types over real TypeORM metadata', (
     expect(queries[0]!.parameters).toEqual(['plain'])
     check.mockRestore()
     make.mockRestore()
+  })
+
+  const coded = (properties: PropertyDescriptorMap): Error =>
+    Object.defineProperties(new Error('odd'), { code: { value: 'COLUMN_VALUE_TYPE', configurable: true }, ...properties })
+  const unreadable: PropertyDescriptor = {
+    get: () => {
+      throw new Error('unreadable')
+    },
+  }
+
+  it.each([
+    ['an error without a message', coded({ message: { value: undefined } })],
+    ['an error with a numeric message', coded({ message: { value: 42 } })],
+    ['an error whose message getter throws', coded({ message: unreadable })],
+    ['an error whose code getter throws', coded({ code: unreadable })],
+    ['undefined', undefined],
+    ['null', null],
+    ['a string', 'COLUMN_VALUE_TYPE'],
+    ['a plain object', { code: 'COLUMN_VALUE_TYPE', message: '[@laratype/database] where() x' }],
+  ])('passes on unchanged what a transformer throws: %s', async (_label, thrown) => {
+    thrownByTransformer = thrown
+    const outcome = await attemptAs(LookupUser, { throwingCode: 'odd', password: 'secret' }).then(
+      () => ({ resolved: true as const }),
+      (error: unknown) => ({ resolved: false as const, error }),
+    )
+    expect(outcome.resolved).toBe(false)
+    expect((outcome as { error: unknown }).error).toBe(thrown)
+    expect(queries).toEqual([])
   })
 
   it('applies the rule to a plain BaseEntity provider', async () => {

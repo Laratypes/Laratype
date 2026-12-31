@@ -103,11 +103,19 @@ const primaryKeyOf = (model: PrimaryKeyModel): string => {
  * Whether a thrown error is the refusal of the column value rule itself (docs/v1/database.md › Diagnostics). An error
  * a column transformer throws is passed on whatever its `code` is, so its stable prefix and code are both required.
  */
-const isColumnRuleRefusal = (error: unknown): boolean =>
-  error instanceof Error
-  && (error as { code?: unknown }).code === "COLUMN_VALUE_TYPE"
-  && (error.message.startsWith("[@laratype/database] where() ")
-    || error.message.startsWith("[@laratype/database] findOneBy(): "));
+const isColumnRuleRefusal = (error: unknown): boolean => {
+  if (!(error instanceof Error)) return false;
+  try {
+    const { code, message } = error as { code?: unknown; message?: unknown };
+    return code === "COLUMN_VALUE_TYPE"
+      && typeof message === "string"
+      && (message.startsWith("[@laratype/database] where() ")
+        || message.startsWith("[@laratype/database] findOneBy(): "));
+  } catch {
+    // An error that cannot be read is not the rule's refusal: the caller passes it on
+    return false;
+  }
+};
 
 /** Whether `name` is an embedded object itself, top-level or nested, refused as a lookup field. */
 const isEmbedName = (metadata: EntityMetadata, name: string): boolean =>

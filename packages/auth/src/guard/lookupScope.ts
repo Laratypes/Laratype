@@ -1,3 +1,4 @@
+import { isUint8Array } from "node:util/types";
 import { InternalException } from "@laratype/support";
 
 /**
@@ -40,10 +41,28 @@ const parametersOf = (
   return builder.expressionMap?.parameters ?? {};
 };
 
+/**
+ * The kind of a binary value that compares by its bytes: a `Buffer`, or a plain `Uint8Array` of any realm. A subclass of
+ * either, and every other value, has none.
+ */
+const binaryKind = (value: unknown): "buffer" | "bytes" | undefined => {
+  if (!isUint8Array(value)) return undefined;
+  const prototype: object | null = Object.getPrototypeOf(value);
+  if (prototype === Buffer.prototype) return "buffer";
+  // Only a built-in typed array prototype has its own BYTES_PER_ELEMENT, whatever realm it comes from
+  return prototype !== null && Object.hasOwn(prototype, "BYTES_PER_ELEMENT") ? "bytes" : undefined;
+};
+
+const sameBytes = (left: unknown, right: unknown): boolean => {
+  const kind = binaryKind(left);
+  return kind !== undefined && kind === binaryKind(right)
+    && Buffer.compare(left as Uint8Array, right as Uint8Array) === 0;
+};
+
 const sameValue = (left: unknown, right: unknown): boolean =>
   Object.is(left, right)
   || (left instanceof Date && right instanceof Date && left.getTime() === right.getTime())
-  || (left instanceof Uint8Array && right instanceof Uint8Array && Buffer.compare(left, right) === 0)
+  || sameBytes(left, right)
   || (Array.isArray(left) && Array.isArray(right) && left.length === right.length
     && left.every((value, index) => sameValue(value, right[index])));
 
