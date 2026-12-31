@@ -1,10 +1,11 @@
 import type { Request } from "@laratype/http";
-import type { Model } from "@laratype/database";
+import { Model, ModelQueryBuilder, type EntityMetadata, type Repository } from "@laratype/database";
 import { Facade } from "@laratype/core";
 import { Hash, ModelManagement, InternalException } from "@laratype/support";
 import type { Hasher } from "@laratype/support";
 import JWTVerification from "../verifications/jwt";
 import UnsupportedVerificationModeException from "../exceptions/UnsupportVerificationModeException";
+import { applyLookupScope, type LookupQueryBuilder } from "./lookupScope";
 import { passwordFieldOf } from "./passwordField";
 import type { GuardConfig } from "./tokens";
 
@@ -68,6 +69,17 @@ interface PrimaryKeyModel {
   };
 }
 
+/** The token lookup's query builder: the shared scope operations plus reading its one row. */
+interface LookupQuery extends LookupQueryBuilder {
+  getOne(): Promise<unknown>;
+}
+
+/** A model a token lookup can use: the primary key metadata plus its `findOneBy(where)` lookup. */
+interface TokenLookupModel extends PrimaryKeyModel {
+  findOneBy(where: Record<string, unknown>): Promise<unknown>;
+  createQueryBuilder?(alias?: string): LookupQuery;
+}
+
 /** The primary key's property name: a model without one cannot be loaded by a token, so it is a configuration error. */
 const primaryKeyOf = (model: PrimaryKeyModel): string => {
   const primaryKey = ModelManagement.getPrimaryKeyFromModel(model);
@@ -75,6 +87,84 @@ const primaryKeyOf = (model: PrimaryKeyModel): string => {
     throw new InternalException(`[@laratype/auth] Model ${model.name} does not have a primary key defined.`);
   }
   return primaryKey;
+};
+
+/**
+ * Whether a thrown error is the refusal of the column value rule itself (docs/v1/database.md › Diagnostics). An error
+ * a column transformer throws is passed on whatever its `code` is, so its stable prefix and code are both required.
+ */
+const isColumnRuleRefusal = (error: unknown): boolean =>
+  error instanceof Error
+  && (error as { code?: unknown }).code === "COLUMN_VALUE_TYPE"
+  && (error.message.startsWith("[@laratype/database] where() ")
+    || error.message.startsWith("[@laratype/database] findOneBy(): "));
+
+/** Whether `name` is an embedded object itself, top-level or nested, refused as a lookup field. */
+const isEmbedName = (metadata: EntityMetadata, name: string): boolean =>
+  (metadata.allEmbeddeds ?? metadata.embeddeds ?? []).some((embedded) => embedded.propertyPath === name);
+
+/** Whether `name` is a dotted path inside an embed, which TypeORM's object where reads with an undefined value. */
+const isEmbeddedPath = (metadata: EntityMetadata, name: string): boolean =>
+  (metadata.allEmbeddeds ?? metadata.embeddeds ?? []).some((embedded) => name.startsWith(`${embedded.propertyPath}.`));
+
+/** Whether `name` is a relation whose foreign key is also a declared column, which TypeORM's object where reads undefined. */
+const isDeclaredForeignKeyRelation = (metadata: EntityMetadata, name: string): boolean => {
+  const relation = (metadata.relations ?? []).find(
+    (candidate) =>
+      candidate.propertyPath === name
+      && (candidate.isManyToOne === true || candidate.isOneToOneOwner === true),
+  );
+  if (relation === undefined || relation.joinColumns?.length !== 1) return false;
+  return relation.joinColumns[0]!.propertyName !== relation.propertyName;
+};
+
+/** The many-to-one or owning one-to-one relation whose property path is `name`, if any. */
+const lookupRelation = (metadata: EntityMetadata, name: string): EntityMetadata["relations"][number] | undefined =>
+  (metadata.relations ?? []).find(
+    (relation) =>
+      relation.propertyPath === name
+      && (relation.isManyToOne === true || relation.isOneToOneOwner === true),
+  );
+
+/**
+ * The column a lookup field name is checked against: a column whose `propertyPath` is `name` (a top-level column,
+ * a declared foreign-key column or a relation's join column), else the single join column of a many-to-one or owning
+ * one-to-one relation whose `propertyPath` is `name`.
+ */
+const lookupColumn = (metadata: EntityMetadata, name: string): EntityMetadata["columns"][number] | undefined => {
+  const column = (metadata.columns ?? []).find((candidate) => candidate.propertyPath === name);
+  if (column !== undefined) return column;
+  const relation = lookupRelation(metadata, name);
+  return relation?.joinColumns?.length === 1 ? relation.joinColumns[0] : undefined;
+};
+
+/** Whether `name` is a many-to-one or owning one-to-one relation with two or more join columns. */
+const isCompositeRelation = (metadata: EntityMetadata, name: string): boolean => {
+  const relation = lookupRelation(metadata, name);
+  return relation !== undefined && (relation.joinColumns?.length ?? 0) >= 2;
+};
+
+/**
+ * Looks a model up by a token id through `findOneBy({ [primaryKey]: id })`: the id is tried as given first, and only
+ * when that lookup is refused with `COLUMN_VALUE_TYPE` and the id is a finite number is it tried once more as
+ * `String(id)`. An id that is not a string, a finite number or a bigint answers `false` before any query; a second
+ * refusal answers `false`; every other error rejects.
+ */
+const findUserByKey = async <T>(model: TokenLookupModel, id: unknown): Promise<T | false> => {
+  const primaryKey = primaryKeyOf(model);
+  if (typeof id !== "string" && typeof id !== "number" && typeof id !== "bigint") return false;
+  if (typeof id === "number" && !Number.isFinite(id)) return false;
+  const lookup = async (key: string | number | bigint): Promise<T | false> => {
+    try {
+      const user = (await model.findOneBy({ [primaryKey]: key })) as T | null | undefined;
+      return user ?? false;
+    } catch (error) {
+      if (!isColumnRuleRefusal(error)) throw error;
+      if (typeof key !== "number" || !Number.isFinite(key)) return false;
+      return lookup(String(key));
+    }
+  };
+  return lookup(id);
 };
 
 /** A primary column's value in the id map: an embed nests it under the embed's property (`{ data: { region } }`). */
@@ -102,6 +192,29 @@ const primaryKeyWhere = (model: PrimaryKeyModel, row: unknown): Record<string, u
     return undefined;
   }
   return id;
+};
+
+/**
+ * Whether `model` overrides the static createQueryBuilder(), directly or through a parent class. A model class from
+ * another copy of the package inherits the same TypeORM BaseEntity method when TypeORM is shared, so it is not an
+ * override; a copy that carries its own TypeORM compares unequal and takes the extra scope query below.
+ */
+const overridesCreateQueryBuilder = (model: PrimaryKeyModel): boolean => {
+  const create = (model as { createQueryBuilder?: unknown }).createQueryBuilder;
+  return typeof create === "function" && create !== Model.createQueryBuilder;
+};
+
+/**
+ * When the model overrides createQueryBuilder(), checks that the row findOneBy() loaded is still in that query scope:
+ * one more query by the row's full primary key through the same helper. A model without the override gets no query.
+ */
+const userInModelScope = async (model: TokenLookupModel, user: unknown): Promise<boolean> => {
+  if (!overridesCreateQueryBuilder(model) || typeof model.createQueryBuilder !== "function") return true;
+  const criteria = primaryKeyWhere(model, user);
+  if (!criteria) return false;
+  const query = applyLookupScope(model.createQueryBuilder(ALIAS), { kind: "fields", fields: criteria });
+  const row = await query.getOne();
+  return row !== null && row !== undefined;
 };
 
 /**
@@ -159,15 +272,23 @@ export default class TokenGuard<User = any> {
   /**
    * The user `token` belongs to, or `false` when it is unknown, expired, was issued for another guard or model, or
    * does not verify. A provider model (or the token's model) without a primary key throws `InternalException`.
+   * The token record lookup applies the token model's query scope alongside `token` and `expires_at`. The user lookup
+   * stays `findOneBy()`; when the user model overrides `createQueryBuilder()`, the found row is also checked by one more
+   * query through the same helper by its full primary key, and a row outside that scope or without a complete key
+   * answers `false` without writing `last_used_at`. A model without the override runs no extra query.
    */
   async verify(token: string): Promise<User | false> {
     let verificationMode: string = this.config.verification;
     let verifyRecord: any;
 
     if (this.tokenModel) {
-      verifyRecord = await this.tokenModel.createQueryBuilder().where('token = :token and expires_at > :expires_at', {
-        token,
-        expires_at: new Date(),
+      verifyRecord = await applyLookupScope(this.tokenModel.createQueryBuilder(this.tokenModel.name), {
+        kind: "sql",
+        sql: 'token = :token and expires_at > :expires_at',
+        parameters: {
+          token,
+          expires_at: new Date(),
+        },
       }).getOne();
 
       if (!verifyRecord) {
@@ -204,14 +325,10 @@ export default class TokenGuard<User = any> {
         return false;
       }
       // Without a token record nothing can revoke the token, so its user is loaded by the id it carries
-      const primaryKey = primaryKeyOf(provider);
       // issueToken() signs the primary key's value under `payload.id`, whatever the column is called
-      const id = decoded.payload?.id;
-      if (id === undefined || id === null) {
-        return false;
-      }
-      const user = await provider.findOneBy({ [primaryKey]: id } as any);
-      return (user as User) ?? false;
+      const user = await findUserByKey<User>(provider as TokenLookupModel, decoded.payload?.id);
+      if (!user || !(await userInModelScope(provider as TokenLookupModel, user))) return false;
+      return user;
     }
 
     // The record names the model the token was issued for, so its own primary key loads the user, not always `id`
@@ -221,11 +338,9 @@ export default class TokenGuard<User = any> {
     if (!modelResource || !isProviderModel(modelResource, provider) || type !== verifyRecord.tokenable_type) {
       return false;
     }
-    const user = await modelResource.findOneBy({
-      [primaryKeyOf(modelResource)]: verifyRecord.tokenable_id,
-    } as any);
+    const user = await findUserByKey<User>(modelResource as TokenLookupModel, verifyRecord.tokenable_id);
 
-    if (!user) {
+    if (!user || !(await userInModelScope(modelResource as TokenLookupModel, user))) {
       return false;
     }
 
@@ -240,11 +355,28 @@ export default class TokenGuard<User = any> {
    * `passwordField` (the model's `passwordField`, `password` by default): the user is looked up by the other fields
    * only, and the password is then checked with `Hash.checkAsync()`, since a salted hash can't be matched in the
    * query and scrypt stays off the event loop. A hash from an older format (0.5's sha256) is replaced on a
-   * successful login. A lookup that reaches the password check costs at least one scrypt derivation: an unknown user,
-   * or a user whose stored hash is a 0.5 sha256 or unparseable, also runs a dummy check (see `payDummyCheck()`). That
-   * padding is best effort: a password that is not a string, fields with no lookup value left, or a lookup value that is
-   * not a string, a boolean or a finite number answer `null` before any query and pay none, and a rejected dummy build
-   * answers `null` without a completed check.
+   * successful login. Every lookup field whose name is a column property path, or the property path of a
+   * many-to-one or owning one-to-one relation with one join column, must fit its column by the database column value
+   * rule (docs/v1/database.md › Model) — a `transformer.to` that returns something other than a scalar resolves
+   * `null` too. `ModelQueryBuilder.where()` checks the known fields before the lookup, while the lookup itself applies
+   * the fields through TypeORM's object where after the model's scope, so a column transformer's `to` runs twice for
+   * one attempt (the check and the query), as in `findOneBy()`. A value that does not fit its column, a composite
+   * relation name (two or more join columns), the name of an embed (top-level or nested), a dotted path inside an
+   * embed, or a relation whose foreign key is also a declared column answers `null` before any query and pays none; a
+   * `transformer.to` that throws rejects, as before. A lookup transformer must return the same result for the same
+   * input, because its `to` runs twice for one attempt (the check and the query). The lookup applies the query scope
+   * the model sets itself: conditions, joins, `withDeleted()` and selects from `createQueryBuilder()` stay, the
+   * model's conditions stay one unit and its parameters keep their values when a lookup field has the same name, and a
+   * user outside that scope is answered as an unknown user. An unknown field, a relation that is not many-to-one or
+   * owning one-to-one, or a leaf that exists only inside an embed goes to TypeORM's query builder unchanged after the
+   * known fields are checked; a name the model does not have rejects there, as a database error does. A lookup that
+   * reaches the password check costs at least one scrypt
+   * derivation: an unknown user, or a user whose stored hash is a 0.5 sha256 or unparseable, also runs a dummy check
+   * (see `payDummyCheck()`). That padding is best effort: a password that is not a string, fields with no lookup
+   * value left, a lookup value that is not a string, a boolean or a finite number, a lookup value that does not fit
+   * its column, a composite relation name, the name of an embed (top-level or nested), a dotted path inside an embed,
+   * or a relation whose foreign key is also a declared column answer `null` before any query and pay none, and a
+   * rejected dummy build answers `null` without a completed check.
    */
   async attempt(fields: Record<string, any>): Promise<User | null> {
     const model: typeof Model = this.config.provider;
@@ -257,10 +389,57 @@ export default class TokenGuard<User = any> {
       return null;
     }
 
-    const column = model.getRepository().metadata.findColumnWithPropertyName(passwordField);
+    const metadata = model.getRepository().metadata;
+    const names = Object.keys(where);
+    const knownFields: Record<string, unknown> = {};
+    const viewColumns: EntityMetadata["columns"] = [];
+    for (const name of names) {
+      // The name of an embed itself (top-level or nested) is refused, never used as a lookup condition
+      if (isEmbedName(metadata, name)) return null;
+      // A dotted path inside an embed is read as a nested path with an undefined value by TypeORM's object where
+      if (isEmbeddedPath(metadata, name)) return null;
+      // A composite relation key is several columns, so one scalar lookup value can never name it
+      if (isCompositeRelation(metadata, name)) return null;
+      // A relation whose foreign key is also a declared column is read undefined by TypeORM's object where
+      if (isDeclaredForeignKeyRelation(metadata, name)) return null;
+      const column = lookupColumn(metadata, name);
+      if (column === undefined) continue;
+      knownFields[name] = where[name];
+      // The public where() rule accepts only an own top-level column: strip the relation metadata so a declared
+      // foreign-key column or a relation's single join column is checked too.
+      viewColumns.push(Object.create(column, {
+        propertyName: { value: name },
+        propertyPath: { value: name },
+        relationMetadata: { value: undefined },
+      }));
+    }
+
+    if (Object.keys(knownFields).length > 0) {
+      // The rule only checks the known fields: the recorder discards the conditions, and the lookup below applies the
+      // fields through TypeORM's object where after the model's scope, so transformer to() runs twice as findOneBy().
+      const recorder = {
+        alias: ALIAS,
+        andWhere() {
+          return recorder;
+        },
+      };
+      try {
+        new ModelQueryBuilder({
+          metadata: Object.create(metadata, { columns: { value: viewColumns } }),
+          createQueryBuilder: () => recorder,
+        } as unknown as Repository<any>).where(knownFields);
+      } catch (error) {
+        if (isColumnRuleRefusal(error)) return null;
+        throw error;
+      }
+    }
+
+    const column = metadata.findColumnWithPropertyName(passwordField);
     if (!column) throw new Error(`[@laratype/auth] ${model.name} has no "${passwordField}" column (the guard's passwordField)`);
-    // addSelect: the password column is usually { select: false }
-    const user: any = await model.createQueryBuilder(ALIAS).where(where).addSelect(`${ALIAS}.${column.propertyPath}`).getOne();
+    // addSelect: the password column is usually { select: false }; the model's own scope stays alongside the lookup
+    const user: any = await applyLookupScope(model.createQueryBuilder(ALIAS), { kind: "fields", fields: where })
+      .addSelect(`${ALIAS}.${column.propertyPath}`)
+      .getOne();
     if (!user) {
       // Concurrent unknown users share one derivation, and the check still costs one derivation, as a wrong password does
       await payDummyCheck(password);

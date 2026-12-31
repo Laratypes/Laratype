@@ -41,6 +41,25 @@ export const fakeModel = (
   const columns = primaryColumns.map((column) =>
     typeof column === "string" ? { propertyName: column, propertyPath: column } : column,
   );
+  const metadataColumns = [
+    ...columns.map((column) => ({
+      propertyName: column.propertyName,
+      propertyPath: column.propertyPath ?? column.propertyName,
+      relationMetadata: undefined,
+      embeddedMetadata: undefined,
+      type: Number,
+    })),
+    {
+      propertyName: column,
+      propertyPath: column,
+      relationMetadata: undefined,
+      embeddedMetadata: undefined,
+      type: String,
+      isSelect: select,
+    },
+    { propertyName: "email", propertyPath: "email", relationMetadata: undefined, embeddedMetadata: undefined, type: String },
+    { propertyName: "isActive", propertyPath: "isActive", relationMetadata: undefined, embeddedMetadata: undefined, type: Boolean },
+  ].filter((entry, index, all) => all.findIndex((other) => other.propertyName === entry.propertyName) === index);
   /** The value at a primary column's property path: an embed nests its columns (`data.region`). */
   const readPath = (row: unknown, propertyPath: string): unknown =>
     propertyPath.split(".").reduce<unknown>((value, key) => {
@@ -86,6 +105,9 @@ export const fakeModel = (
       return {
         metadata: {
           primaryColumns: columns,
+          columns: metadataColumns,
+          relations: [],
+          embeddeds: [],
           getEntityIdMap,
           findColumnWithPropertyName: (name: string) =>
             name === column ? { propertyPath: column, isSelect: select } : undefined,
@@ -105,9 +127,15 @@ export const fakeModel = (
       builders();
       let where: Record<string, unknown> = {};
       const qb = {
+        alias,
         where(value: Record<string, unknown>) {
           where = value;
           calls.where.push(value);
+          return qb;
+        },
+        andWhere(sql: string, parameters: Record<string, unknown> = {}) {
+          const match = /\.`?([^`.]+)`? = :(\w+)/.exec(sql);
+          if (match) where[match[1]!] = parameters[match[2]!];
           return qb;
         },
         addSelect(selection: string) {
@@ -116,6 +144,7 @@ export const fakeModel = (
           return qb;
         },
         async getOne() {
+          if (Object.keys(where).length > 0 && calls.where.length === 0) calls.where.push({ ...where });
           // A typeorm entity: the login reads the column and the caller keeps the model's identity
           const row = rows.find((r) => matches(r, where));
           return row ? Object.assign(new User(), row) : null;

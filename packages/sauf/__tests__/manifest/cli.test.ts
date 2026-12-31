@@ -90,4 +90,14 @@ describe("sauf with a manifest scan error", () => {
       expect(output).toContain(`Error: ${MESSAGE}`);
     }
   }, 120_000);
+
+  it("dev fails with the scan's message, warned once", async () => {
+    const dev = await sauf("dev");
+    expect(dev.code, dev.output).not.toBe(0);
+    expect(dev.output).toContain(`Error: ${MESSAGE}`);
+    const warnings = dev.output
+      .split(/\r?\n/)
+      .filter((line) => line.includes(MESSAGE) && line.toUpperCase().includes("WARN"));
+    expect(warnings).toHaveLength(1);
+  }, 120_000);
 });

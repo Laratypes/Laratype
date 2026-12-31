@@ -6,7 +6,7 @@ import type { ContractPolicyChecks } from "../routing/api/contractPolicies"
 import type { MiddlewareItem } from "../middleware/defineMiddleware"
 import type { AnyInterceptor } from "../interceptor/defineInterceptor"
 import type { Bindings } from "../routing/api/proof"
-import type { MiddlewareClass, PolicyClass } from "../routing/api/types";
+import type { MiddlewareClass, PolicyClass, ResolvedBodyLimit } from "../routing/api/types";
 import Request from "../supports/Request";
 import type { METHOD } from "./Request";
 
@@ -82,6 +82,8 @@ export type RouteParams = {
   scopedBindings?: boolean,
   /** @internal The contract policy chain, built by `Route.api` for a route whose resolved `authorize` is true (H8 #122). */
   authorization?: RouteAuthorization,
+  /** @internal The route's resolved body caps, present only when at least one kind differs from the app value (H48 #382). */
+  bodyLimit?: ResolvedBodyLimit,
   withoutMiddleware?: Array<MiddlewareClass>,
   name?: string,
   meta?: any,

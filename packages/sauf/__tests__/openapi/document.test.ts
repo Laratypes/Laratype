@@ -1209,19 +1209,18 @@ describe("hostile contract input", () => {
     expect(JSON.parse(JSON.stringify(result.document)).paths).toEqual(result.document.paths);
   });
 
-  it("handles a very long path and a path param name with a brace", () => {
+  it("handles a very long path and refuses a path param name with a brace", () => {
     const long = `/${"a".repeat(10_000)}`;
     const contract = defineContract()({
       long: endpoint.get(long),
-      brace: endpoint.get("/:a}b"),
     });
     const result = openApi(defineApi({ edge: { contract, path: "/api/edge", scopes: [] } }));
     const path = `/api/edge${long}`;
     expect(Object.hasOwn(result.document.paths, path)).toBe(true);
     expect(result.document.paths[path]!.get!.summary).toBe(`GET ${path}`);
-    expect(result.document.paths["/api/edge/{a_b}"]!.get!.parameters).toEqual([
-      { name: "a_b", in: "path", required: true, schema: { type: "string" } },
-    ]);
+    expect(() => endpoint.get("/:a}b")).toThrow(
+      '[@laratype/contract] endpoint.get(): route "/:a}b": the path has an unbalanced "}"',
+    );
   });
 
   it("encodes literal braces and query delimiters in a path template", () => {

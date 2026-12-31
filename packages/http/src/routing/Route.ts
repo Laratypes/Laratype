@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { routePathIssue } from "@laratype/contract";
 import RequestKernel from "../request/Request";
 import type { AppServiceProvider } from "@laratype/support";
 import type { RouteOptions, RouteParams } from "../contracts/Route";
@@ -36,11 +37,19 @@ const _createNestedRoute = (
       policies.push(router.can);
     }
 
-    const routePath = normalizePath(`${path}${router.path}`);
+    const rawPath = normalizePath(`${path}${router.path}`);
+    const routePath = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
+    const issue = routePathIssue(routePath);
+    if (issue !== undefined) {
+      throw new TypeError(`[@laratype/http] route ${router.method.toUpperCase()} ${JSON.stringify(routePath)}: ${issue}`);
+    }
+    // A 0.5 route has no per-route body limit: a `bodyLimit` key on its options is ignored, leaving the app cap and
+    // the early read (docs/v1/http.md › Default body limit › Per-route body limit)
+    const { bodyLimit: _ignoredBodyLimit, ...routeOptions } = router as RouteOptions & { bodyLimit?: unknown };
     app[router.method](
       routePath,
       RequestKernel.handle({
-        ...router,
+        ...routeOptions,
         method: router.method,
         controller: router.controller,
         middleware: filteredMiddleware,

@@ -8,6 +8,10 @@ import { isContractError, isFailureStatus } from "@laratype/contract";
 import { ControllerMethodHttpStatusCode } from "../request/Request";
 import { BODY_HEADERS, REDIRECT_HEADERS, isBodyHeader, isRedirectHeader } from "./bodyHeaders";
 import { isBodylessResponse } from "./bodyless";
+import {
+  isBodyStreamPassedOn, isNativeResponse, isResponseBodyUsed, markBodyStreamPassedOn, nativeResponseStatus, nativeResponseUrl,
+  readResponseCache,
+} from "./nativeResponse";
 import { quietLog } from "./undeclaredError";
 
 /** The type a returned string is sent as (H41 #336): HTML needs an explicit `Response` content type. */
@@ -195,6 +199,107 @@ const cancelBody = (body: ReadableStream | null | undefined) => {
   body?.cancel().catch(() => {});
 };
 
+/** The headers a returned 5xx native Response drops: no Location/Refresh either; its body headers stay. */
+const NATIVE_ERROR_HEADERS = [...DROPPED_ERROR_HEADERS, ...REDIRECT_HEADERS];
+
+/** Codings fetch decodes itself, so the decoded body must not carry the upstream Content-Encoding/Content-Length. */
+const FETCH_DECODED_ENCODINGS = new Set(["gzip", "x-gzip", "deflate", "br"]);
+
+const isFetchDecodedEncoding = (value: string | null): boolean => {
+  if (!value) return false;
+  const tokens = value.split(",").map((token) => token.trim().toLowerCase()).filter(Boolean);
+  return tokens.length > 0 && tokens.every((token) => FETCH_DECODED_ENCODINGS.has(token));
+};
+
+const copyResponseHeaders = (source: Headers): Headers => {
+  const headers = new Headers(source);
+  const cookies = source.getSetCookie();
+  if (cookies.length) {
+    headers.delete("set-cookie");
+    for (const cookie of cookies) headers.append("set-cookie", cookie);
+  }
+  return headers;
+};
+
+/**
+ * Sends a web platform `Response` returned by a middleware or handler as a new Response copy: its status, statusText,
+ * headers, every `Set-Cookie` and body (streams untouched). The original Response is never written to. The context's
+ * headers (CORS, Vary, a middleware's cookie) merge as Hono merges them for a returned Response; a 5xx runs the error
+ * header scrub on both without changing its status or body. A body already read, drained or locked is a logged server
+ * error, never a crash or an empty 200.
+ */
+const resolveNativeResponse = (ctx: Context, response: globalThis.Response, routeOption?: KernelRouteParams): globalThis.Response => {
+  const cache = readResponseCache(response);
+  const status = nativeResponseStatus(response, cache);
+  if (!isHttpStatus(status)) refuseStatus(status);
+  const route = routeOption?.name ?? routeOption?.path ?? "response";
+  const bodyReadError = () =>
+    new TypeError(`[@laratype/http] ${route}: a native Response whose body has already been read cannot be sent: return an unread Response; build a new Response for each request`);
+  if (isResponseBodyUsed(response, cache)) throw bodyReadError();
+  // The body stream handed to the copy: a lightweight bodyless status passes none, and a non-stream body (a string,
+  // Buffer, Uint8Array or Blob) or a Response without a body hands over no stream and stays reusable. A stream is passed
+  // on once, whether or not it was read yet
+  const bodylessWithBody = cache !== undefined && isBodylessResponse(status) && cache[1] != null;
+  const body: unknown = cache ? (bodylessWithBody ? null : cache[1]) : response.body;
+  if (isBodyStreamPassedOn(body)) throw bodyReadError();
+  const url = nativeResponseUrl(response, cache);
+  let copied: globalThis.Response | undefined;
+  let headers: Headers;
+  if (cache) {
+    // A lightweight Response: a new Response of the same platform class from its raw cached body, with its own header
+    // copy (response as init keeps statusText and never materializes the original). A bodyless status drops a cached
+    // body and, for 204/205, Content-Length too.
+    copied = new globalThis.Response(body as BodyInit | null, response);
+    headers = copied.headers;
+    if (isBodylessResponse(status) && status !== 304) headers.delete("content-length");
+  } else {
+    headers = copyResponseHeaders(response.headers);
+    if (url && body !== null && isFetchDecodedEncoding(headers.get("content-encoding"))) {
+      headers.delete("content-encoding");
+      headers.delete("content-length");
+    }
+  }
+  // The context's headers, without initializing Hono's response store when it has only prepared headers: ctx.body(null)
+  // copies whichever store is current, so Hono can still assign the returned Response without rebuilding it.
+  const contextHeaders = new Headers(ctx.body(null).headers);
+  if (status >= 500) {
+    scrubErrorHeaders(contextHeaders, CONTEXT_ERROR_HEADERS);
+    // The context's own store is scrubbed too, so Hono's own header merge after `next()` cannot put a dropped cookie or
+    // cache header back. ctx.header writes the prepared store without initializing Hono's response store.
+    for (const name of CONTEXT_ERROR_HEADERS) ctx.header(name, undefined);
+    for (const cookie of contextHeaders.getSetCookie()) ctx.header("Set-Cookie", cookie, { append: true });
+    ctx.header("Cache-Control", "no-store");
+  }
+  const merge = (target: Headers) => {
+    for (const name of contextHeaders.keys()) {
+      // Hono keeps the response's own Content-Type and merges the other context headers over it; cookies from both
+      // sides are kept, so a middleware's cookie never drops the response's Set-Cookie values
+      if (name === "content-type" || name === "set-cookie") continue;
+      const value = contextHeaders.get(name);
+      if (value !== null) target.set(name, value);
+    }
+    for (const cookie of contextHeaders.getSetCookie()) {
+      if (!target.getSetCookie().includes(cookie)) target.append("set-cookie", cookie);
+    }
+    if (status >= 500) scrubErrorHeaders(target, NATIVE_ERROR_HEADERS);
+  };
+  // The cookies are on the returned Response now: clearing the context's Set-Cookie keeps Hono's own merge from
+  // replacing the Response's own cookies with the context's (ctx.header never initializes Hono's response store)
+  const releaseContextCookies = () => {
+    if (contextHeaders.getSetCookie().length) ctx.header("Set-Cookie", undefined);
+  };
+  merge(headers);
+  releaseContextCookies();
+  markBodyStreamPassedOn(body);
+  if (copied) return copied;
+  // Pass the body stream on itself (never teed): a client disconnect cancels the source, and a stream body is used once
+  return new globalThis.Response(body as BodyInit | null, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+};
+
 /** The error's own answer, kept so the outermost scrub can put it back when a middleware replaces it (H29 #295) */
 const errorResponses = new WeakMap<Context, globalThis.Response>();
 
@@ -338,6 +443,9 @@ export default class Response extends AppServiceProvider {
   }
 
   public static resolveResponse(ctx: Context, response?: any, routeOption?: KernelRouteParams) {
+    if(isNativeResponse(response)) {
+      return resolveNativeResponse(ctx, response, routeOption);
+    }
     let responseObj
     if(response instanceof ResponseSupport) {
       responseObj = response;

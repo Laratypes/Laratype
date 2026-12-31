@@ -13,6 +13,8 @@ import { errors, isStandardSchema, validate } from "@laratype/contract";
 import type { AnyEndpoint, StandardSchemaV1 } from "@laratype/contract";
 import { createReadBudget, publicIssue, readBody, readQuery, validateInput } from "./input";
 import type { RawInput } from "./input";
+import { hasCachedBody, resolveAppBodyLimit, routeRaisesBodyLimit } from "./bodyLimit";
+import { clearDeferredBodyRead, registerDeferredBodyRead } from "./deferredBody";
 import { isTypedMiddleware, middlewareName } from "../middleware/defineMiddleware";
 import type { AnyTypedMiddleware } from "../middleware/defineMiddleware";
 import { interceptorName } from "../interceptor/defineInterceptor";
@@ -36,6 +38,10 @@ const loggablePath = (path: string): string =>
     char === "\\" ? "\\\\" : `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+
+/** Whether a thrown error is a column value type refusal from the database rule (docs/v1/database.md › Diagnostics). */
+const isColumnValueTypeError = (error: unknown): boolean =>
+  typeof error === "object" && error !== null && (error as { code?: unknown }).code === "COLUMN_VALUE_TYPE";
 
 /**
  * The query `processData` parsed for a request, for the contract input: one parse per request, shared by the 0.5
@@ -73,6 +79,11 @@ const snapshotExtension = (ext: object): object => {
 /** The ctx keys of a contract route an extension cannot replace: the validated input and the pinned endpoint. */
 const RESERVED_EXTENSION_KEYS: ReadonlySet<string> = new Set(["query", "body", "endpoint"]);
 
+/** Whether the handler step (handler plus interceptors) completed with a value. */
+interface PipelineOutcome {
+  handlerCompleted?: boolean;
+}
+
 type PipeLineType = {
   type: 'middleware',
   handler: MiddlewareClass,
@@ -94,6 +105,8 @@ type PipeLineType = {
   handler: RequestSupport,
   /** A contract route's endpoint and raw input, validated before the handler runs. */
   contract?: { endpoint: AnyEndpoint, input: RawInput },
+  /** A raised route's deferred body read, run at the very start of this step (H48 #382). */
+  prepare?: () => Promise<void>,
 } | {
   type: 'controller',
   handler: any,
@@ -186,20 +199,28 @@ export default class Request extends AppServiceProvider {
       Object.entries(modelBindings).map(async ([key, binding]) => {
         const isModel = this.isModel(binding);
         let modelInstance;
-        if(isModel) {
+        // A route parameter is a path string: any other value is a miss before any model or resolver lookup
+        if (typeof binding.param !== "string") {
+          modelInstance = null;
+        }
+        else if(isModel) {
           const modelClass = binding.model;
           const paramValue = binding.param;
           const primaryKey = ModelManagement.getPrimaryKeyFromModel(modelClass);
           if(!primaryKey) {
             throw new InternalException(`Model ${modelClass.name} does not have a primary key defined.`)
           }
-          
-          modelInstance = await modelClass.findOne({
-            where: {
-              [primaryKey]: paramValue
-            }
-          });
-          
+          try {
+            modelInstance = await modelClass.findOne({
+              where: {
+                [primaryKey]: paramValue
+              }
+            });
+          } catch (error) {
+            if (!isColumnValueTypeError(error)) throw error;
+            // A key that does not fit its column is a miss (404), like a missing row
+            modelInstance = null;
+          }
         }
         else {
           modelInstance = await binding.model(binding.param);
@@ -294,11 +315,13 @@ export default class Request extends AppServiceProvider {
     }
   }
 
-  public static async pipeline(requestInstance: RequestSupport, pipelines: PipeLineType[], routeOption: KernelRouteParams, res: Response) {
+  public static async pipeline(requestInstance: RequestSupport, pipelines: PipeLineType[], routeOption: KernelRouteParams, res: Response | (() => Response), outcome?: PipelineOutcome) {
     if(pipelines.length) {
       const pipeline = async () => {
         let index = 0;
         let error: any;
+        // Interceptors wrap the handler: the handler step completes only when the whole interceptor chain returns
+        const hasInterceptors = pipelines.some((step) => step.type === 'interceptors');
         // What the handler gets: the 0.5 request, or the ctx of a contract route
         let handlerArg: unknown = requestInstance;
         // The `r.bind()` models, resolved once by the bindings step and merged into the ctx params (H7 #118)
@@ -318,6 +341,8 @@ export default class Request extends AppServiceProvider {
               return await next(arg);
             }
             if(currentPipelineType === 'request') {
+              // A raised route reads its body at the START of the request step, after auth, middleware and policies
+              if(currentPipeline.prepare) await currentPipeline.prepare();
               handlerArg = currentPipeline.contract
                 ? await this.contractContext(currentPipeline.contract, extensions, bound)
                 : this.applyExtensions(await this.processValidation(requestInstance, routeOption), extensions);
@@ -325,13 +350,17 @@ export default class Request extends AppServiceProvider {
             }
             else if(currentPipelineType === 'controller') {
               if(routeOption.controller) {
-                return await this.controllerKernel(routeOption.controller)(handlerArg)
+                const answer = await this.controllerKernel(routeOption.controller)(handlerArg);
+                if(outcome && !hasInterceptors) outcome.handlerCompleted = true;
+                return answer;
               }
               // An ad-hoc route (`r.get('/health', () => 'ok')`, H12 #139) has no contract: its handler gets the 0.5
               // request and the raw path params (no model binding), not the ctx of a contract handler
               if('handler' in routeOption) {
                 const { handler } = routeOption;
-                return await handler(requestInstance, ContextApi.getModelBindings())
+                const answer = await handler(requestInstance, ContextApi.getModelBindings());
+                if(outcome && !hasInterceptors) outcome.handlerCompleted = true;
+                return answer;
               }
               return await next(arg);
             }
@@ -451,7 +480,9 @@ export default class Request extends AppServiceProvider {
                   return await run();
                 });
               };
-              return await run();
+              const answer = await run();
+              if(outcome) outcome.handlerCompleted = true;
+              return answer;
             }
             else {
               // Constructor DI (H21 #269): the middleware comes from the request's container, as the controller does
@@ -469,7 +500,9 @@ export default class Request extends AppServiceProvider {
               const previousResult = middleware.getPreviousResult();
               middleware.setPreviousResult(arg);
               try {
-                return await middleware.handle(requestInstance, res, next);
+                // Read ctx.res lazily only here, for the 0.5 middleware: it gets the real context Response
+                const middlewareRes = typeof res === 'function' ? res() : res;
+                return await middleware.handle(requestInstance, middlewareRes, next);
               } finally {
                 middleware.setPreviousResult(previousResult);
               }
@@ -517,12 +550,24 @@ export default class Request extends AppServiceProvider {
       throw new TypeError(`${routeOption.name ?? routeOption.path}: a contract route validates its endpoint's query and body schemas, so it takes no request class (${routeOption.request.name})`);
     }
     return async (ctx: Context) => {
-      const body = await readBody(ctx.req);
-      const requestInstance = await this.processData(ctx.req, body);
+      const routeLimit = routeOption.bodyLimit;
+      // A route that raises any body kind above the app cap defers its read to the request step, after the auth guard,
+      // route middleware and policies (docs/v1/http.md › Default body limit › Per-route body limit)
+      const deferred = routeLimit !== undefined && routeRaisesBodyLimit(routeLimit);
+      let body: unknown;
+      if (!deferred) {
+        // A lowering route keeps the early read, measured against its own cap (equal to the smaller one); a route
+        // without an override reads under the app caps
+        body = await readBody(ctx.req, routeLimit === undefined ? undefined : { route: routeLimit, mode: "route" });
+      }
+      const requestInstance = await this.processData(ctx.req, deferred ? {} : body);
       // A contract route's raw input: Hono builds a new params object per call; the query is the one `processData`
       // parsed, so a contract route parses the URL once (H31 #308)
       const contract = endpoint && { endpoint, input: { params: ctx.req.param(), query: endpoint.def.query && parsedQueryOf.get(ctx.req), body } };
       const transformedRequest = this.transformRequest(requestInstance, routeOption);
+      const deferredRead = deferred && routeLimit !== undefined
+        ? registerDeferredBodyRead(ctx.req, routeLimit, () => readBody(ctx.req, { route: routeLimit, mode: "min" }))
+        : undefined;
       // For request.ip() (A5 #288, H30 #299). Non-enumerable, so logging or serializing the request doesn't copy the
       // Hono context, and the adapter's getConnInfo still reads the request's own context
       Object.defineProperty(transformedRequest, HONO_CONTEXT, { value: ctx, writable: false, enumerable: false, configurable: true });
@@ -571,7 +616,23 @@ export default class Request extends AppServiceProvider {
         if(routeOption.can?.length) {
           pipelines.push(...routeOption.can.map(c => ({ type: 'policies' as const, handler: c })));
         }
-        pipelines.push({ type: 'request' as const, handler: transformedRequest, contract });
+        const prepare = deferredRead && (async () => {
+          // At the START of the request step, check whether Hono's body cache is already filled. A body cached by then,
+          // or a read started earlier from elsewhere (a route middleware's `request.all()`), is measured against the
+          // smaller of the route's and the app's cap; only this step's own read uses the route cap as it is.
+          const cached = hasCachedBody(ctx.req);
+          const pending = deferredRead.pending();
+          const result = pending !== undefined
+            ? await pending
+            : cached
+              ? await deferredRead.startMin()
+              : await readBody(ctx.req, { route: deferredRead.route, mode: "route" });
+          clearDeferredBodyRead(ctx.req);
+          const query = parsedQueryOf.get(ctx.req) ?? readQuery(ctx.req);
+          ctx.req.input = { ...firstQueryValues(query), ...(result as Record<string, any>) };
+          if (contract) contract.input.body = result;
+        });
+        pipelines.push({ type: 'request' as const, handler: transformedRequest, contract, ...(prepare ? { prepare } : {}) });
         // After validation and bindings, before the handler (H11 #138): a cache hit still validates the request
         if(routeOption.endpoint && routeOption.interceptors?.length) {
           pipelines.push({ type: 'interceptors' as const, handler: routeOption.interceptors });
@@ -579,14 +640,23 @@ export default class Request extends AppServiceProvider {
         pipelines.push({ type: 'controller' as const, handler: 'controller' });
 
         try {
-          const pipelineResult = await this.pipeline(transformedRequest, pipelines, routeOption, ctx.res);
+          const outcome: PipelineOutcome = {};
+          // A getter so a route without a 0.5 middleware does not initialize Hono's response store: a native Response
+          // can then be assigned by Hono as it is, without rebuilding (or materializing its lightweight class)
+          const pipelineResult = await this.pipeline(transformedRequest, pipelines, routeOption, () => ctx.res, outcome);
           if(pipelineResult instanceof Error) {
             throw pipelineResult;
           }
           // `await`ed inside the try: a contract response resolution that rejects (a `JsonResource` whose `toJson()`
           // throws) is a route error too, and must be checked, not escape the catch as a rejected promise
           return routeOption.endpoint
-            ? await resolveContractResponse(ctx, pipelineResult, routeOption.endpoint, routeOption.name ?? routeOption.path)
+            ? await resolveContractResponse(
+              ctx,
+              pipelineResult,
+              routeOption.endpoint,
+              routeOption.name ?? routeOption.path,
+              outcome.handlerCompleted === true,
+            )
             : ResponseKernel.resolveResponse(ctx, pipelineResult, routeOption);
         }
         catch (error) {

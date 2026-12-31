@@ -332,17 +332,16 @@ describe('the same-route check (H37 #322)', () => {
     // A later Hono bump that changes it fails here instead of reopening the shadowing gap.
     expect(splitRoutingPath('/api/users/:x{\\{}/me')).toEqual(['api', 'users', ':x{\\{}', 'me'])
     expect(splitRoutingPath('/api/users/:x{[}]}/me')).toEqual(['api', 'users', ':x{[}]}', 'me'])
-    // Without the first-} rule the nested-brace route reads as three segments and misses /api/users/:a/:b
+    // A brace instead of a quantifier is refused at registration, before the route reaches the same-route check
     const nested = defineContract()({ show: endpoint.get('/:a/:b').response(anything) })
     const nestedApi = defineApi({ n: { contract: nested, path: '/api/users', scopes: [] } })
     expect(() =>
       Route.api(nestedApi, (r) => [r.contract(nested, OkController), r.get('/api/users/:x{\\{}/me', () => 'shadowed')]),
-    ).toThrow("[@laratype/http] Route.api: r.get('/api/users/:x{\\{}/me') can match the same requests as n.show (GET /api/users/:a/:b)")
-    // A } inside a class ends the group too; the route still splits as Hono serves it
+    ).toThrow(/the path has an unbalanced "\{"/)
     const cls = defineContract()({ show: endpoint.get('/:a/:b').response(anything) })
     const clsApi = defineApi({ c: { contract: cls, path: '/api/users', scopes: [] } })
     expect(() => Route.api(clsApi, (r) => [r.contract(cls, OkController), r.get('/api/users/:x{[}]}/me', () => 'shadowed')])).toThrow(
-      "[@laratype/http] Route.api: r.get('/api/users/:x{[}]}/me') can match the same requests as c.show (GET /api/users/:a/:b)",
+      /the path has an unbalanced "\}"/,
     )
     // A `/` inside a group stays in its segment, and spansSegments still reads the pattern as spanning
     const grouped = defineContract()({ show: endpoint.get('/:x/:y').response(anything) })
@@ -433,10 +432,10 @@ describe('the same-route check (H37 #322)', () => {
     expect(() => Route.api(emptyApi, (r) => [r.contract(empty, OkController), r.get('/a//b', () => 'shadowed')])).toThrow(
       "[@laratype/http] Route.api: r.get('/a//b') can match the same requests as e.show (GET /a/:x{a*}/b)",
     )
-    // An ad-hoc pattern Hono cannot compile is read as able to match the empty segment (the route fails at mount)
+    // A pattern that is not a valid regular expression is refused at registration
     expect(() =>
-      Route.api(appApi, (r) => [r.contract(users, UserController), r.get('/a//b', () => 'a'), r.get('/a/:x{[}/b', () => 'b')]),
-    ).toThrow("[@laratype/http] Route.api: r.get('/a/:x{[}/b') can match the same requests as another r.get('/a//b')")
+      Route.api(appApi, (r) => [r.contract(users, UserController), r.get('/a/:x{[}/b', () => 'b')]),
+    ).toThrow('[@laratype/http] Route.api: r.get(\'/a/:x{[}/b\'): param "x": the regex "[" is not a valid regular expression by itself')
   })
 
   it('reads an optional expansion as Hono rebuilds it, so an empty segment is dropped', () => {

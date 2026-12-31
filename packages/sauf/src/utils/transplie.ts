@@ -39,6 +39,11 @@ export default class Transpile {
     return this.runner;
   }
 
+  /** The runner `init()` created, if any, without creating one. */
+  public peekRunner(): Runner | undefined {
+    return this.runner;
+  }
+
   public async close() {
     if(this.runner) {
       await this.runner.close();

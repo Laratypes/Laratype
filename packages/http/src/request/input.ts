@@ -6,6 +6,7 @@ import type { AnyEndpoint, StandardIssue, StandardSchemaV1 } from "@laratype/con
 import { bodyCacheOf } from "./bodyCache";
 import type { BodyCache } from "./bodyCache";
 import { enforceBodyLimit, formMediaType, isJsonMediaType, isPayloadTooLarge } from "./bodyLimit";
+import type { BodyLimitReadOptions } from "./bodyLimit";
 
 /**
  * Parsing and validation of a request's input (docs/v1/validation.md › Pipeline validation and 422): the body by its
@@ -438,13 +439,13 @@ const readJsonBody = async (request: HonoRequest): Promise<unknown> => {
  * only. The default body limit runs after those checks (H44 #341), so a body over its cap is the 413 before anything
  * reads the stream.
  */
-export const readBody = async (request: HonoRequest): Promise<unknown> => {
+export const readBody = async (request: HonoRequest, limits?: BodyLimitReadOptions): Promise<unknown> => {
   const contentType = request.header("Content-Type");
   if (contentType !== undefined) {
     if (hasMultipleMediaTypes(contentType)) throw badRequest(MULTIPLE_MEDIA_TYPES);
     if (hasFormMediaTypeOutsideLeading(contentType)) throw badRequest(FORM_MEDIA_TYPE_OUTSIDE_LEADING);
   }
-  await enforceBodyLimit(request);
+  await enforceBodyLimit(request, limits);
   return isJsonMediaType(contentType) ? readJsonBody(request) : readFormBody(request);
 };
 

@@ -381,6 +381,13 @@ describe('a custom password column end to end', () => {
       getRepository: () => ({
         metadata: {
           primaryColumns: [{ propertyName: 'id' }],
+          columns: [
+            { propertyName: 'id', propertyPath: 'id', relationMetadata: undefined, embeddedMetadata: undefined, type: Number },
+            { propertyName: 'email', propertyPath: 'email', relationMetadata: undefined, embeddedMetadata: undefined, type: String },
+            { propertyName: 'pass', propertyPath: 'pass', relationMetadata: undefined, embeddedMetadata: undefined, type: String, isSelect: false },
+          ],
+          relations: [],
+          embeddeds: [],
           findColumnWithPropertyName: (name: string) => (name === 'pass' ? { propertyPath: 'pass', isSelect: false } : undefined),
         },
         save: async (data: Row) => {
@@ -398,8 +405,14 @@ describe('a custom password column end to end', () => {
       createQueryBuilder: () => {
         let where: Record<string, unknown> = {}
         const query = {
+          alias: 'user',
           where(value: Record<string, unknown>) {
             where = value
+            return query
+          },
+          andWhere(sql: string, parameters: Record<string, unknown> = {}) {
+            const match = /\.`?([^`.]+)`? = :(\w+)/.exec(sql)
+            if (match) where[match[1]!] = parameters[match[2]!]
             return query
           },
           addSelect() {
@@ -471,6 +484,17 @@ describe('PassportGuard.verifyLocal()', () => {
     expect(broken.err).toBeInstanceOf(Error)
     expect((broken.err as Error).message).toContain('has no "pass" column')
     expect(broken.user).toBe(false)
+  })
+
+  it('answers a username that does not fit its column as wrong credentials before any query', async () => {
+    const { User, calls, builders } = fakeModel([{ id: 1, email: 'ada@example.com', password: Hash.make('secret') }])
+    const refused = await inApp(User, () => verifyLocal(User, 42, 'secret'))
+    expect(refused.err).toBeNull()
+    expect(refused.user).toBe(false)
+    expect(refused.info).toEqual({ message: 'Incorrect username or password.' })
+    expect(builders).not.toHaveBeenCalled()
+    expect(calls.where).toEqual([])
+    expect(calls.addSelect).toEqual([])
   })
 
   it('refuses empty field names, or the same name twice, at boot', () => {

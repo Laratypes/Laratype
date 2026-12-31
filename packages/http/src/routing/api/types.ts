@@ -51,6 +51,27 @@ type WithoutMiddleware<M extends readonly MiddlewareItem[], W extends readonly M
   : [];
 
 /**
+ * The per-kind caps of a route's body limit (docs/v1/http.md › Default body limit › Per-route body limit): each set
+ * kind is a finite, positive, safe integer; a missing kind keeps the contract's or the app's value. There is no
+ * `false` and no bare-number form.
+ */
+export interface RouteBodyLimit {
+  readonly json?: number;
+  readonly form?: number;
+  readonly multipart?: number;
+}
+
+/**
+ * The resolved per-kind caps of a route: every kind is a byte count, or `false` when the app has no cap for it. A
+ * route's `RouteEntry.bodyLimit` carries this map only when at least one kind differs from the app value.
+ */
+export interface ResolvedBodyLimit {
+  readonly json: number | false;
+  readonly form: number | false;
+  readonly multipart: number | false;
+}
+
+/**
  * The `r` of an `endpoints` callback: `{ destroy: (r) => r.middleware(Audit) }`. It starts empty: `withoutMiddleware`
  * removes only what the callback added (route middleware is removed on the builder, before `.contract()`). It takes 0.5
  * `Middleware` classes: a `defineMiddleware()` value extends the ctx of the handlers its route proves, and the
@@ -60,6 +81,11 @@ type WithoutMiddleware<M extends readonly MiddlewareItem[], W extends readonly M
 export interface EndpointRouteBuilder<E extends AnyEndpoint = AnyEndpoint> {
   middleware(...middleware: MiddlewareClass[]): EndpointRouteBuilder<E>;
   withoutMiddleware(...middleware: MiddlewareClass[]): EndpointRouteBuilder<E>;
+  /**
+   * This endpoint's body limit override (docs/v1/http.md › Default body limit › Per-route body limit): a partial
+   * per-kind map of finite, positive, safe integer byte caps. Calling it twice for one endpoint is a boot error.
+   */
+  bodyLimit(limit: RouteBodyLimit): EndpointRouteBuilder<E>;
   /**
    * Interceptors for this one endpoint (H11 #138): the callback is checked before the options argument, so the check
    * covers the endpoint's response type, not the route's bindings or middleware extensions.
@@ -82,10 +108,12 @@ type EndpointCallback<C, K extends string> = K extends keyof Object
 /** The endpoint type of `key C[K]`, for the endpoint callback's typed interceptor check. */
 type EndpointOf<C, K extends string> = K extends keyof C ? (C[K] extends AnyEndpoint ? C[K] : never) : never;
 
-/** `r.contract(contract, Controller, { policy, endpoints })`. */
+/** `r.contract(contract, Controller, { policy, bodyLimit, endpoints })`. */
 export type ContractRouteOptions<C, P extends PolicyClass | undefined = PolicyClass> = {
   /** Middleware for one endpoint, after the contract's: `{ destroy: (r) => r.middleware(Audit) }`. */
   readonly endpoints?: { readonly [K in EndpointKey<C>]?: EndpointCallback<C, K> };
+  /** The contract's per-kind body caps; an endpoint's `r.bodyLimit()` overrides one kind on its own. */
+  readonly bodyLimit?: RouteBodyLimit;
 } & (
   // A required `policy` member, so `P` keeps the `undefined` of `cond ? Policy : undefined` (inference from an
   // optional property drops it) and the route proof reports the missing policy
@@ -484,6 +512,11 @@ export interface RouteEntry extends ApiRoute {
   readonly scopedBindings: boolean;
   /** What the router does not enforce yet: headers schema validation. */
   readonly unenforced: readonly UnenforcedCap[];
+  /**
+   * The route's resolved per-kind body caps, present only when at least one kind differs from the app value
+   * (docs/v1/http.md › Default body limit › Per-route body limit).
+   */
+  readonly bodyLimit?: ResolvedBodyLimit;
   /** Hostname set with `.domain()`, or `undefined` for any host. */
   readonly domain: string | undefined;
 }

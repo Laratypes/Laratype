@@ -516,7 +516,7 @@ describe('Model.findOneBy() where rules (A8 and A9)', () => {
     expect(lastWhere('PkUser')).toEqual({ credentials: { id: 7 } })
   })
 
-  it('passes a value-type object on a transformer or json column key through unchanged', async () => {
+  it('passes a value-type object on a json column key through unchanged', async () => {
     const avatar = new Uint8Array([1, 2])
     await expect(PkUser.findOneBy({ avatar } as never)).resolves.toBeNull()
     expect((lastWhere('PkUser') as { avatar: unknown }).avatar).toBe(avatar)
@@ -532,13 +532,6 @@ describe('Model.findOneBy() where rules (A8 and A9)', () => {
     const set = new Set([1])
     await expect(PkUser.findOneBy({ meta: set } as never)).resolves.toBeNull()
     expect((lastWhere('PkUser') as { meta: unknown }).meta).toBe(set)
-
-    class Decimal {
-      constructor(readonly value: string) {}
-    }
-    const decimal = new Decimal('1.5')
-    await expect(PkUser.findOneBy({ amount: decimal } as never)).resolves.toBeNull()
-    expect((lastWhere('PkUser') as { amount: unknown }).amount).toBe(decimal)
 
     const date = new Date('2026-01-01T00:00:00.000Z')
     await expect(PkUser.findOneBy({ createdAt: date } as never)).resolves.toBeNull()
@@ -578,18 +571,16 @@ describe('Model.findOneBy() where rules (A8 and A9)', () => {
     await expect(PkUser.findOneBy({ meta: new CredentialPayload() } as never)).rejects.toThrow(passwordMessage)
   })
 
-  it('passes an array on a transformer column through with every element', async () => {
+  it('refuses an array the transformer turns into a non-scalar on a non-json column', async () => {
     class Decimal {
       constructor(readonly value: string) {}
     }
     const date = new Date(0)
     const decimal = new Decimal('1.5')
     const amounts = [date, decimal]
-    await expect(PkUser.findOneBy({ amount: amounts } as never)).resolves.toBeNull()
-    const where = lastWhere('PkUser') as { amount: unknown[] }
-    expect(where.amount).toBe(amounts)
-    expect(where.amount[0]).toBe(date)
-    expect(where.amount[1]).toBe(decimal)
+    await expect(PkUser.findOneBy({ amount: amounts } as never)).rejects.toThrow(
+      'transformer for "amount" returned array: a transformer must return a scalar value on a non-json column',
+    )
   })
 
   it('passes an array on a json column through with every object element', async () => {
@@ -616,10 +607,14 @@ describe('Model.findOneBy() where rules (A8 and A9)', () => {
 
     await expect(PkPost.findOneBy({ author: { meta } } as never)).resolves.toBeNull()
     expect(lastWhere('PkPost')).toEqual({ author: { meta } })
+  })
 
+  it('refuses a transformer object whose result is not a scalar', async () => {
     const amount = { value: null }
-    await expect(PkUser.findOneBy({ amount } as never)).resolves.toBeNull()
-    expect((lastWhere('PkUser') as { amount: unknown }).amount).toBe(amount)
+    await expect(PkUser.findOneBy({ amount } as never)).rejects.toThrow(
+      'transformer for "amount" returned object: a transformer must return a scalar value on a non-json column',
+    )
+    expect(lookups).toEqual([])
   })
 
   it('refuses a credential key inside an array on a json column', async () => {
@@ -774,15 +769,16 @@ describe('Model.findOneBy() where rules (A8 and A9)', () => {
     await expect(PkPost.findOneBy(nestedWhere(16000) as never)).rejects.toThrow(capped)
   })
 
-  it('counts a relation object once toward the depth cap', async () => {
+  it('caps nested relation levels at 8, separate from the 32-container cap', async () => {
     const relationChain = (levels: number): Record<string, unknown> => {
       let where: Record<string, unknown> = { id: 1 }
       for (let depth = 1; depth < levels; depth += 1) where = { parent: where }
       return where
     }
-    await expect(PkNode.findOneBy(relationChain(32) as never)).resolves.toBeNull()
-    const capped = '[@laratype/database] findOneBy() cannot rewrite a where nested deeper than 32 levels'
-    await expect(PkNode.findOneBy(relationChain(33) as never)).rejects.toThrow(capped)
+    // 8 relation keys are allowed (levels = 9 with the leaf where object)
+    await expect(PkNode.findOneBy(relationChain(9) as never)).resolves.toBeNull()
+    const capped = '[@laratype/database] findOneBy() cannot rewrite a where nested deeper than 8 relation levels'
+    await expect(PkNode.findOneBy(relationChain(10) as never)).rejects.toThrow(capped)
     const cyclic: Record<string, unknown> = {}
     cyclic.parent = cyclic
     await expect(PkNode.findOneBy(cyclic as never)).rejects.toThrow(

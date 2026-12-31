@@ -424,8 +424,12 @@ describe("Model.findOneBy() where shapes over real SQL (A9)", () => {
       const message = await refusedMessage(SqlPost.findOneBy({ binaryOwner: operator } as never));
       expect(message).toContain(relationMessage);
     }
-    await expect(SqlPost.findOneBy({ author: Equal(new Date(0)) } as never)).resolves.toBeNull();
-    await expect(SqlPost.findOneBy({ author: Equal(Buffer.from([1])) } as never)).resolves.toBeNull();
+    // A Date or Buffer is a scalar, but the integer join column refuses both (A10 #464)
+    for (const value of [new Date(0), Buffer.from([1])]) {
+      const message = await refusedMessage(SqlPost.findOneBy({ author: Equal(value) } as never));
+      expect(message).toContain('"author" is a numeric column');
+    }
+    await expect(SqlPost.findOneBy({ binaryOwner: Equal(Buffer.from([1])) } as never)).resolves.toBeNull();
   });
 
   it("keeps IsNull() on a relation and a column", async () => {
@@ -652,5 +656,66 @@ describe("Model.findOneBy() where shapes over real SQL (A9)", () => {
   it("refuses a top-level credential key before TypeORM sees it", async () => {
     expect(await refusedMessage(SqlUser.findOneBy({ password: "secret" } as never))).toContain(passwordMessage);
     expect(queries).toEqual([]);
+  });
+
+  it("checks a scalar inside a relation operator against the referenced column type (A10)", async () => {
+    await expect(SqlPost.findOneBy({ author: Equal(7) } as never)).resolves.toBeNull();
+    expect(lastSql()).toContain("`authorId` = 7");
+    await expect(SqlPost.findOneBy({ author: Equal("7") } as never)).resolves.toBeNull();
+    expect(lastSql()).toContain("`authorId` = '7'");
+
+    for (const operator of [
+      Equal("abc"),
+      Equal("1e3"),
+      Not("abc"),
+      In([1, "x"]),
+      Between("a", "b"),
+      Any(["abc"]),
+      And(Equal(1), Not("x")),
+      Or(Equal(1), Not("x")),
+    ]) {
+      const message = await refusedMessage(SqlPost.findOneBy({ author: operator } as never));
+      expect(message).toContain('"author" is a numeric column');
+    }
+
+    await expect(SqlPost.findOneBy({ owner: Equal("ada") } as never)).resolves.toBeNull();
+    expect(lastSql()).toContain("`ownerCode` = 'ada'");
+    for (const operator of [
+      Equal(7),
+      Not(7),
+      In([7]),
+      Between(1, 2),
+      Any([7]),
+      And(Equal("ada"), Not(7)),
+      Or(Equal("ada"), Not(7)),
+    ]) {
+      const message = await refusedMessage(SqlPost.findOneBy({ owner: operator } as never));
+      expect(message).toContain('"owner" is a string column: pass String(value)');
+    }
+
+    await expect(SqlPost.findOneBy({ binaryOwner: Equal(Buffer.from([1])) } as never)).resolves.toBeNull();
+    expect(lastSql()).toContain("X'01'");
+  });
+
+  it("takes only a safe integer for a row-count operator on a to-many relation (A10)", async () => {
+    for (const operator of [LessThan(5), MoreThan(0), LessThanOrEqual(-1), MoreThanOrEqual(Number.MAX_SAFE_INTEGER)]) {
+      await expect(SqlPost.findOneBy({ comments: operator } as never)).resolves.toBeNull();
+      expect(lastSql()).toContain("COUNT(*)");
+    }
+    for (const operator of [
+      LessThan(1.5),
+      MoreThan(1e21),
+      LessThan(Number.NaN),
+      LessThan(Number.POSITIVE_INFINITY),
+      LessThan("5"),
+      LessThan(5n),
+      LessThan(true),
+      LessThan(new Date(0)),
+      LessThan(Buffer.from("x")),
+      MoreThanOrEqual("1"),
+    ]) {
+      const message = await refusedMessage(SqlPost.findOneBy({ comments: operator } as never));
+      expect(message).toContain('a row-count operator on "comments" takes a safe integer');
+    }
   });
 });

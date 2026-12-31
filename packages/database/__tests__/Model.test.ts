@@ -18,15 +18,56 @@ const model = () => {
     password!: string
     static override readonly fillable = ['email', 'password']
   }
-  (User as any).getRepository = () => ({
+  const columns = (['id', 'email', 'password'] as const).map((propertyName) => ({
+    propertyName,
+    propertyPath: propertyName,
+    databaseName: propertyName,
+    type: propertyName === 'id' ? Number : String,
+    transformer: undefined,
+    relationMetadata: undefined,
+    getEntityValue: (entity: Row | null | undefined) => entity?.[propertyName],
+  }))
+  const metadata = {
+    target: User,
+    targetName: 'User',
+    columns,
+    primaryColumns: [columns[0]],
+    relations: [],
+    connection: {
+      driver: { options: { type: 'mysql' }, escape: (name: string) => `\`${name}\`` },
+      entityMetadatas: [],
+    },
+    findColumnWithPropertyPathStrict: (path: string) => columns.find((column) => column.propertyPath === path),
+    findColumnWithPropertyPath: (path: string) => columns.find((column) => column.propertyPath === path),
+    findRelationWithPropertyPath: () => undefined,
+    findEmbeddedWithPropertyPath: () => undefined,
+  }
+  const repository = {
+    metadata,
     save: async (data: Row | Row[]) => {
       saved.push(...(Array.isArray(data) ? data : [data]))
       return data
     },
-    update: async (criteria: unknown, data: Row) => {
-      updates.push([criteria, data])
+    createQueryBuilder: () => {
+      const query: any = {
+        update: () => query,
+        set: (data: Row) => {
+          query.data = data
+          return query
+        },
+        where: (criteria: unknown) => {
+          query.criteria = criteria
+          return query
+        },
+        execute: async () => {
+          updates.push([query.criteria, query.data])
+          return {}
+        },
+      }
+      return query
     },
-  })
+  };
+  (User as any).getRepository = () => repository
   return { User, saved, updates }
 }
 
