@@ -158,6 +158,72 @@ describe('DI metadata in dev and in the build', () => {
     }
   }, 60_000);
 
+  // Where TypeScript's own rules for dropping an import decide what the built slot can name
+  const uses = (name: string, imports: string, type: string) => ({
+    [`app/uses/${name}.ts`]:
+      `${imports}import Svc from "../services/Svc";\n` +
+      `export class ${name} { constructor(readonly dep: ${type}, readonly svc: Svc) {} }\n` +
+      `export class ${name}Default { constructor(readonly dep: ${type} = null as any, readonly svc: Svc) {} }\n`,
+  });
+  /** A top-level interface and, in a function, a local class of the same name used by a class there. */
+  const shadow = (importKind: string) => ({
+    'app/uses/Shadow.ts':
+      `import ${importKind}{ Mailer } from "../types/mailer";\nimport Svc from "../services/Svc";\n` +
+      'const make = () => {\n  class Mailer {}\n' +
+      '  class Shadow { constructor(readonly dep: Mailer, readonly svc: Svc) {} }\n' +
+      '  class ShadowDefault { constructor(readonly dep: Mailer = null as any, readonly svc: Svc) {} }\n' +
+      '  return { Shadow, ShadowDefault };\n};\nexport const { Shadow, ShadowDefault } = make();\n' +
+      'export class Outer { constructor(readonly dep: Mailer) {} }\n',
+  });
+  const types: Record<string, string> = {
+    'app/services/Svc.ts': 'export default class Svc {}\n',
+    'app/services/Mark.ts': 'export class Mark {}\n',
+    'app/types/mailer.ts': 'export interface Mailer { send(): void }\n',
+    'app/types/color.ts': 'export const enum Color { Red }\n',
+    'node_modules/di-lib/package.json': '{ "name": "di-lib", "type": "module", "types": "index.d.ts", "exports": "./index.js" }',
+    'node_modules/di-lib/index.js': 'export class Real {}\n',
+    'node_modules/di-lib/index.d.ts': 'export declare class Real {}\n',
+  };
+  const constEnum = uses('ConstEnum', 'import { Color } from "../types/color";\n', 'Color');
+  const library = uses('Library', 'import { Real } from "di-lib";\n', 'Real');
+  const typeOnly: Record<string, string> = {
+    'app/types/star.ts': 'export type * from "../services/Mark";\n',
+    'app/types/starns.ts': 'export type * as tns from "../services/Mark";\n',
+    'app/types/legacy.ts': 'export declare class Legacy {}\n',
+    'app/types/ns.ts': 'export namespace NS { export interface Opts { a: 1 } }\n',
+    ...uses('Star', 'import { Mark } from "../types/star";\n', 'Mark'),
+    ...uses('StarNamespace', 'import { tns } from "../types/starns";\n', 'tns.Mark'),
+    ...uses('Declared', 'import { Legacy } from "../types/legacy";\n', 'Legacy'),
+    ...uses('TypeNamespace', 'import { NS } from "../types/ns";\n', 'NS.Opts'),
+  };
+
+  it.each([
+    { name: 'by default', options: {}, constEnum: 'undefined', cases: { ...constEnum, ...library, ...shadow(''), ...typeOnly } },
+    { name: 'with preserveConstEnums', options: { preserveConstEnums: true }, constEnum: 'undefined', cases: { ...constEnum, ...library, ...shadow(''), ...typeOnly } },
+    { name: 'with isolatedModules', options: { isolatedModules: true }, constEnum: 'object', cases: { ...constEnum, ...library, ...shadow(''), ...typeOnly } },
+    // Type-only names need `import type` here, and a `declare` class imported as a value fails to load with `tsc` alone
+    { name: 'with verbatimModuleSyntax', options: { verbatimModuleSyntax: true }, constEnum: 'object', cases: { ...constEnum, ...library, ...shadow('type ') } },
+  ])('names in a slot only what the emitted file binds, $name', async ({ options, constEnum: expected, cases }) => {
+    const names = Object.keys(cases).filter((file) => file.startsWith('app/uses/')).map((file) => file.slice('app/uses/'.length, -3));
+    const classes = names.flatMap((name) => [name, `${name}Default`]);
+    const imports = names.map((name) => `import { ${name}, ${name}Default } from "./uses/${name}";\n`).join('') +
+      'import { Outer } from "./uses/Shadow";\n';
+    // The probe imports every emitted module in Node: a load error fails the run
+    const { dev, built } = await snapshots(
+      { ...types, ...cases, 'app/probe.ts': probeFor(imports, [...classes, 'Outer'].join(', ')) },
+      options,
+    );
+    // TypeScript drops the import of a `const enum`, though `sauf dev` has an object for it
+    for (const name of ['ConstEnum', 'ConstEnumDefault']) {
+      expect(built[name].slots[0], name).toBe(expected);
+      expect(dev[name].slots[0], name).toBe('object');
+      dev[name].slots[0] = built[name].slots[0];
+    }
+    expect(built).toEqual(dev);
+    expect(built.Library.slots[0]).toBe('Real');
+    expect(built.Shadow.slots[0]).toBe('Mailer');
+  }, 60_000);
+
   it('follows the rule of dev for a folder linked from outside the project: no metadata', async () => {
     const outside = makeRoot('di-outside', tmpdir());
     roots.push(outside);
