@@ -16,7 +16,9 @@ const User = { id: 1, name: "Ada", email: "ada@example.com" };
 
 const queryClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
-type QueryApi = ReturnType<typeof createQueryApi<typeof appApi>>;
+// Never called: the type of the query tree over the app's client
+const queryApiOf = () => createQueryApi(createClient(appApi));
+type QueryApi = ReturnType<typeof queryApiOf>;
 
 // Module-level components: a component defined inside a test is a new identity on every render (noComponentHookFactories).
 const UserName = ({ q }: { q: QueryApi }) => {
@@ -34,7 +36,7 @@ const StoreUser = ({ q }: { q: QueryApi }) => {
 
 const FailedUserName = ({ q }: { q: QueryApi }) => {
   const user = useQuery(q.users.show.queryOptions({ params: { user: 1 } }));
-  return createElement("div", null, user.isError ? String(user.error.code) : "pending");
+  return createElement("div", null, user.isError ? String("code" in user.error ? user.error.code : user.error) : "pending");
 };
 
 /** Renders a component with a provider and a retry-free client; `waitForText` flushes React's effects while it polls. */
