@@ -20,7 +20,7 @@ v1 has one plugin chain for `sauf dev`, `sauf build` and tests, so DI metadata a
 |---|---|
 | [Package build fixes (B11–B13)](#package-build-fixes-b11b13) | merged @ 2ad49ad (B13), acf9f2a (B13 CI), e3112eb (B12), f66eafd (B11) |
 | [Packaging follow-ups (B16)](#packaging-follow-ups-b16) | merged ([#191](https://github.com/Laratypes/Laratype/issues/191)); `bun run check:pkg` lints every public package |
-| [Plugin chain](#plugin-chain) | T2 merged ([#102](https://github.com/Laratypes/Laratype/issues/102)); B1 manifest merged ([#125](https://github.com/Laratypes/Laratype/issues/125)); shared chain ([#126](https://github.com/Laratypes/Laratype/issues/126)) @ ad4acc41 |
+| [Plugin chain](#plugin-chain) | T2 merged ([#102](https://github.com/Laratypes/Laratype/issues/102)); B1 manifest merged ([#125](https://github.com/Laratypes/Laratype/issues/125)); shared chain ([#126](https://github.com/Laratypes/Laratype/issues/126)) @ ad4acc41; build output checks proposed: B34 [#517](https://github.com/Laratypes/Laratype/issues/517) @ 0a125310 |
 | [sauf build steps](#sauf-build-steps) | planned → #127, #128, #129, #130, #172, #173, #155, #156 |
 | [Testing preset](#testing-preset) | planned → #131 |
 | [Browser targets and budgets](#browser-targets-and-budgets) | planned → #132 |
@@ -133,7 +133,7 @@ Package manifests, build configuration and scripts:
 ## Plugin chain
 
 ### Status
-The DI plugin in `sauf dev` (T2) is merged ([#102](https://github.com/Laratypes/Laratype/issues/102)). The app manifest (B1) is merged ([#125](https://github.com/Laratypes/Laratype/issues/125)). The shared chain ([#126](https://github.com/Laratypes/Laratype/issues/126), B2) @ ad4acc41: `sauf dev` and the example's tests run the whole chain, `sauf build` runs its DI step only. The DI transform core itself is merged @ 8dc389b ([di.md › DI transform](./di.md#di-transform)).
+The DI plugin in `sauf dev` (T2) is merged ([#102](https://github.com/Laratypes/Laratype/issues/102)). The app manifest (B1) is merged ([#125](https://github.com/Laratypes/Laratype/issues/125)). The shared chain ([#126](https://github.com/Laratypes/Laratype/issues/126), B2) @ ad4acc41: `sauf dev` and the example's tests run the whole chain, `sauf build` runs its DI step only. The refused module formats, the refused namespace import alias and writing the manifest last are proposed: B34 [#517](https://github.com/Laratypes/Laratype/issues/517) @ 0a125310. The DI transform core itself is merged @ 8dc389b ([di.md › DI transform](./di.md#di-transform)).
 
 ### Design (non-binding)
 ```
