@@ -502,16 +502,8 @@ describe('r.bind() validation at Route.api', () => {
     )
   })
 
-  it('refuses a binding on an optional param Hono registers as `:post?`, and binds the paths it expands', async () => {
-    const mid = defineContract()({ show: endpoint.get('/:post?/details').response(anything) })
-    const midApi = defineApi({ mid: { contract: mid, path: '/mid', scopes: [] } })
-    class MidController extends Controller {
-      show(ctx: Ctx<typeof mid.show, { params: { post: Post | undefined } }>) { return { post: ctx.params.post?.slug ?? null } }
-    }
-    expect(() => Route.api(midApi, (r) => [r.bind({ post: Post }).contract(mid, MidController)])).toThrow(
-      '[@laratype/http] Route.api: r.bind(): `post` binds `:post?` in /mid/:post?/details, where Hono registers it as `post?`: ' +
-        'it expands only a path that ends with an optional param, so the binding would never run. Fix: make the optional param the last segment, or drop the `?`.',
-    )
+  it('refuses a mid-path optional param, and binds the paths Hono expands', async () => {
+    expect(() => endpoint.get('/:post?/details')).toThrow('a param is optional only when its segment ends with "?" and the path ends with "?"')
     // `/latest/:post?` ends with the optional segment: Hono drops the `?`, and the binding runs
     expect(await (await app.request('/api/users/7/posts/latest/hello')).json()).toEqual({ user: '7', post: 'hello' })
 
@@ -527,16 +519,7 @@ describe('r.bind() validation at Route.api', () => {
     expect(await (await routes.request('/nested/one/two')).json()).toEqual({ first: 'one', second: 'two' })
     expect(await (await routes.request('/nested/one')).json()).toEqual({ first: 'one', second: null })
 
-    // The same optional param before a trailing slash: the path does not end with `?`, so Hono keeps it in the name
-    const slashed = defineContract()({ show: endpoint.get('/:post?/').response(anything) })
-    const slashedApi = defineApi({ slashed: { contract: slashed, path: '/slashed', scopes: [] } })
-    class SlashedController extends Controller {
-      show(ctx: Ctx<typeof slashed.show, { params: { post: Post | undefined } }>) { return { post: ctx.params.post?.slug ?? null } }
-    }
-    expect(() => Route.api(slashedApi, (r) => [r.bind({ post: Post }).contract(slashed, SlashedController)])).toThrow(
-      '[@laratype/http] Route.api: r.bind(): `post` binds `:post?` in /slashed/:post?/, where Hono registers it as `post?`: ' +
-        'it expands only a path that ends with an optional param, so the binding would never run. Fix: make the optional param the last segment, or drop the `?`.',
-    )
+    expect(() => endpoint.get('/:post?/')).toThrow('a param is optional only when its segment ends with "?" and the path ends with "?"')
   })
 
   it('refuses a required binding after an optional param, and binds the expanded layouts that carry it', async () => {

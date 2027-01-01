@@ -114,10 +114,10 @@ export const copyBindingMap = (bindings: unknown): Bindings => Object.freeze(Obj
 
 /**
  * The param names of a route path, in path order and with repetitions: `/api/users/:user/posts/:post?` gives `user`,
- * `post`. Hono's own parsing separates the segments and reads each param: a pattern may hold a `/`, nested braces
- * (`:id{[0-9]{2,4}}`), a brace in a character class (`:prefix{[{]}`) or an escaped one. The `?` of an optional param is
- * not part of the name; Hono registers a trailing optional route without it (`checkOptionalParameter`), which `getPattern`
- * would keep. A mid-path `?` stays in Hono's name: `nonTrailingOptionalParamNames` reports it. The order matters:
+ * `post`. Hono's own parsing separates the segments and reads each param: a pattern may hold a `/` or a quantifier's
+ * braces (`:id{[0-9]{2,4}}`). The `?` of an optional param is not part of the name; Hono registers a trailing optional
+ * route without it (`checkOptionalParameter`), which `getPattern` would keep. A brace in a character class, an escaped
+ * brace and a `?` before the end of a path are refused before a route mounts (`routePathIssue`). The order matters:
  * Hono's handler map keeps the first params of an expansion (`expandedPathWithoutParam`).
  */
 const pathParamList = (path: string): string[] => {
@@ -154,14 +154,6 @@ const optionalParamNames = (path: string): ReadonlySet<string> => paramNamesOfKi
  * types intersect the two (`PathParams`), so a handler sees it as required and an expansion that omits it breaks the type.
  */
 const requiredParamNames = (path: string): ReadonlySet<string> => paramNamesOfKind(path, false);
-
-/**
- * The path params Hono registers under another name than their binding key: `checkOptionalParameter` expands a path that
- * ends with `?`, stripping the `?` from every optional segment (`/posts/:id?` registers `/posts` and `/posts/:id`), but
- * any other path is registered as written, so `/:post?/details` keeps `post?` and a binding on `post` would never run.
- */
-export const nonTrailingOptionalParamNames = (path: string): ReadonlySet<string> =>
-  path.endsWith("?") ? new Set<string>() : optionalParamNames(path);
 
 /**
  * One route Hono registers for a path it expands whose handler map omits a bound param: `checkOptionalParameter` turns

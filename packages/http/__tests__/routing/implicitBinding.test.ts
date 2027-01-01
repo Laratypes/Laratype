@@ -399,12 +399,8 @@ describe('.scopeBindings() (H14 #163)', () => {
 })
 
 describe('implicit key mount checks (H14 #163)', () => {
-  it('refuses an implicit key on a mid-path optional param', () => {
-    const contract = defineContract()({ show: endpoint.get('/:user?/fixed').response(anything) })
-    const api = defineApi({ mid: { contract, path: '/api/mid', scopes: [] } })
-    expect(() => Route.api(api, (r) => [r.contract(contract, ShowController)])).toThrow(
-      '[@laratype/http] Route.api: model binding: `user` binds `:user?` in /api/mid/:user?/fixed, where Hono registers it as `user?`',
-    )
+  it('refuses a mid-path optional param when the endpoint is defined', () => {
+    expect(() => endpoint.get('/:user?/fixed')).toThrow('a param is optional only when its segment ends with "?" and the path ends with "?"')
   })
 
   it('refuses an implicit param a static segment after an optional one drops', () => {
