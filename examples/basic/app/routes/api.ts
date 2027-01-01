@@ -8,6 +8,7 @@ import GreetingController from "../http/controllers/GreetingController";
 import LoginController from "../http/controllers/LoginController";
 import PostController from "../http/controllers/PostController";
 import RegisterController from "../http/controllers/RegisterController";
+import RegisterRequest from "../http/requests/RegisterRequest";
 import UserController from "../http/controllers/UserController";
 import Admin from "../models/Admin";
 import AdminPolicy from "../policies/AdminPolicy";
@@ -47,6 +48,6 @@ export const apiRoutes = Route.api(appApi, (r) => [
   r.contract(manualLoginContract, LoginController),
   r.contract(meContract, UserController),
   r.contract(postsContract, PostController),
-  r.contract(registerContract, RegisterController),
+  r.contract(registerContract, RegisterController, { endpoints: { register: (r) => r.request(RegisterRequest) } }),
   r.contract(usersContract, UserController, { policy: UserPolicy }),
 ]);
