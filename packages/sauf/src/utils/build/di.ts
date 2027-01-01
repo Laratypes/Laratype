@@ -78,6 +78,11 @@ const isAmbientOnly = (ts: typeof TS, checker: TS.TypeChecker, alias: TS.Symbol)
     !!(ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Ambient) && !declaration.getSourceFile().isDeclarationFile);
 };
 
+/** Whether `alias` is declared by an `import A = B.C` inside a namespace, which the emitted file never imports. */
+const isNamespaceImportAlias = (ts: typeof TS, alias: TS.Symbol) =>
+  (alias.declarations ?? []).some(
+    (declaration) => ts.isImportEqualsDeclaration(declaration) && ts.isModuleBlock(declaration.parent));
+
 /** The slots of `sourceFile` that start at an import of the source. */
 const importedSlots = (ts: typeof TS, checker: TS.TypeChecker, sourceFile: TS.SourceFile) => {
   /** The first identifier of a slot body (`Dep`, `ns` of `ns.Dep`) that names an import. */
@@ -91,6 +96,11 @@ const importedSlots = (ts: typeof TS, checker: TS.TypeChecker, sourceFile: TS.So
     // The innermost declaration in scope: a local class of the same name is not an alias
     const symbol = checker.resolveName(root.text, root, ts.SymbolFlags.Value | ts.SymbolFlags.Alias, false);
     if (!symbol || !(symbol.flags & ts.SymbolFlags.Alias)) continue;
+    if (isNamespaceImportAlias(ts, symbol)) {
+      throw new Error(
+        `sauf build: ${sourceFile.fileName}: a constructor parameter cannot be typed by \`${root.text}\`, an import alias inside a namespace. Fix: use the class itself as the type, or @Inject(token) with it`,
+      );
+    }
     imported.set(root, root.text);
     // `ns.Dep` imports the namespace, not `Dep`
     if (root === body && isAmbientOnly(ts, checker, symbol)) ambient.push(body);
