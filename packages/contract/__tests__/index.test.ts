@@ -47,7 +47,8 @@ describe('endpoint builder', () => {
     expect(() => (endpoint.get('/x') as AnyEndpoint).body(body)).toThrow(error)
     expect(() => (endpoint.get('/x').query(z.object({})) as AnyEndpoint).body(body)).toThrow(error)
     for (const make of [endpoint.post, endpoint.put, endpoint.patch, endpoint.delete]) {
-      expect(make('/x').body(body).def.body).toBe(body)
+      // one builder type stands for the four: `.body()` cannot be called on their union
+      expect((make('/x') as ReturnType<typeof endpoint.post>).body(body).def.body).toBe(body)
     }
     // the GET-body rule belongs to .body() and the route walker; the constructor has its one bypass check (path only)
     expect(new Endpoint({ method: 'get', path: '/x', body, status: 204, throws: [] }).def.body).toBe(body)

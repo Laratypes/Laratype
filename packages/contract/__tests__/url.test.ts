@@ -101,6 +101,7 @@ describe('buildUrl', () => {
 
   it('rejects a function or a symbol in the query', () => {
     for (const value of [() => 1, Symbol('x'), [Symbol('y')]]) {
+      // @ts-expect-error a function or a symbol is not a query value
       expect(() => buildUrl('/api/users', { query: { bad: value } })).toThrow(
         new TypeError('[@laratype/contract] buildUrl: query "bad" must be a string, number, boolean, bigint or Date, or an array of them'),
       )
@@ -108,6 +109,7 @@ describe('buildUrl', () => {
   })
 
   it('rejects a nested object in the query', () => {
+    // @ts-expect-error a nested object is not a query value
     expect(() => buildUrl('/api/users', { query: { filter: { a: 1 } } })).toThrow(
       new TypeError('[@laratype/contract] buildUrl: query "filter" must be a string, number, boolean, bigint or Date, or an array of them'),
     )
@@ -321,6 +323,7 @@ describe('buildUrl regex params and "/"', () => {
       '/files/a%2Fb/1/raw',
     )
     // a wildcard right after the param is no static context either: buildUrl refuses the "*" segment as usual
+    // @ts-expect-error the wildcard leaves `file` out of the params type, and the call is refused at runtime
     expect(() => buildUrl('/files/:file{.+/.+}/*', { params: { file: 'a/b' } })).toThrow(/has a "\*" segment/)
     // a static segment is literal in the pattern's context, even when it holds a regex metacharacter
     expect(buildUrl('/files/:file{.+/.+}/a|b', { params: { file: 'a/b' } })).toBe('/files/a/b/a|b')
@@ -413,6 +416,7 @@ describe('buildUrl edge inputs', () => {
     }
     const cases = [42, Number.NaN, Number.POSITIVE_INFINITY, null, undefined, value, Symbol('path'), true, 1n, () => '/x']
     for (const path of cases) {
+      // @ts-expect-error a path that is not a string, called without the params argument
       expect(() => buildUrl(path as never)).toThrow(
         new TypeError(`[@laratype/contract] buildUrl: path must be a string, got ${typeof path}`),
       )
@@ -510,11 +514,14 @@ describe('buildUrl edge inputs', () => {
         throw new Error('toString ran')
       },
     }
+    // @ts-expect-error an object is not a query value
     expect(() => buildUrl('/x', { query: { filter: value } })).toThrow(
       new TypeError('[@laratype/contract] buildUrl: query "filter" must be a string, number, boolean, bigint or Date, or an array of them'),
     )
+    // @ts-expect-error an array of objects is not a query value
     expect(() => buildUrl('/x', { query: { filter: [{ a: 1 }] } })).toThrow(/query "filter" must be/)
     // a { length: 1e9 } object is a value, never a length to read
+    // @ts-expect-error an object with a length is not a query value
     expect(() => buildUrl('/x', { query: { filter: { length: 1e9 } } })).toThrow(/query "filter" must be/)
   })
 })

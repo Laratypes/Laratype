@@ -134,6 +134,7 @@ describe('defineError', () => {
   })
 
   it('rejects a non-integer status and a non-function body', () => {
+    // @ts-expect-error 4.5 is not a failure status
     expect(() => defineError(4.5, 'X')).toThrow(/invalid status/)
     expect(() => defineError('404' as never, 'X')).toThrow(/invalid status/)
     expect(() => defineError(404, 'X', { message: 'x' } as never)).toThrow(/body must be a function/)
