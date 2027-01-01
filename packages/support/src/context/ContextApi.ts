@@ -55,7 +55,7 @@ export default class ContextApi {
     }
   }
 
-  static run(ctx: ReturnType<ReturnType<typeof ContextApi.getRequestStore>["getStore"]>, callback: (...args: any[]) => void) {
+  static run<R>(ctx: ReturnType<ReturnType<typeof ContextApi.getRequestStore>["getStore"]>, callback: (...args: any[]) => R): R {
     if(!ctx) {
       throw new Error("Request context is not available. Make sure you are using ContextApi inside a request context.");
     }

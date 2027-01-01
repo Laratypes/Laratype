@@ -204,6 +204,9 @@ export type ApiRouteName<A> = {
   [K in keyof A & string]: A[K] extends AnyEndpoint ? `${NodeName<A>}.${K}` : ApiRouteName<A[K]>;
 }[keyof A & string];
 
+/** The route names under a node; `string` for a node whose routes the type does not list (`AnyApiNode`). */
+type NodeRouteName<N> = [ApiRouteName<N>] extends [never] ? string : ApiRouteName<N>;
+
 /** The endpoint behind a route name: `ApiEndpoint<AppApi, "users.posts.update">`. */
 export type ApiEndpoint<A, Name extends string> = Name extends keyof A
   ? A[Name] extends AnyEndpoint ? A[Name] : never
@@ -407,6 +410,7 @@ const routeOf = (route: WalkedRoute): ApiPath => ({
  */
 export function apiPaths<C extends AnyContract>(contract: C): Array<ApiPath<EndpointKeys<C>>>;
 export function apiPaths<A extends ApiDef>(api: Api<A>): Array<ApiPath<ApiRouteName<Api<A>>>>;
+export function apiPaths<N extends AnyApiNode>(node: N): Array<ApiPath<NodeRouteName<N>>>;
 export function apiPaths(api: object): ApiPath[] {
   const paths: ApiPath[] = [];
   walkRoutes(api, "apiPaths", (route) => paths.push(Object.freeze(routeOf(route))));
@@ -428,6 +432,7 @@ export const routeErrors = (route: ApiPath): readonly AnyErrorDef[] =>
  */
 export function apiRoutes<C extends AnyContract>(contract: C): Array<ApiRoute<EndpointKeys<C>>>;
 export function apiRoutes<A extends ApiDef>(api: Api<A>): Array<ApiRoute<ApiRouteName<Api<A>>>>;
+export function apiRoutes<N extends AnyApiNode>(node: N): Array<ApiRoute<NodeRouteName<N>>>;
 export function apiRoutes(api: object): ApiRoute[] {
   const routes: ApiRoute[] = [];
   walkRoutes(api, "apiRoutes", (route) =>

@@ -69,3 +69,47 @@ describe('Manager types', () => {
     })
   })
 })
+
+describe('a Manager subclass of a Manager subclass', () => {
+  class ExtendedManager extends TestManager {
+    readonly extra = 1
+  }
+
+  it('is assignable to its base class', () => {
+    expectTypeOf<ExtendedManager>().toExtend<TestManager>()
+    expectTypeOf(new ExtendedManager()).toExtend<Manager<{ single: Driver; memory: MemoryDriver }, 'single'>>()
+    const base: TestManager = new ExtendedManager()
+    void base
+  })
+
+  it('still types the factory of extend() with the subclass', () => {
+    typeOnly(() => {
+      new ExtendedManager().extend('single', (manager) => {
+        expectTypeOf(manager).toEqualTypeOf<ExtendedManager>()
+        return { name: 'x' }
+      })
+      // @ts-expect-error the factory must build the driver of the name
+      new ExtendedManager().extend('memory', () => ({ name: 'x' }))
+    })
+  })
+
+  it('refuses what is not the manager', () => {
+    class OtherManager extends Manager<{ single: number & object }> {
+      protected override get defaultDriver(): 'single' {
+        return 'single'
+      }
+      protected override createDriver(): number & object {
+        return 1 as number & object
+      }
+    }
+    // @ts-expect-error other drivers
+    const other: TestManager = new OtherManager()
+    // @ts-expect-error an empty object
+    const empty: TestManager = {}
+    // @ts-expect-error a primitive
+    const primitive: TestManager = 1
+    // @ts-expect-error null
+    const nothing: TestManager = null
+    void other, empty, primitive, nothing
+  })
+})

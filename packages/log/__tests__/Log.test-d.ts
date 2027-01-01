@@ -24,6 +24,29 @@ describe("Log facade", () => {
     expectTypeOf(Log.fake(new LogManager())).toEqualTypeOf<() => void>();
   });
 
+  it("takes a LogManager subclass where a LogManager is taken", () => {
+    class MemoryLog extends LogManager {
+      readonly lines: string[] = [];
+    }
+    const manager: LogManager = new MemoryLog();
+    void manager;
+    expectTypeOf(Log.fake(new MemoryLog())).toEqualTypeOf<() => void>();
+    typeOnly(() => {
+      new MemoryLog().extend("single", (self) => {
+        expectTypeOf(self).toEqualTypeOf<MemoryLog>();
+        return self.getLogger();
+      });
+      // @ts-expect-error a fake is not a subclass: the constructor is no instance
+      Log.fake(MemoryLog);
+      // @ts-expect-error undefined is not a LogManager
+      Log.fake(undefined);
+      // @ts-expect-error null is not a LogManager
+      Log.fake(null);
+      // @ts-expect-error a primitive is not a LogManager
+      Log.fake("log");
+    });
+  });
+
   it("rejects a fake that is not a LogManager", () => {
     typeOnly(() => {
       // @ts-expect-error the fake must implement LogManager

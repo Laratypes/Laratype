@@ -30,7 +30,12 @@ export default class Middleware<T = any> implements MiddlewareContract {
     this.setPreviousResult(result as T);
   }
 
-  async handle(request: Request, res: Response, next: (request: Request) => Promise<unknown> | unknown) {
+  // Two signatures of one parameter list: a subclass may then type `next` by the value it passes
+  // (`(value?: unknown) => Promise<unknown>`), and a `next` that takes a number or a string only stays refused
+  async handle(request: Request, res: Response, next: {
+    (request: Request): Promise<unknown> | unknown;
+    (request: Request): any;
+  }): Promise<unknown> {
     // Middleware logic here
     return await next(request);
   }

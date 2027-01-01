@@ -315,3 +315,80 @@ describe('Ctx, Result and ControllerOf', () => {
     void Wrong
   })
 })
+
+describe('a handler ctx with optional keys only (H64 #524)', () => {
+  const open = defineContract()({ show: endpoint.get('/:post').response(Post) })
+  const guarded = defineContract()({ show: endpoint.get('/:post').auth().response(Post) })
+  const inherited = defineContract()({ show: endpoint.get('/:post').public().response(Post) }, { auth: true })
+  type Open<I, X extends object = {}, B = {}> = VerifyController<'open', typeof open, Path, I, X, B>
+  type Guarded<I> = VerifyController<'guarded', typeof guarded, Path, I>
+  type Public<I> = VerifyController<'inherited', typeof inherited, Path, I>
+  type Handler<Ctx> = { show(ctx: Ctx): Post }
+  const REFUSED = 'open.show: handler ctx does not accept what the route provides'
+
+  test('is accepted on a public route', () => {
+    expectTypeOf<Open<Handler<{ user?: User }>>>().toEqualTypeOf<unknown>()
+    expectTypeOf<Public<Handler<{ user?: User }>>>().toEqualTypeOf<unknown>()
+    expectTypeOf<Open<Handler<{ user?: User; tenant?: string }>>>().toEqualTypeOf<unknown>()
+    expectTypeOf<Open<Handler<{ user?: User } | undefined>>>().toEqualTypeOf<unknown>()
+    expectTypeOf<Open<{ show(ctx?: { user?: User }): Post }>>().toEqualTypeOf<unknown>()
+    expectTypeOf<Open<Handler<{ user?: User } | { admin?: User }>>>().toEqualTypeOf<unknown>()
+    expectTypeOf<Open<Handler<{ user?: never }>>>().toEqualTypeOf<unknown>()
+    expectTypeOf<Open<Handler<{}>>>().toEqualTypeOf<unknown>()
+    expectTypeOf<Open<Handler<unknown>>>().toEqualTypeOf<unknown>()
+  })
+
+  test('is accepted on a guarded route, next to middleware and bindings', () => {
+    expectTypeOf<Guarded<Handler<{ admin?: User }>>>().toEqualTypeOf<unknown>()
+    expectTypeOf<Open<Handler<{ user?: User }>, { trace: string }>>().toEqualTypeOf<unknown>()
+    expectTypeOf<Open<Handler<{ trace?: string }>, { trace: string }>>().toEqualTypeOf<unknown>()
+    expectTypeOf<Open<Handler<{ post?: PostModel }>, {}, { post: typeof PostModel }>>().toEqualTypeOf<unknown>()
+  })
+
+  test('keeps a key the route provides with another type refused', () => {
+    expectTypeOf<Open<Handler<{ trace?: number }>, { trace: string }>>().toHaveProperty(
+      'open.show: `trace` provided by the route does not match the handler (missing .bind()?)',
+    )
+    expectTypeOf<Guarded<Handler<{ user?: number }>>>().toHaveProperty(
+      "guarded.show: `user` of the ctx does not match the guard's user type (the auth capability's guard)",
+    )
+    expectTypeOf<Open<Handler<{ params?: { post?: PostModel } }>>>().toHaveProperty(REFUSED)
+    // no member of the union takes the ctx
+    expectTypeOf<Open<Handler<{ trace?: number } | { trace?: boolean }>, { trace: string }>>().not.toEqualTypeOf<unknown>()
+  })
+
+  test('keeps a key the route does not provide refused', () => {
+    expectTypeOf<Open<Handler<{ user: User }>>>().toHaveProperty(
+      'open.show: handler requires `user`, route has no auth (add auth: true or a guard to the endpoint, its contract or a scope)',
+    )
+    expectTypeOf<Open<Handler<{ user?: User; tenant: string }>>>().toHaveProperty(
+      'open.show: handler requires `tenant`, route does not provide it (add middleware / .bind())',
+    )
+    expectTypeOf<Open<Handler<string>>>().not.toEqualTypeOf<unknown>()
+    expectTypeOf<Open<Handler<number>>>().not.toEqualTypeOf<unknown>()
+    expectTypeOf<Open<Handler<null>>>().not.toEqualTypeOf<unknown>()
+    expectTypeOf<Open<Handler<undefined>>>().not.toEqualTypeOf<unknown>()
+    expectTypeOf<Open<Handler<never>>>().not.toEqualTypeOf<unknown>()
+    expectTypeOf<Open<Handler<Record<string, never>>>>().not.toEqualTypeOf<unknown>()
+  })
+
+  test('reads inherited names as the runtime object has them', () => {
+    // every object has a constructor, which is a function
+    expectTypeOf<Open<Handler<{ constructor?: string }>>>().not.toEqualTypeOf<unknown>()
+    expectTypeOf<Open<Handler<{ constructor?: Function }>>>().toEqualTypeOf<unknown>()
+    expectTypeOf<Open<Handler<{ __proto__?: string }>>>().toEqualTypeOf<unknown>()
+  })
+
+  test('passes at r.contract()', () => {
+    const app = defineApi({ open: { contract: open, path: '/api/open', scopes: [] } })
+    class OpenController extends Controller {
+      show(_ctx: { user?: User }) { return { id: 1, title: 't' } }
+    }
+    class NeedsController extends Controller {
+      show(_ctx: { user: User }) { return { id: 1, title: 't' } }
+    }
+    Route.api(app, (r) => [r.contract(open, OpenController)])
+    // @ts-expect-error a public route has no user
+    Route.api(app, (r) => [r.contract(open, NeedsController)])
+  })
+})

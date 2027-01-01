@@ -324,6 +324,19 @@ type SecondIssues<N extends string, Rest extends unknown[], Raw> = Rest["length"
 type NoBody<E extends AnyEndpoint> = T<E>["response"] extends undefined ? null : never;
 
 /**
+ * Whether one member `M` of the handler's ctx type, all keys optional, takes `Pv`: only the keys both name are compared,
+ * since TypeScript refuses a value that shares no key with an all-optional type.
+ */
+type TakesOptional<Pv, M> = M extends unknown
+  ? {} extends M
+    ? [Pv extends unknown ? Pick<Pv, Extract<keyof Pv, keyof M>> : never] extends [M] ? true : never
+    : never
+  : never;
+
+/** Whether a handler typed with ctx `Rq` takes what the route provides, `Pv`. */
+type Takes<Pv, Rq> = [Pv] extends [Rq] ? true : true extends TakesOptional<Pv, Rq> ? true : false;
+
+/**
  * Conditional types, not function assignability: methods compare bivariantly, so `{ show(ctx: Provided): any }`
  * would accept a handler that needs more than the route provides. `[Provided] extends [Param]` is one-directional.
  * Any callable property counts as a handler (class methods, and an `action()` property later); an `any` one passes.
@@ -334,7 +347,7 @@ type HandlerIssues<N extends string, E extends AnyEndpoint, H, Pv, Raw, X extend
   ? {}
   : keyof ConflictIssues<N, X> extends never
     ? H extends (ctx: infer Rq, ...rest: infer Rest) => infer R
-      ? [Pv] extends [Rq]
+      ? Takes<Pv, Rq> extends true
         ? [Awaited<R>] extends [Result<E> | NoBody<E> | ResponseEscape]
           ? SecondIssues<N, Rest, Raw>
           : { [_ in `${N}: return type does not match the response schema`]: ReturnMismatch<Result<E>, Awaited<R>> }
