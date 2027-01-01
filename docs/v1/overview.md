@@ -55,7 +55,7 @@ Status column: `merged @ <sha>` | `proposed: PR #N @ <head sha>` | `planned → 
 | `@laratype/support` | `ServiceProvider` lifecycle (and 0.5 helpers) | 0.5; ServiceProvider v2 merged @ 468c2ec | `@laratype/core` |
 | `sauf` | CLI, dev server, the `laratype:di` transform | 0.5; transform core merged @ 8dc389b, abstract-class flag merged (#101); Vite wiring in `sauf dev` merged (#102) | `@laratype/core` (runtime helper) |
 | `@laratype/http` | Router v2, pipeline, controllers, `Ctx` | 0.5; Router v2 merged ([#104](https://github.com/Laratypes/Laratype/issues/104)), controllers and route proof merged ([#105](https://github.com/Laratypes/Laratype/issues/105)), request pipeline proposed: PR [#301](https://github.com/Laratypes/Laratype/pull/301) @ 4ea9155 | contract, core |
-| `@laratype/validation` | FormRequest v2 on Standard Schema | 0.5; v1 FormRequest proposed: #137 @ e5bbe291 | contract |
+| `@laratype/validation` | FormRequest v2 on Standard Schema | 0.5; v1 FormRequest proposed: #137 @ 2d2573c4 | contract |
 | `@laratype/auth` | Guards, typed `Register`, policies | 0.5; guards in the container proposed: PR #330 @ 699f1f8 (#151); v1 planned → #119, #120, #121 | core, http |
 | `@laratype/database` | Eloquent-like Model | 0.5 (TypeORM); v1 planned → #145–#150 (TypeORM, S5 #88) | core |
 | typegen (replaces `@laratype/ts-gen`) | `sauf types:generate` (`api.ts`) and `sauf openapi:generate` (OpenAPI) | `types:generate` merged ([#133](https://github.com/Laratypes/Laratype/issues/133)); OpenAPI proposed: PR [#399](https://github.com/Laratypes/Laratype/pull/399) @ b4418032 ([#143](https://github.com/Laratypes/Laratype/issues/143)) | contract |

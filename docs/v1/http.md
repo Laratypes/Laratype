@@ -389,7 +389,7 @@ Runtime `Error`s, prefixed `[@laratype/http] Route.api: `:
 - `contract "<tree name>": options must have Object.prototype or null as its prototype, not a class instance or an Object.create(base) object` (and `endpoints must have ...`)
 - `contract "<tree name>": endpoints.<key> is not an endpoint of the contract (endpoints: "<key>", ...)`
 - `contract "<tree name>": endpoints.<key> must be a callback, (r) => r.middleware(...)`
-- the refusals of `r.request()` (H10 [#137](https://github.com/Laratypes/Laratype/issues/137) @ e5bbe291): [validation.md › FormRequest v2 › Diagnostics](./validation.md#formrequest-v2)
+- the refusals of `r.request()` (H10 [#137](https://github.com/Laratypes/Laratype/issues/137) @ 2d2573c4): [validation.md › FormRequest v2 › Diagnostics](./validation.md#formrequest-v2)
 - `<route name>: endpoints.<key> must return the builder it gets, (r) => r.middleware(...)`
 - `<route name> (<METHOD> <path>): param "<name>": ...`, `<route name> (<METHOD> <path>): the segment "<segment>" contains ...`, `<route name> (<METHOD> <path>): the path has an unbalanced "{"` / `"}"`, `<route name> (<METHOD> <path>): the segment "<segment>" is not a complete param; write ":name" or ":name{regex}" (a trailing "?" is optional only when the path ends with "?")`, and `<route name> (<METHOD> <path>): param "<name>": the regex "<regex>" contains "/", which a param regex must not contain when the path ends with "?"`: the [route path check](./contract.md#path-params) on the full joined contract path; the text after the colon is the contract rule's (a `$` in a param regex, `#` or `@` followed by a digit, or a backslash and a digit in a param regex or name, not a valid regular expression by itself, empty, a named group, a backreference, a leading `(?` group other than `(?:` whose closing `)` ends the pattern, a brace that is not a quantifier, a `/` after a quantifier brace, or `/` when the path ends with `?`; an unbalanced brace; an incomplete colon segment; or a refused literal segment)
 - `route <METHOD> "<path>": param "<name>": ...`, `route <METHOD> "<path>": the segment "<segment>" contains ...`, `route <METHOD> "<path>": the path has an unbalanced "{"` / `"}"`, `route <METHOD> "<path>": the segment "<segment>" is not a complete param; write ":name" or ":name{regex}" (a trailing "?" is optional only when the path ends with "?")`, and `route <METHOD> "<path>": param "<name>": the regex "<regex>" contains "/", which a param regex must not contain when the path ends with "?"` (prefixed `[@laratype/http] `): the [route path check](./contract.md#path-params) of a 0.5 `defineRouteGroup` route on its full joined path at registration
@@ -522,7 +522,7 @@ No new export. The parsing and validation steps run inside `RequestKernel.handle
 ### Invariants
 - **Parsing and validation (H3):** the body by media type, the query and params, the order (the body is read at the start of `RequestKernel.handle`, before the route middleware; validation runs after middleware and policies, before the handler — a route that raises its own cap reads the body later, in the `request` step: [Per-route body limit](#per-route-body-limit)), the 400 and 422 bodies, an empty body as `{}` on every method, and the typed ctx are specified once, in [validation.md › Pipeline validation and 422](./validation.md#pipeline-validation-and-422).
 - **Only a malformed body, a failed body read or a multi-valued `Content-Type` is a 400.** A `Content-Type` that names more than one media type — a comma outside a quoted-string (RFC 9110 §5.6.4; `boundary="a,b"` is one value) — is the 400 `{ message: "Invalid Content-Type header: more than one media type." }` at the start of the read, before the default cap and the media-type classification: the header is a singleton field (RFC 9110 §8.3), and the platform's MIME extraction takes the last value, so a comma-joined value could otherwise be parsed as one media type while the platform reads another. The pipeline rethrows what is neither, so a `bodyLimit` mounted with `app.use()` before the routes, or in the route's Hono chain before the kernel, keeps its own 413 (it runs before the body read; only a 0.5 route's `middleware` option and a `Route.api` middleware class run too late, inside the pipeline after the read; the default body limit runs at the start of the read — [Default body limit](#default-body-limit)), and a body an earlier middleware read through Hono's readers is served from its cache, the route's own status still applying, as is a later `c.req.parseBody()`/`c.req.formData()` of a form body or `c.req.text()`/`c.req.json()` of a JSON body after the pipeline read it (the exceptions: an empty or whitespace-only JSON body is `{}` to the pipeline, while a later `c.req.json()` parses the cached original bytes and rejects, there being no JSON text; and on Hono 4.12.28 a later `c.req.parseBody()` of a FormData-only cache rejects, because it re-reads the FormData as bytes with a new boundary — 4.13.17 converts the cached FormData, and the pipeline writes its FormData back for it — validation.md has the detail); a body read off `c.req.raw` directly, and a multipart body a `c.req.text()` consumed, end as the generic 500 ([validation.md › Pipeline validation and 422 › Diagnostics](./validation.md#diagnostics-1)).
-- **FormRequest (H10 [#137](https://github.com/Laratypes/Laratype/issues/137) @ e5bbe291):** an endpoint mounted with `r.request()` adds its messages to a refused body and runs its async rules after the schemas passed, inside the same step, before the handler ctx is built ([validation.md › FormRequest v2](./validation.md#formrequest-v2)).
+- **FormRequest (H10 [#137](https://github.com/Laratypes/Laratype/issues/137) @ 2d2573c4):** an endpoint mounted with `r.request()` adds its messages to a refused body and runs its async rules after the schemas passed, inside the same step, before the handler ctx is built ([validation.md › FormRequest v2](./validation.md#formrequest-v2)).
 - **Still the 0.5 kernel:** the steps run inside `RequestKernel.handle`; 0.5 routes keep `processValidation`.
 
 ### Diagnostics
@@ -634,7 +634,7 @@ interface EndpointRouteBuilder<E extends AnyEndpoint = AnyEndpoint> {
   middleware(...middleware: MiddlewareClass[]): EndpointRouteBuilder<E>;
   withoutMiddleware(...middleware: MiddlewareClass[]): EndpointRouteBuilder<E>;
   bodyLimit(limit: RouteBodyLimit): EndpointRouteBuilder<E>;
-  request<C extends abstract new (...args: never) => FormRequest<any>>(
+  request<C extends abstract new (...args: any[]) => FormRequest<any>>(
     formRequest: C & FormRequestFit<E, C>
   ): EndpointRouteBuilder<E>;
   interceptor<const W extends readonly AnyInterceptor[]>(
@@ -643,7 +643,6 @@ interface EndpointRouteBuilder<E extends AnyEndpoint = AnyEndpoint> {
 }
 interface RouteEntry extends ApiRoute {
   readonly bodyLimit?: ResolvedBodyLimit;
-  readonly formRequest?: FormRequestClass;
 }
 ```
 
