@@ -272,6 +272,7 @@
       "dependencies": {
         "@hono/node-server": "^2.1.13",
         "@laratype/console": "workspace:*",
+        "@laratype/core": "workspace:*",
         "@laratype/support": "workspace:*",
         "@rollup/plugin-node-resolve": "^16.1.0",
         "@rollup/plugin-replace": "^6.1.0",

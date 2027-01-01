@@ -255,19 +255,21 @@ const cachedBytes = async (cache: BodyCache): Promise<number | undefined> => {
  * a measure of peak memory.
  */
 export const formDataEstimate = (value: unknown, cap: number): number | undefined => {
-  if (typeof FormData === "undefined" || !(value instanceof FormData)) return undefined;
   let iterator: IterableIterator<[string, FormDataEntryValue]>;
+  let next: IteratorResult<[string, FormDataEntryValue]>;
   try {
-    // A native method runs its brand check at once: a Proxy around a FormData (which passes instanceof) throws here
-    FormData.prototype.has.call(value, "");
+    // `instanceof` is inside the try: a Proxy can throw from its `getPrototypeOf` trap
+    if (typeof FormData === "undefined" || !(value instanceof FormData)) return undefined;
     iterator = FormData.prototype.entries.call(value) as IterableIterator<[string, FormDataEntryValue]>;
+    // The brand check: a Proxy around a FormData passes `instanceof`, and the native iterator throws on it by its first
+    // step at the latest. A first step costs the same whatever the number of entries, unlike a lookup by name
+    next = iterator.next();
   } catch {
     return undefined;
   }
   let size = 0;
   let entries = 0;
-  for (;;) {
-    const next = iterator.next();
+  for (;; next = iterator.next()) {
     if (next.done === true) return size;
     const [name, field] = next.value;
     if (entries > 0) size += 1;

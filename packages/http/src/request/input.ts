@@ -18,8 +18,8 @@ const badRequest = (message: string) => new HTTPException(400, { res: Response.j
 
 const MALFORMED_FORM = "Malformed form data in request body.";
 const MALFORMED_JSON = "Malformed JSON in request body.";
-const MULTIPLE_MEDIA_TYPES = "Invalid Content-Type header: more than one media type.";
-const FORM_MEDIA_TYPE_OUTSIDE_LEADING = "Invalid Content-Type header: a form media type name outside the leading media type.";
+const MULTIPLE_MEDIA_TYPES = "Invalid Content-Type header: more than one value.";
+const FORM_MEDIA_TYPE_OUTSIDE_LEADING = "Invalid Content-Type header: a form media type name that is not the leading media type.";
 
 /**
  * Whether the pipeline reads the request as a form body. The `hono` peer range (`^4.8.0`) has two `parseBody()`

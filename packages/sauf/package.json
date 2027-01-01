@@ -34,6 +34,7 @@
   "description": "Sauf command for laratype framework",
   "dependencies": {
     "@laratype/console": "workspace:*",
+    "@laratype/core": "workspace:*",
     "@laratype/support": "workspace:*",
     "@swc/core": "^1.16.30",
     "@swc/wasm": "^1.16.30",

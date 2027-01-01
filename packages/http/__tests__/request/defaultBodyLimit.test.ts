@@ -568,8 +568,8 @@ describe("mixed-case form media types (H44 security review)", () => {
 });
 
 describe("a multi-valued Content-Type (B30 #410 security review)", () => {
-  const MESSAGE = "Invalid Content-Type header: more than one media type.";
-  const FORM_MESSAGE = "Invalid Content-Type header: a form media type name outside the leading media type.";
+  const MESSAGE = "Invalid Content-Type header: more than one value.";
+  const FORM_MESSAGE = "Invalid Content-Type header: a form media type name that is not the leading media type.";
 
   /** A 0.5 route that records whether its handler ran. */
   const mountReached = (app: Hono): { reached: boolean } => {

@@ -73,7 +73,7 @@ const URLENCODED = "a=1";
 const MULTIPART = "--x\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--x--\r\n";
 const WEBKIT_BOUNDARY = "----WebKitFormBoundaryAbC123";
 const WEBKIT_MULTIPART = `--${WEBKIT_BOUNDARY}\r\nContent-Disposition: form-data; name="a"\r\n\r\n1\r\n--${WEBKIT_BOUNDARY}--\r\n`;
-const FORM_MESSAGE = "Invalid Content-Type header: a form media type name outside the leading media type.";
+const FORM_MESSAGE = "Invalid Content-Type header: a form media type name that is not the leading media type.";
 
 /** 4.8.0–4.12.27's rule: `contentType?.startsWith(...)` on `headers.get()` (leading/trailing HTTP whitespace stripped). */
 const oldRule = (header: string): boolean =>
@@ -180,7 +180,7 @@ describe("form media type over the hono ^4.13.23 peer's rule and the older arms 
     // quoted-string is no quoted-string, so its comma separates values too (fail closed).
     const { status, input, message } = await sendThroughPipeline(header, body);
     expect(status).toBe(400);
-    expect(message).toBe("Invalid Content-Type header: more than one media type.");
+    expect(message).toBe("Invalid Content-Type header: more than one value.");
     expect(input).toBeUndefined();
   });
 

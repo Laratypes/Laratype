@@ -134,6 +134,31 @@ describe('sauf route:list', () => {
     }
   });
 
+  it('looks http.bodyLimit up as config() does: a whole dotted key first, and the defaults when it cannot be read', () => {
+    const store = globalThis as { __laratype_configs?: unknown };
+    const base = { method: 'post', path: '/u', name: 'u' };
+    const column = (configs: unknown) => {
+      store.__laratype_configs = configs;
+      try {
+        return routeRow({ ...base, bodyLimit: { json: 64, form: 1_048_576, multipart: 10_485_760 } })['Body limit'];
+      } finally {
+        delete store.__laratype_configs;
+      }
+    };
+    expect(column({ 'http.bodyLimit': { json: 64 }, http: { bodyLimit: { json: 32 } } })).toBe('-');
+    const trap = () => {
+      throw new Error('trap');
+    };
+    for (const configs of [
+      undefined, null, 1, 'x', {}, { http: null }, { http: 1 }, { http: {} },
+      JSON.parse('{"__proto__":{"bodyLimit":{"json":64}}}'), { constructor: { bodyLimit: { json: 64 } } },
+      { http: Object.create({ bodyLimit: { json: 64 } }) }, { get http() { return trap(); } },
+      new Proxy({}, { getOwnPropertyDescriptor: trap }),
+    ]) {
+      expect(column(configs)).toBe('json: 64');
+    }
+  });
+
   it('shows the Body limit column in the table when a route has one, with - for the default', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const entries = routes.mount(new Hono()).map((route) =>

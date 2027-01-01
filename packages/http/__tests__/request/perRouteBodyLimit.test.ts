@@ -422,7 +422,7 @@ describe("per-route body limit: the early or deferred read stage (H48 #382)", ()
     const app = boot(routes, { bodyLimit: { json: 128 } });
     const response = await app.request("/api/items/store", json("ada", "application/json, text/plain"));
     expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({ message: "Invalid Content-Type header: more than one media type." });
+    expect(await response.json()).toEqual({ message: "Invalid Content-Type header: more than one value." });
     expect(called).toBe(0);
     // A middleware readBody (request.all()) validates Content-Type too: the 400 applies to the middleware path as well
     class ReadsAll extends Middleware {
@@ -437,7 +437,7 @@ describe("per-route body limit: the early or deferred read stage (H48 #382)", ()
     const app2 = boot(routes2, { bodyLimit: { json: 128 } });
     const bad = await app2.request("/api/items/store", json("ada", "application/json, text/plain"));
     expect(bad.status).toBe(400);
-    expect(await bad.json()).toEqual({ message: "Invalid Content-Type header: more than one media type." });
+    expect(await bad.json()).toEqual({ message: "Invalid Content-Type header: more than one value." });
   });
 });
 

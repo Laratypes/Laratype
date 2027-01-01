@@ -1,5 +1,6 @@
 import { AppServiceProvider, RouteRegistry, ServiceProviderType } from "@laratype/support";
 import { Console, Command } from "@laratype/console";
+import { config } from "@laratype/core";
 
 export default class RouteListCommand extends Command {
   public static signature = "route:list";
@@ -49,14 +50,24 @@ type BodyLimitKind = keyof typeof BODY_LIMIT_DEFAULTS;
 const BODY_LIMIT_KINDS: readonly BodyLimitKind[] = ['json', 'form', 'multipart'];
 
 /**
- * The app's resolved body caps (`http.bodyLimit`), read from the core config store the same way @laratype/http does:
+ * `config()` types its path against the app's `Register` config interface, which the CLI does not have. Before the
+ * configs are loaded it throws, and the built-in defaults apply, as in @laratype/http.
+ */
+const configuredBodyLimit = (): unknown => {
+  try {
+    return (config as unknown as (path: string) => unknown)('http.bodyLimit');
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * The app's resolved body caps (`http.bodyLimit`), read with the same lookup as @laratype/http:
  * a finite cap of 0 or more, `false` for no cap, an invalid value keeping the built-in default, and `false` for the
  * whole map turning all three off.
  */
 const appBodyLimit = (): Record<BodyLimitKind, number | false> => {
-  const configs = (globalThis as { __laratype_configs?: Record<string, unknown> }).__laratype_configs;
-  const http = configs?.http;
-  const configured = typeof http === 'object' && http !== null ? (http as { bodyLimit?: unknown }).bodyLimit : undefined;
+  const configured = configuredBodyLimit();
   if (configured === false) return { json: false, form: false, multipart: false };
   const values = typeof configured === 'object' && configured !== null ? (configured as Record<string, unknown>) : {};
   const cap = (value: unknown, fallback: number): number | false =>
