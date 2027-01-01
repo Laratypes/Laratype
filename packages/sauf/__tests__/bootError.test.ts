@@ -45,6 +45,15 @@ export default class FailingServiceProvider extends ServiceProvider {
   public boot(): void | Promise<void> {
     const scenario = process.env.SCENARIO!;
     if (scenario === "none") return;
+    if (scenario.startsWith("silent-write")) {
+      // Replaced writes that drop the callback: a flush that only waits for it never resolves
+      for (const stream of [process.stdout, process.stderr]) {
+        const write = stream.write.bind(stream);
+        stream.write = ((chunk: string) => write(chunk)) as typeof stream.write;
+      }
+      if (scenario === "silent-write-open-handle") setInterval(() => {}, 1_000);
+      throw new Error("BOOT missing setting FOO");
+    }
     if (scenario === "caught-nested") {
       return bootProviders((this as any).app, [NestedFailingProvider]).catch(() => {}).then(() => {
         throw new Error("BOOT missing setting FOO");
@@ -153,6 +162,15 @@ describe('the boot error of a built app (#516)', () => {
     it('exits 1 when stderr is closed and an uncaughtException listener keeps the process', async () => {
       expect(await runWithoutStderr('closed-stderr', entry, ...args)).toBe(1);
     }, 20_000);
+
+    it.each([
+      ['with nothing else open', 'silent-write'],
+      ['with an open handle', 'silent-write-open-handle'],
+    ])('exits 1 when a write never calls back, %s', (_, scenario) => {
+      const { status, stderr } = run(scenario, entry, ...args);
+      expect(occurrences(stderr, 'Error: BOOT missing setting FOO')).toBe(1);
+      expect(status).toBe(1);
+    }, 40_000);
 
     it.each([
       ['its name and message when inspecting it throws', 'unprintable', 'Error: BOOT unprintable'],

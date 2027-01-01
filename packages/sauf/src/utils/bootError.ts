@@ -1,3 +1,6 @@
+/** How long a failed boot waits for stdout and stderr, both together. */
+const FLUSH_LIMIT_MS = 2_000;
+
 /** Resolves when what the stream holds is written, or at once when it can take nothing more. */
 const flush = (stream: NodeJS.WriteStream): Promise<void> =>
   new Promise((resolve) => {
@@ -56,7 +59,13 @@ export const runBoot = async <T>(boot: () => Promise<T>): Promise<T> => {
   } catch (error) {
     printOnce(error);
     failed = true;
-    await Promise.all([flush(process.stdout), flush(process.stderr)]);
+    // Set first: code that replaced a `write` may never call back, and then nothing keeps the process alive
+    process.exitCode = 1;
+    // The timer stays ref'd, so the wait ends at `process.exit()` and not with the process
+    await Promise.race([
+      Promise.all([flush(process.stdout), flush(process.stderr)]),
+      new Promise((resolve) => setTimeout(resolve, FLUSH_LIMIT_MS)),
+    ]);
     process.exit(1);
   } finally {
     globalThis.__laratype_report_boot_error = undefined;
