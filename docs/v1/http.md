@@ -1061,7 +1061,8 @@ interface EndpointRouteBuilder {                       // the r of an endpoints 
   interceptor then returns `undefined`, the request answers what refused the call, as it answers a thrown error: a
   `TypeError` (the generic 500, logged), unless reading the extension threw. An answer of its own is sent as it is,
   `null`, `false`, `0` and `""` included, and a recorded error wins over the refusal. A `handle` that has returned
-  `undefined` before its callback calls `next()` has already answered: the late call changes nothing.
+  `undefined` before its callback calls `next()` has already answered: the late call runs nothing, but an `Error` that a
+  0.5 class passes in it is still the answer of the request if the call comes before the pipeline completes.
 - **`withoutMiddleware`:** drops every middleware of the arguments from what the builder accumulated, by identity (the
   0.5 semantics), and returns a new builder: `r.middleware(Audit).withoutMiddleware(Audit)`. A dropped typed
   middleware's extension leaves the proof with it. Two distinct middleware of structurally identical types (two
