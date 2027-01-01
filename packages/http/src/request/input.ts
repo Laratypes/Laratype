@@ -518,9 +518,10 @@ const MAX_LEAVES = 50;
 const MAX_KEYS = 50;
 
 /**
- * The descriptor reads one 422 build may make, across every issue and both input slots: the path walk and the leaf walk
- * share one budget, so a value whose leaves are all empty containers cannot multiply its cost by the issue count
- * (H31 #308). A legitimate issue reads a handful of descriptors; the bound only trips on a pathological shape.
+ * The descriptor reads one 422 build of the schema issues may make, across every issue and both input slots: the path
+ * walk and the leaf walk share one budget, so a value whose leaves are all empty containers cannot multiply its cost by the issue count
+ * (H31 #308). A legitimate issue reads a handful of descriptors; the bound only trips on a pathological shape. Each
+ * async rule path of a FormRequest has a budget of this size of its own (`ruleScrub`).
  */
 const MAX_READS = 4_096;
 
@@ -866,6 +867,9 @@ const NO_REFUSED_PATH: ReadonlySet<string> = new Set();
  * The scrub of an async rule's message (H10 #137): what the message may not repeat is read from every input at the
  * rule's path before the rule runs, so a rule that changes the body changes nothing here. The returned function applies
  * the rules of a schema issue's message to the message the rule gave.
+ *
+ * Each rule path has its own read budget: the app's code fixes the number of rules, and one large field does not turn
+ * the messages of other fields into `Invalid value`.
  */
 export const ruleScrub = (path: readonly string[], inputs: readonly unknown[]): ((message: string) => string) => {
   const budget = createReadBudget();
