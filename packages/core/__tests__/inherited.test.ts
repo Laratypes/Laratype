@@ -64,6 +64,37 @@ describe('an inherited constructor without metadata', () => {
     expect(() => container().make(mixin(Unrecorded))).toThrow(refused('Mixed', 'Unrecorded'))
   })
 
+  /** The class `source` declares over `Unrecorded`. */
+  const childOf = (source: string) =>
+    new Function('Parent', 'Clock', `return ${source}`)(Unrecorded, Clock) as new () => object
+
+  it.each([
+    "class Child extends Parent { opts = { class: 'btn' }; constructor() { super(new Clock()) } }",
+    "class Child extends Parent { class = 'x'; constructor() { super(new Clock()) } }",
+    "class Child extends Parent { static class = 'x'; constructor() { super(new Clock()) } }",
+    "class Child extends Parent { constructor() { const o = { class: 'a' }; if (o) { super(new Clock()) } } }",
+    'class Child extends Parent { constructor() { const args = [new Clock()]; super(...args) } clone(...args) { return new this.constructor(...args) } }',
+    "class Child extends Parent { constructor() { const args = [new Clock()]; super(...args) } a = 'constructor(...args)' }",
+    'class Child extends Parent { constructor() { const args = [new Clock()]; super(...args) } b() { return class { constructor(...args) {} } } }',
+    'class Child extends Parent { constructor(...args) { if (args.length) super(...args); else super(new Clock()) } }',
+    'class Child extends Parent { "constructor"() { super(new Clock()) } }',
+    'class Child extends Parent { a = 1; constructor(clock = new Clock()) { super(clock) } }',
+  ])('is built when the class has its own constructor: %s', (source) => {
+    expect(childOf(source)).toBeTypeOf('function')
+    expect(container().make(childOf(source))).toBeInstanceOf(Unrecorded)
+  })
+
+  it.each([
+    'class Child extends Parent { constructor(...args) { super(...args,) } }',
+    'class Child extends Parent { constructor(/* a */ ...args) { super(...args) } }',
+    'class Child extends Parent { o = { super(x) { return x } } }',
+    "class Child extends Parent { static constructor() {} }",
+    'class Child extends Parent { constructor(...e) { super(... e /* b */), this.o = { class: 1 }, this.k = class extends Parent { constructor() { super(3) } } } }',
+    "class Child extends Parent { ['constructor']() { return 1 } a = this?.constructor(1) }",
+  ])('is refused when no constructor of its own chooses the arguments: %s', (source) => {
+    expect(() => container().make(childOf(source))).toThrow(refused('Child', 'Unrecorded'))
+  })
+
   // What tsc and SWC write for a class with fields, and super(...) text that is not this class's call
   it.each([
     'class Child extends Parent { constructor() { super(...arguments); this.a = 1 } }',

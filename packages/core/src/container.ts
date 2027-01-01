@@ -406,68 +406,114 @@ const engineParamCount = (cls: Function): number =>
 const constructorParamCount = (cls: Function): number =>
   Math.max(leadingConstructorParamCount(cls) ?? 0, engineParamCount(cls))
 
-/**
- * Whether the super call arguments `args` only pass on what the constructor was given: `super(...arguments)`, or the
- * rest of `constructor(...args)`. A compiler writes one of the two for a class with fields and no constructor.
- */
-const passesArgumentsOn = (source: string, args: string): boolean => {
-  if (args === '...arguments') return true
-  const rest = /^\.\.\.\s*([\p{ID_Continue}$]+)$/u.exec(args)?.[1]
-  return rest !== undefined
-    && new RegExp(`constructor\\s*\\(\\s*\\.\\.\\.\\s*${rest.replaceAll('$', '\\$')}\\s*\\)`).test(source)
+/** Index after the string, comment or regex at `index`; `index` itself for anything else. */
+const skipLiteral = (source: string, index: number): number => {
+  const char = source[index]
+  if (char === '"' || char === "'" || char === '`') return skipQuoted(source, index)
+  if (char !== '/') return index
+  if (source[index + 1] === '/' || source[index + 1] === '*') return skipTrivia(source, index)
+  return skipSlash(source, index) ?? source.length
 }
 
-/** Whether the class body at `body` has a `super(...)` call that chooses the parent's arguments itself. */
-const choosesSuperArguments = (source: string, body: number): boolean => {
-  const end = skipBalanced(source, body, '{', '}')
+/** Whether the identifier `word` is at `index` and is not a property (`a.super`). */
+const isName = (source: string, index: number, word: string): boolean =>
+  source.startsWith(word, index) && source[index - 1] !== '.'
+  && !isIdentifierPart(source[index - 1]) && !isIdentifierPart(source[index + word.length])
+
+/**
+ * The `(` of the constructor member of the class body at `body`, `null` when it has none, or `undefined` when the
+ * scan cannot tell. Only the top level of the body is read: everything bracketed is skipped whole.
+ */
+const constructorMember = (source: string, body: number): number | null | undefined => {
   let index = body + 1
-  while (index < end) {
+  while (index < source.length) {
     const char = source[index]!
-    if (char === '"' || char === "'" || char === '`') {
-      index = skipQuoted(source, index)
-    } else if (char === '/' && (source[index + 1] === '/' || source[index + 1] === '*')) {
-      index = skipTrivia(source, index)
-    } else if (char === '/') {
-      index = skipSlash(source, index) ?? end
-    } else if (startsClassWord(source, index)) {
-      // A class nested in a member has super calls of its own
-      const nested = classBodies(source, index)
-      index = nested ? skipBalanced(source, nested.body, '{', '}') : index + 1
-    } else if (source.startsWith('super', index) && source[index - 1] !== '.'
-      && !isIdentifierPart(source[index - 1]) && !isIdentifierPart(source[index + 'super'.length])) {
-      const open = skipTrivia(source, index + 'super'.length)
-      if (source[open] !== '(') {
-        index = open
-        continue
-      }
-      const args = source.slice(open + 1, skipBalanced(source, open, '(', ')') - 1)
-      return !passesArgumentsOn(source, stripComments(args).trim())
+    const literalEnd = skipLiteral(source, index)
+    // The class's closing brace ends its source; anything else means the scan lost its place
+    if (char === '}') return index === source.length - 1 ? null : undefined
+    if (literalEnd > index) {
+      const open = skipTrivia(source, literalEnd)
+      if (source.slice(index + 1, literalEnd - 1) === 'constructor' && source[open] === '(') return open
+      index = literalEnd
+    } else if (char === '(' || char === '[' || char === '{') {
+      index = skipBalanced(source, index, char, char === '(' ? ')' : char === '[' ? ']' : '}')
+    } else if (isName(source, index, 'constructor')) {
+      const open = skipTrivia(source, index + 'constructor'.length)
+      if (source[open] === '(' && !/\bstatic\s*$/.test(source.slice(Math.max(0, index - 16), index))) return open
+      index = open
     } else {
       index++
     }
   }
-  return false
+  return undefined
 }
 
-/** Per-class cache of `hasOwnSuperCall`, `null` for a function that is not written with `class` syntax. */
-const OWN_SUPER_CALLS = new WeakMap<Function, boolean | null>()
+/**
+ * Whether `source[index..end)`, a constructor body, calls `super(...)` and every such call only passes on
+ * `arguments` or the rest param `rest`. Nested classes have super calls of their own.
+ */
+const passesArgumentsOn = (source: string, index: number, end: number, rest: string | undefined): boolean => {
+  let calls = 0
+  while (index < end) {
+    const literalEnd = skipLiteral(source, index)
+    if (literalEnd > index) {
+      index = literalEnd
+    } else if (startsClassWord(source, index)
+      // A class, not a key named `class`: a name, `extends` or the body follows
+      && /^[{\p{ID_Start}$_\\]/u.test(source.charAt(skipTrivia(source, index + 'class'.length)))) {
+      const nested = classBodies(source, index)
+      index = nested ? skipBalanced(source, nested.body, '{', '}') : index + 'class'.length
+    } else if (isName(source, index, 'super')) {
+      const open = skipTrivia(source, index + 'super'.length)
+      index = open
+      if (source[open] !== '(') continue
+      index = skipBalanced(source, open, '(', ')')
+      const args = stripComments(source.slice(open + 1, index - 1)).trim().replace(/\s*,$/, '').replace(/^\.\.\.\s+/, '...')
+      if (args !== '...arguments' && (rest === undefined || args !== `...${rest}`)) return false
+      calls++
+    } else {
+      index++
+    }
+  }
+  // Past `end`: something did not close, so the body was not read with certainty
+  return calls > 0 && index === end
+}
+
+/** Per-class cache of `hasOwnConstructor`, `null` for a function that is not written with `class` syntax. */
+const OWN_CONSTRUCTORS = new WeakMap<Function, boolean | null>()
 
 /**
- * For a class written with `class` syntax, whether it has a constructor that chooses what its parent gets; else
- * `undefined` (function-style, native or unreadable).
+ * Whether the class body at `body` has a constructor of its own. A compiler writes one that only passes its arguments
+ * on for a class with fields: that one is not. When the source cannot be read with certainty, it is.
  */
-const hasOwnSuperCall = (cls: Function): boolean | undefined => {
-  let cached = OWN_SUPER_CALLS.get(cls)
+const readOwnConstructor = (source: string, body: number): boolean => {
+  const open = constructorMember(source, body)
+  if (typeof open !== 'number') return open === undefined
+  const close = skipBalanced(source, open, '(', ')')
+  const params = splitParams(source, open + 1, close - 1)
+    .map((param) => stripComments(param).trim())
+    .filter((param) => param !== '')
+  const rest = /^\.\.\.\s*([\p{ID_Continue}$\u200c\u200d]+)$/u.exec(params[0] ?? '')?.[1]
+  if (params.length > 1 || (params.length === 1 && rest === undefined)) return true
+  const brace = skipTrivia(source, close)
+  if (source[brace] !== '{') return true
+  const end = skipBalanced(source, brace, '{', '}')
+  return !passesArgumentsOn(source, brace + 1, end - 1, rest)
+}
+
+/** `readOwnConstructor` for a class written with `class` syntax; `undefined` for function-style, native or unreadable. */
+const hasOwnConstructor = (cls: Function): boolean | undefined => {
+  let cached = OWN_CONSTRUCTORS.get(cls)
   if (cached === undefined) {
     cached = null
     try {
       const source = Function.prototype.toString.call(cls)
       const bodies = classBodies(source)
-      if (bodies) cached = choosesSuperArguments(source, bodies.body)
+      if (bodies) cached = readOwnConstructor(source, bodies.body)
     } catch {
       // Unreadable: as a function that is not a class
     }
-    OWN_SUPER_CALLS.set(cls, cached)
+    OWN_CONSTRUCTORS.set(cls, cached)
   }
   return cached ?? undefined
 }
@@ -479,9 +525,9 @@ const hasOwnSuperCall = (cls: Function): boolean | undefined => {
  */
 const unrecordedParent = (cls: Function, deps: DepsLookup): { parent: Function, params: number } | undefined => {
   let current = cls
-  while (hasOwnSuperCall(current) === false) {
+  while (hasOwnConstructor(current) === false) {
     current = Object.getPrototypeOf(current) as Function
-    if (current === Function.prototype || hasOwnSuperCall(current) === undefined || deps.hasOwn?.(current)) break
+    if (current === Function.prototype || hasOwnConstructor(current) === undefined || deps.hasOwn?.(current)) break
     const params = constructorParamCount(current)
     if (params > 0) return { parent: current, params }
   }
