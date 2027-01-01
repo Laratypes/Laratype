@@ -69,7 +69,7 @@ describe("guardStreamErrors adapter layout check", () => {
     const report = vi.fn();
 
     const fetchCallback = guardStreamErrors(
-      () => new Native("ok", { status: 201, headers: { "x-a": "1" } }),
+      (_request: Request, _env: unknown) => new Native("ok", { status: 201, headers: { "x-a": "1" } }),
       report,
     );
     for (let request = 0; request < 2; request++) {
@@ -89,7 +89,7 @@ describe("guardStreamErrors adapter layout check", () => {
     const guardStreamErrors = await loadGuard();
     const report = vi.fn();
     // `sauf start` builds the guard before `serve()` installs the adapter's global Response
-    const fetchCallback = guardStreamErrors(() => new Native("ok"), report);
+    const fetchCallback = guardStreamErrors((_request: Request, _env: unknown) => new Native("ok"), report);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     setGlobalResponse(lightweightLike(undefined));
 
@@ -113,7 +113,7 @@ describe("guardStreamErrors adapter layout check", () => {
     });
     const response = { status, headers: {}, body } as unknown as Response;
     const outgoing = Object.assign(new EventEmitter(), { destroyed: false, destroy: vi.fn() });
-    const fetchCallback = guardStreamErrors(() => response, vi.fn());
+    const fetchCallback = guardStreamErrors((_request: Request, _env: unknown) => response, vi.fn());
 
     const res = await fetchCallback(new NativeRequest("http://localhost/"), { outgoing } as never);
 
@@ -147,7 +147,7 @@ describe("guardStreamErrors adapter layout check", () => {
       new Native(failingOnItsOwn()),
     ];
     let next = 0;
-    const fetchCallback = guardStreamErrors(() => responses[next++], report);
+    const fetchCallback = guardStreamErrors((_request: Request, _env: unknown) => responses[next++], report);
 
     const fallback = await fetchCallback(new NativeRequest("http://localhost/"), { outgoing } as never);
     expect(fallback).toBe(responses[0]);
@@ -173,7 +173,7 @@ describe("guardStreamErrors adapter layout check", () => {
     const report = vi.fn();
     const outgoing = Object.assign(new EventEmitter(), { destroyed: false, destroy: vi.fn() });
 
-    const fetchCallback = guardStreamErrors(() => new Native(failingOnItsOwn()), report);
+    const fetchCallback = guardStreamErrors((_request: Request, _env: unknown) => new Native(failingOnItsOwn()), report);
     // A changed layout must fail here, not fall back silently: the probe would warn once and leave the guard off
     expect(warn).not.toHaveBeenCalled();
     const res = await fetchCallback(new NativeRequest("http://localhost/"), { outgoing } as never);

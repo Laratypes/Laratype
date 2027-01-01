@@ -13,7 +13,7 @@ import RouteListCommand, { routeRow } from '../src/commands/route/list';
 // tests list the registry, so permissive stand-ins are enough.
 const permissiveAuth = () => defineMiddleware<{ user?: unknown }>((_request, next) => next());
 if (!contractAuth()) registerContractAuth(permissiveAuth);
-const permissivePolicies: ContractPolicyChecks = { check: async () => true, authorize: async () => {} };
+const permissivePolicies: ContractPolicyChecks = { check: async () => ({ by: 'ability', answer: true }), authorize: async () => {} };
 if (!contractPolicies()) registerContractPolicies(permissivePolicies);
 
 // `sauf route:list` reads the route registry that Route.api fills (H1 #104)
@@ -29,7 +29,7 @@ const appApi = defineApi({
 class UserController extends Controller { index() {} }
 class PostController extends Controller { destroy() {} }
 class UserScopePolicy {}
-class PostPolicy {}
+class PostPolicy { destroy() { return true } }
 class Audit extends Middleware {}
 
 const routes = Route.api(appApi, (r) => [

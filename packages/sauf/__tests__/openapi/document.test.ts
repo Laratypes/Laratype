@@ -1210,7 +1210,7 @@ describe("hostile contract input", () => {
   });
 
   it("handles a very long path and refuses a path param name with a brace", () => {
-    const long = `/${"a".repeat(10_000)}`;
+    const long: `/${string}` = `/${"a".repeat(10_000)}`;
     const contract = defineContract()({
       long: endpoint.get(long),
     });

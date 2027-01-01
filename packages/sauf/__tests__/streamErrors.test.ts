@@ -193,7 +193,9 @@ describe("guardStreamErrors (Node adapter)", () => {
     }), { kind: "custom" });
   });
   // Null-body statuses: a native Response refuses a stream body at 204/304, so the guard must leave them alone
+  // @ts-expect-error hono types no body on 204; the route sends one to show the guard leaves it alone
   app.get("/no-content", (c) => c.body(shortStream("no-body;"), 204));
+  // @ts-expect-error hono types no body on 304; the route sends one to show the guard leaves it alone
   app.get("/not-modified", (c) => c.body(shortStream("no-body;"), 304));
 
   beforeAll(async () => {
@@ -398,7 +400,7 @@ describe("guardStreamErrors (Node adapter)", () => {
     ["a body without getReader", { body: {}, headers: {}, status: 200 }],
     ["a bodyless response object", Object.assign(Object.create(null), { body: null, headers: {}, status: 200 })],
   ])("returns %s as is", (_case, response) => {
-    const fetchCallback = guardStreamErrors(() => response, report);
+    const fetchCallback = guardStreamErrors((_request: Request, _env: unknown) => response, report);
 
     expect(fetchCallback(new Request("http://localhost/"), { outgoing: {} } as never)).toBe(response);
   });
@@ -446,7 +448,7 @@ describe("guardStreamErrors (Node adapter)", () => {
       closed: false,
       destroy: vi.fn(),
     });
-    const fetchCallback = guardStreamErrors(() => new (NativeResponse())(failingOnItsOwn()), report);
+    const fetchCallback = guardStreamErrors((_request: Request, _env: unknown) => new (NativeResponse())(failingOnItsOwn()), report);
     const res = await fetchCallback(new Request("http://localhost/"), { outgoing } as never);
     expect(res).toBeInstanceOf(NativeResponse());
 

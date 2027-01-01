@@ -471,7 +471,7 @@ describe('importRootCommands', () => {
 
 describe('importRouteConsoleCommands', () => {
   const routes = (value: unknown) => ({
-    configs: [], commands: [], migrations: [], seeders: [], factories: [], modules: [], models: [],
+    configs: [], commands: [], migrations: [], seeders: [], factories: [], modules: [], models: [], lang: [],
     routes: [{ name: 'console', path: 'app/routes/console.ts', load: async () => ({ default: value }) }],
   }) satisfies AppManifest;
   class Publish { static signature = 'auth:publish'; }
