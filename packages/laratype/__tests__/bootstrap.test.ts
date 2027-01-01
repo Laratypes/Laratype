@@ -25,6 +25,7 @@ const manifest = (providers?: AppManifest["providers"]): AppManifest => ({
   seeders: [],
   factories: [],
   modules: [],
+  lang: [],
 });
 
 const appProviders: AppManifest["providers"] = {
