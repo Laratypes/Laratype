@@ -9,7 +9,7 @@ import { ControllerMethodHttpStatusCode } from "../request/Request";
 import { BODY_HEADERS, REDIRECT_HEADERS, isBodyHeader, isRedirectHeader } from "./bodyHeaders";
 import { isBodylessResponse } from "./bodyless";
 import {
-  isBodyStreamPassedOn, isNativeResponse, isResponseBodyUsed, markBodyStreamPassedOn, nativeResponseStatus, nativeResponseUrl,
+  cancelResponseBody, isBodyStreamPassedOn, isNativeResponse, isResponseBodyUsed, isStreamSendable, markBodyStreamPassedOn, nativeResponseStatus, nativeResponseUrl,
   readResponseCache,
 } from "./nativeResponse";
 import { quietLog } from "./undeclaredError";
@@ -231,7 +231,10 @@ const copyResponseHeaders = (source: Headers): Headers => {
 const resolveNativeResponse = (ctx: Context, response: globalThis.Response, routeOption?: KernelRouteParams): globalThis.Response => {
   const cache = readResponseCache(response);
   const status = nativeResponseStatus(response, cache);
-  if (!isHttpStatus(status)) refuseStatus(status);
+  if (!isHttpStatus(status)) {
+    cancelResponseBody(response);
+    refuseStatus(status);
+  }
   const route = routeOption?.name ?? routeOption?.path ?? "response";
   const bodyReadError = () =>
     new TypeError(`[@laratype/http] ${route}: a native Response whose body has already been read cannot be sent: return an unread Response; build a new Response for each request`);
@@ -245,23 +248,28 @@ const resolveNativeResponse = (ctx: Context, response: globalThis.Response, rout
   const url = nativeResponseUrl(response, cache);
   let copied: globalThis.Response | undefined;
   let headers: Headers;
+  // The headers that would describe a body the copy does not send as it was
+  let unsent: readonly string[] = [];
   if (cache) {
     // A lightweight Response: a new Response of the same platform class from its raw cached body, with its own header
     // copy (response as init keeps statusText and never materializes the original). A bodyless status drops a cached
     // body and, for 204/205, Content-Length too.
+    if (isBodylessResponse(status) && status !== 304) unsent = ["content-length"];
     copied = new globalThis.Response(body as BodyInit | null, response);
     headers = copied.headers;
-    if (isBodylessResponse(status) && status !== 304) headers.delete("content-length");
   } else {
     headers = copyResponseHeaders(response.headers);
     if (url && body !== null && isFetchDecodedEncoding(headers.get("content-encoding"))) {
-      headers.delete("content-encoding");
-      headers.delete("content-length");
+      unsent = ["content-encoding", "content-length"];
     }
   }
+  const emptied = status === 204 || status === 205;
   // The context's headers, without initializing Hono's response store when it has only prepared headers: ctx.body(null)
   // copies whichever store is current, so Hono can still assign the returned Response without rebuilding it.
   const contextHeaders = new Headers(ctx.body(null).headers);
+  // A 204 or 205 that is not lightweight loses its Content-Length when the context carries one: the merge puts the
+  // context's in its place
+  if (!cache && emptied && contextHeaders.has("content-length")) unsent = ["content-length"];
   if (status >= 500) {
     scrubErrorHeaders(contextHeaders, CONTEXT_ERROR_HEADERS);
     // The context's own store is scrubbed too, so Hono's own header merge after `next()` cannot put a dropped cookie or
@@ -282,6 +290,8 @@ const resolveNativeResponse = (ctx: Context, response: globalThis.Response, rout
       if (!target.getSetCookie().includes(cookie)) target.append("set-cookie", cookie);
     }
     if (status >= 500) scrubErrorHeaders(target, NATIVE_ERROR_HEADERS);
+    // After the merge: a context header must not describe the body again
+    for (const name of unsent) target.delete(name);
   };
   // The cookies are on the returned Response now: clearing the context's Set-Cookie keeps Hono's own merge from
   // replacing the Response's own cookies with the context's (ctx.header never initializes Hono's response store)
@@ -290,18 +300,88 @@ const resolveNativeResponse = (ctx: Context, response: globalThis.Response, rout
   };
   merge(headers);
   releaseContextCookies();
+  // Hono merges its own store into the returned Response when it assigns ctx.res, so the store loses them too
+  for (const name of unsent) {
+    if (contextHeaders.has(name)) ctx.header(name, undefined);
+  }
   markBodyStreamPassedOn(body);
-  if (copied) return copied;
-  // Pass the body stream on itself (never teed): a client disconnect cancels the source, and a stream body is used once
-  return new globalThis.Response(body as BodyInit | null, {
+  if (bodylessWithBody) cancelResponseBody(response);
+  // Pass the body stream on itself: a client disconnect cancels the source, and a stream body is used once
+  const sent = copied ?? new globalThis.Response(body as BodyInit | null, {
     status: response.status,
     statusText: response.statusText,
     headers,
   });
+  // A statusText in a lightweight Response's init is not in its cache, and reading it would materialize the Response:
+  // a put-back drops it (the Node adapter never writes one)
+  if (status >= 500) {
+    returnedAnswers.set(ctx, { status, statusText: cache ? undefined : response.statusText, headers: new Headers(headers), body });
+  }
+  return sent;
 };
 
 /** The error's own answer, kept so the outermost scrub can put it back when a middleware replaces it (H29 #295) */
 const errorResponses = new WeakMap<Context, globalThis.Response>();
+
+/** A returned native 5xx, for the outermost scrub: what puts it back when a middleware replaces it */
+interface ReturnedAnswer {
+  readonly status: number;
+  readonly statusText: string | undefined;
+  readonly headers: Headers;
+  /** The body as it was handed on, never cloned or teed: a stream has one reader */
+  readonly body: unknown;
+}
+
+const returnedAnswers = new WeakMap<Context, ReturnedAnswer>();
+
+/**
+ * Keeps a clone of an error's answer for the outermost scrub: compose wraps the returned response in a new one that
+ * shares its body stream, and a middleware's `res.clone()` (`etag()`) tees that stream and locks it, which would make
+ * the stored response unusable (`Response body object should not be disturbed or locked`). The clone tees it first, so
+ * the stored body is its own readable branch; the scrub cancels that branch when it does not put it back, so nothing is
+ * ever queued on it (H29 #388). A second answer for the same context cancels the clone it replaces: Hono calls onError
+ * again when a middleware throws after `await next()`, and that clone's branch would otherwise stay open (H29 #388)
+ */
+const keepErrorAnswer = (c: Context, response: globalThis.Response) => {
+  cancelBody(errorResponses.get(c)?.body);
+  errorResponses.set(c, response.clone());
+};
+
+/**
+ * The outermost scrub of a returned native 5xx: a middleware's non-error answer is replaced by the 5xx, and the header
+ * rules run over what is sent. A stream that a middleware locked or read cannot be sent: the 5xx then has no body
+ */
+const finishReturnedAnswer = (c: Context, { status, statusText, headers, body }: ReturnedAnswer) => {
+  if (!isFailureStatus(c.res.status)) {
+    const replaced = c.res;
+    const sendable = isStreamSendable(body);
+    // The merge Hono's `res` setter would make: the replacing answer's headers but its Content-Type, and both cookies
+    const merged = new Headers(headers);
+    for (const [name, value] of replaced.headers) {
+      if (name !== "content-type" && name !== "set-cookie") merged.set(name, value);
+    }
+    const cookies = replaced.headers.getSetCookie();
+    if (cookies.length) {
+      merged.delete("set-cookie");
+      for (const cookie of cookies) merged.append("set-cookie", cookie);
+      for (const cookie of headers.getSetCookie()) {
+        if (!merged.getSetCookie().includes(cookie)) merged.append("set-cookie", cookie);
+      }
+    }
+    // The body headers are the 5xx's
+    for (const name of BODY_HEADERS) {
+      const value = sendable ? headers.get(name) : null;
+      if (value === null) merged.delete(name);
+      else merged.set(name, value);
+    }
+    // Cleared first: over an existing response the setter rebuilds the new one as a real Response, and a stream that
+    // fails at once must stay on the lightweight one to reach the client as a failed transfer
+    c.res = undefined;
+    c.res = new globalThis.Response(sendable ? body as BodyInit | null : null, { status, statusText, headers: merged });
+    if (replaced.body !== body) cancelBody(replaced.body);
+  }
+  scrubErrorHeaders(c.res.headers, NATIVE_ERROR_HEADERS);
+};
 
 const scrubInstalled = new WeakSet<Hono>();
 
@@ -325,8 +405,11 @@ const installErrorScrub = (app: Hono) => {
       const answer = errorResponses.get(c);
       // Taken once: the scrub is the only reader, and an entry no put back uses is cancelled below (H29 #388)
       errorResponses.delete(c);
+      const returned = returnedAnswers.get(c);
+      returnedAnswers.delete(c);
       if (!c.error) {
         cancelBody(answer?.body);
+        if (returned) finishReturnedAnswer(c, returned);
       }
       else {
         // A middleware answered the error with a non-error response (etag()'s 304): the error's own answer is put back,
@@ -534,20 +617,9 @@ export default class Response extends AppServiceProvider {
    * `err` is `unknown`: the catch middleware hands it a non-`Error` throw (H33 #313).
    */
   public resolveException(err: unknown, c: Context) {
-    /**
-     * The answer the outermost scrub puts back if a middleware replaces it (H29 #295). The store keeps a clone: compose
-     * wraps the returned response in a new one that shares its body stream, and a middleware's `res.clone()`
-     * (`etag()`) tees that stream and locks it, which would make the stored response unusable (`Response body object
-     * should not be disturbed or locked`). The clone tees it first, so the stored body is its own readable branch; the
-     * scrub cancels that branch when it does not put it back, so nothing is ever queued on it (H29 #388). A second
-     * answer for the same context cancels the clone it replaces: Hono calls onError again when a middleware throws
-     * after `await next()`, and that clone's branch would otherwise stay open (H29 #388)
-     */
+    // The answer the outermost scrub puts back if a middleware replaces it (H29 #295)
     const answer = (response: globalThis.Response | Promise<globalThis.Response>) => {
-      if (response instanceof globalThis.Response) {
-        cancelBody(errorResponses.get(c)?.body);
-        errorResponses.set(c, response.clone());
-      }
+      if (response instanceof globalThis.Response) keepErrorAnswer(c, response);
       return response;
     };
     // On the context, not only on the response built below: Hono merges the context's headers into the error response

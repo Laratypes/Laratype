@@ -3,6 +3,7 @@ import { HonoRequest } from "hono/request"
 import RequestSupport, { DEFAULT_RULES, HONO_CONTEXT } from "../supports/Request"
 import ResponseKernel from "../response/Response";
 import { resolveContractResponse } from "../response/contractResponse";
+import { isNativeResponse } from "../response/nativeResponse";
 import { checkUndeclaredError } from "../response/undeclaredError";
 import type { KernelRouteParams, PolicyFactory, RouteParams } from "../contracts/Route";
 import { AppServiceProvider, ContextApi, InternalException, MetaDataKey, ModelBindingRegistry, NotFoundException, UnauthorizedException, ValidationException } from "@laratype/support"
@@ -136,7 +137,17 @@ const RESERVED_EXTENSION_KEYS: ReadonlySet<string> = new Set(["query", "body", "
 /** Whether the handler step (handler plus interceptors) completed with a value. */
 interface PipelineOutcome {
   handlerCompleted?: boolean;
+  /** The native Responses a middleware returned before it did: its own answers, never the handler's. */
+  earlyAnswers?: WeakSet<object>;
 }
+
+/** Remembers a middleware's native Response returned while the handler step had not completed. */
+const noteEarlyAnswer = (outcome: PipelineOutcome | undefined, answer: unknown): unknown => {
+  if (outcome && !outcome.handlerCompleted && isNativeResponse(answer)) {
+    (outcome.earlyAnswers ??= new WeakSet()).add(answer);
+  }
+  return answer;
+};
 
 type PipeLineType = {
   type: 'middleware',
@@ -520,7 +531,7 @@ export default class Request extends AppServiceProvider {
               const middleware = currentPipeline.handler;
               const name = middlewareName(middleware);
               // A second next() would run the controller a second time (H6 #117)
-              return await runWithNext<unknown>({
+              return noteEarlyAnswer(outcome, await runWithNext<unknown>({
                 caller: `typed middleware ${name}`,
                 handle: (run) => middleware.handle(requestInstance, run),
                 hasError: () => error !== undefined,
@@ -546,7 +557,7 @@ export default class Request extends AppServiceProvider {
                   }
                   return next(arg);
                 },
-              });
+              }));
             }
             else if(currentPipelineType === 'interceptors') {
               // The chain wraps the handler (H11 #138): the first registered is outermost, next() runs the rest once.
@@ -587,7 +598,7 @@ export default class Request extends AppServiceProvider {
                 // Read ctx.res lazily only here, for the 0.5 middleware: it gets the real context Response
                 const middlewareRes = typeof res === 'function' ? res() : res;
                 // A middleware may call next() once per run: a second call is a TypeError (H58 #502)
-                return await runWithNext<unknown>({
+                return noteEarlyAnswer(outcome, await runWithNext<unknown>({
                   caller: `middleware ${currentPipeline.handler.name || "(anonymous)"}`,
                   handle: (run) => middleware.handle(requestInstance, middlewareRes, run),
                   hasError: () => error !== undefined,
@@ -604,7 +615,7 @@ export default class Request extends AppServiceProvider {
                   onRefused: (value) => {
                     if(isError(value)) error ??= value;
                   },
-                });
+                }));
               } finally {
                 middleware.setPreviousResult(previousResult);
               }
@@ -757,7 +768,8 @@ export default class Request extends AppServiceProvider {
               pipelineResult,
               routeOption.endpoint,
               routeOption.name ?? routeOption.path,
-              outcome.handlerCompleted === true,
+              // A middleware's answer from before the handler step completed stays its own, however late the rest ends
+              outcome.handlerCompleted === true && !outcome.earlyAnswers?.has(pipelineResult as object),
             )
             : ResponseKernel.resolveResponse(ctx, pipelineResult, routeOption);
         }

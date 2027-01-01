@@ -54,8 +54,8 @@ const isSuccess = (status: number) => status >= 200 && status <= 299;
  *
  * A native web `Response` as the final result once the handler step (handler plus interceptors) completed with a value
  * is refused before validation or serialization: the contract stays the authority, whoever built it. A middleware
- * answering while the handler step did not complete (no `next()`, or `next()` threw) may return one, and it is sent as
- * it is.
+ * answering while the handler step has not completed (no `next()`, `next()` threw, or it returns before the step ends)
+ * may return one, and it is sent as it is, even when the handler step completes later.
  */
 export const resolveContractResponse = async (
   ctx: Context,
