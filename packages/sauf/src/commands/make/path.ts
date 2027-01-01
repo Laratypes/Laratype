@@ -41,6 +41,8 @@ interface GeneratorPathOptions {
   readonly backslashes?: boolean;
   /** The last segment names the exported class or function, so it must be a TypeScript identifier. */
   readonly identifier?: boolean;
+  /** Names the stub declares or imports, which the file name must not repeat. */
+  readonly declared?: ReadonlySet<string>;
 }
 
 /**
@@ -60,6 +62,11 @@ export function generatorPath(name: string, generator: Generator, options: Gener
   const file = segments.pop() ?? "";
   if (options.identifier === true && (!IDENTIFIER.test(file) || RESERVED_WORDS.has(file))) {
     throw new Error(invalidIdentifierMessage(name, generator));
+  }
+  if (options.declared?.has(file)) {
+    throw new Error(
+      `Invalid ${generator} name ${JSON.stringify(name)}: the generated file already declares ${JSON.stringify(file)}. Choose another class name.`,
+    );
   }
   return path;
 }

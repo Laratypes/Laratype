@@ -1,6 +1,9 @@
 import MakeCommand from "../../utils/MakeCommand";
 import { GENERATOR_FOLDERS, generatorPath } from "./path";
 
+/** What Request.template declares or imports: a class of that name would not compile. */
+const STUB_DECLARATIONS = new Set(["AnyEndpoint", "Endpoint", "FormRequest", "FormRequestMessages", "FormRequestRules"]);
+
 export default class MakeRequestCommand extends MakeCommand {
 
   static signature = "make:request";
@@ -18,7 +21,7 @@ export default class MakeRequestCommand extends MakeCommand {
     const resourcePath = this.resolve("sauf", "Request.template");
     // A sub-path (`admin/Post`) is a folder: the exported name is the file name alone
     const names = requestNames.map(requestName =>
-      generatorPath(requestName, "request", { identifier: true }),
+      generatorPath(requestName, "request", { identifier: true, declared: STUB_DECLARATIONS }),
     );
 
     return names.map(name => {

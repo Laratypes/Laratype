@@ -13,6 +13,23 @@ const saufBin = fileURLToPath(new URL("../../dist/index.esm.js", import.meta.url
 const repo = fileURLToPath(new URL("../../../../", import.meta.url)).replace(/\\/g, "/");
 const example = join(repo, "examples/basic");
 
+/** Every name the request stub declares or imports, read from the template, so a change to it cannot leave one out. */
+const stubDeclarations = (() => {
+  const template = readFileSync(join(repo, "packages/sauf/resources/templates/Request.template"), "utf8");
+  const source = ts.createSourceFile("stub.ts", template.replaceAll("{{RequestName}}", "Stub"), ts.ScriptTarget.Latest);
+  return source.statements.flatMap((statement): string[] => {
+    if (ts.isImportDeclaration(statement)) {
+      const clause = statement.importClause;
+      const named = clause?.namedBindings;
+      return [
+        ...(clause?.name ? [clause.name.text] : []),
+        ...(named && ts.isNamedImports(named) ? named.elements.map((element) => element.name.text) : []),
+      ];
+    }
+    return ts.isTypeAliasDeclaration(statement) ? [statement.name.text] : [];
+  });
+})();
+
 interface Run {
   readonly code: number | null;
   readonly output: string;
@@ -84,6 +101,7 @@ const failingRuns = new Set<RunName>([
 
 let project: string;
 let runs: Record<RunName, Run>;
+const declaredRuns = new Map<string, Run>();
 
 /** Runs `sauf <args>` in the project; resolves with the exit code and the output, without colors. */
 const sauf = (...args: string[]) => new Promise<Run>((resolve) => {
@@ -164,6 +182,9 @@ beforeAll(async () => {
     // `-m User` reuses the actor's import and must not emit a duplicate parameter
     policyModelUser: await sauf("make:policy", "UserPolicy", "-m", "User"),
   };
+  for (const name of stubDeclarations) declaredRuns.set(name, await sauf("make:request", name));
+  declaredRuns.set("admin/Endpoint", await sauf("make:request", "admin/Endpoint"));
+  declaredRuns.set("mixed", await sauf("make:request", "KeptRequest", "FormRequest"));
 }, 360_000);
 
 afterAll(() => {
@@ -455,6 +476,26 @@ describe("make generators", () => {
     expect(stub).toContain('//   import type users from "../../api/users";');
     expect(stub).toContain("r.request(DraftRequest)");
     expect(stub).not.toContain("rules()");
+  });
+
+  it("make:request refuses the names its own stub declares, before it writes anything", () => {
+    expect([...stubDeclarations].sort()).toEqual(
+      ["AnyEndpoint", "Endpoint", "FormRequest", "FormRequestMessages", "FormRequestRules"],
+    );
+    const message = (name: string, className: string) =>
+      `Invalid request name "${name}": the generated file already declares "${className}". Choose another class name.`;
+    const cases = [
+      ...stubDeclarations.map((name) => [name, name, name] as const),
+      ["admin/Endpoint", "admin/Endpoint", "Endpoint"] as const,
+      ["mixed", "FormRequest", "FormRequest"] as const,
+    ];
+    for (const [run, argument, className] of cases) {
+      const result = declaredRuns.get(run)!;
+      expect(result.code, result.output).not.toBe(0);
+      expect(result.output).toContain(message(argument, className));
+    }
+    const files = [...stubDeclarations, "admin/Endpoint", "KeptRequest"];
+    for (const file of files) expect(existsSync(join(project, `app/http/requests/${file}.ts`)), file).toBe(false);
   });
 
   it("types:generate gives the nested folder its Prefix", () => {
