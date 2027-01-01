@@ -132,7 +132,7 @@ const advice: Record<Kind, Record<"error" | "response" | "thenable" | "unreadabl
   interceptor: {
     error: "call next() without it, and throw an error",
     response: "return it instead",
-    thenable: "",
+    thenable: "await it first",
     unreadable: "call next() without an argument",
   },
 };
@@ -179,7 +179,7 @@ const values: Record<"error" | "response" | "thenable" | "unreadable", ReadonlyA
 const rules: ReadonlyArray<[keyof typeof values, readonly Kind[]]> = [
   ["error", ["typed", "interceptor"]],
   ["response", kinds],
-  ["thenable", ["class", "typed"]],
+  ["thenable", kinds],
   ["unreadable", kinds],
 ];
 
@@ -281,7 +281,6 @@ describe("next() takes", () => {
   it.each([
     ...ignoredByAll,
     ...objects,
-    ["a promise", Promise.resolve(1)],
     ["a function", () => {}],
   ] as Array<[string, unknown]>)("an interceptor ignores %s", async (_label, value) => {
     const app = mount({ kind: "interceptor", name: "Probe", use: (next) => next(value) });
@@ -289,12 +288,8 @@ describe("next() takes", () => {
     expect(warnings()).toEqual([]);
   });
 
-  // The afterEach check of the unhandledRejection event is the assertion on the promise
-  it.each([
-    ["a rejected promise", () => Promise.reject(new Error(SECRET))],
-    ["a rejected promise of another realm", () => runInNewContext(`Promise.reject(new Error("${SECRET}"))`)],
-  ])("an interceptor ignores %s and marks it handled", async (_label, value) => {
-    const app = mount({ kind: "interceptor", name: "Probe", use: (next) => next(value()) });
+  it("an interceptor ignores the value a promise hands to next as a callback", async () => {
+    const app = mount({ kind: "interceptor", name: "Probe", use: (next) => Promise.resolve("tenant").then(next) });
     expect(await send(app)).toEqual({ status: 200, text: JSON.stringify({ ok: true }) });
     expect(warnings()).toEqual([]);
   });
@@ -455,6 +450,43 @@ describe("a refused next(error) of a class middleware whose error is the answer"
     });
     expect((await send(app)).status).toBe(500);
     expect(warnings()).toEqual([["[@laratype/http] middleware Probe called next() more than once"]]);
+  });
+});
+
+describe("a refused next(error) of a class middleware with an Error no first call takes", () => {
+  const thenableError = () => Object.assign(new Error(SECRET), { then: () => {} });
+  const unreadableError = () => Object.defineProperty(new Error(SECRET), "then", { get: fail });
+  const errors = [["its own then()", thenableError], ["a then that throws", unreadableError]] as const;
+  const twice = "[@laratype/http] middleware Probe called next() more than once";
+
+  it.each(errors)("counts as the refusal only, in a second call: %s", async (_label, error) => {
+    const app = mount({
+      kind: "class",
+      name: "Probe",
+      use: async (next) => {
+        await next();
+        next(error());
+      },
+    });
+    const answer = await send(app);
+    expect(answer.status).toBe(500);
+    expect(answer.text).not.toContain(SECRET);
+    expect(errorLines(twice)).toBe(1);
+    expect(warnings()).toEqual([]);
+  });
+
+  it.each(errors)("leaves the answer of the middleware: %s", async (_label, error) => {
+    const app = mount({
+      kind: "class",
+      name: "Probe",
+      use: async (next) => {
+        const first = await next();
+        next(error());
+        return first;
+      },
+    });
+    expect(await send(app)).toEqual({ status: 200, text: JSON.stringify({ ok: true }) });
+    expect(warnings()).toEqual([[twice]]);
   });
 });
 

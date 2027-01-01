@@ -685,14 +685,12 @@ export default class Request extends AppServiceProvider {
                   // next() takes no argument. A value that says the interceptor meant to end the request is refused, as
                   // typed middleware refuses it; any other one is ignored, so next stays a plain callback (H61 #514)
                   proceed: (value, refuse) => {
-                    const unreadable = unusable(value) === "an unreadable value";
-                    const kind = unreadable ? "an unreadable value"
-                      : isError(value) ? "an Error" : isResponse(value) ? "a Response" : undefined;
-                    // Ignored or refused, a rejected promise passed here does not end the process
-                    markHandled(value);
+                    const kind = unusable(value) ?? (isError(value) ? "an Error" : isResponse(value) ? "a Response" : undefined);
                     if(kind === undefined) return run();
+                    markHandled(value);
                     const advice = kind === "an Error" ? "call next() without it, and throw an error"
-                      : kind === "a Response" ? "return it instead" : "call next() without an argument";
+                      : kind === "a Response" ? "return it instead"
+                      : kind === "a thenable" ? "await it first" : "call next() without an argument";
                     return refuse(new TypeError(
                       `[@laratype/http] interceptor ${name} passed ${kind} to next(): ${advice}`,
                       kind === "an Error" ? { cause: value } : undefined,
@@ -739,9 +737,10 @@ export default class Request extends AppServiceProvider {
                       : kind === "a thenable" ? "await it first" : "pass a value that can be read";
                     return refuse(new TypeError(`[@laratype/http] middleware ${name} passed ${kind} to next(): ${advice}`));
                   },
-                  // An error handed to a refused next() is still recorded as the answer, as a first next(error) is
+                  // An error handed to a refused next() is still recorded as the answer, as a first next(error) is: one that
+                  // a first call refuses (a thenable, which the pipeline would wait for, or an unreadable value) is not
                   onRefused: (value) => {
-                    if(isError(value)) error ??= value;
+                    if(unusable(value) === undefined && isError(value)) error ??= value;
                   },
                   continuations,
                   onAnswer: (answer) => noteEarlyAnswer(outcome, answer),
