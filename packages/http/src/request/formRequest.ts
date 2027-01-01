@@ -145,9 +145,9 @@ const refuseDottedKey = (levels: readonly object[], segments: readonly string[])
 
 /**
  * Walks `segments` through own data properties. A path that is not there is absent, and so is a member of
- * `Object.prototype` or a name on an array. A member only a getter or a prototype gives, a number on an array that is
- * no index, a path
- * through a `Map` or a `Set` and a dotted key in the way of an absent path are errors, never a skipped rule.
+ * `Object.prototype` or a name on an array. A member only a getter or a prototype gives, a number on an array that is no
+ * index, a path through a `Map` or a `Set` and a dotted key in the way of an absent path are errors, never a skipped
+ * rule.
  */
 const readPath = (body: unknown, segments: readonly string[]): Found => {
   const levels: object[] = [];
@@ -232,6 +232,10 @@ export const openFormRequest = (formRequest: FormRequestClass, container: Contai
   }
   const refused = attempt("the constructor", () => refusedMember(instance, name));
   if (refused !== undefined) wrong(refused);
+  // A misspelled method name would leave the class without its checks
+  if (!attempt("the constructor", () => "messages" in instance || "asyncRules" in instance)) {
+    wrong(`${name} has neither messages() nor asyncRules()`);
+  }
 
   /** The map `method` returns, as its own entries: never an empty one in place of a wrong value. */
   const entries = <T>(method: "messages" | "asyncRules", kind: "string" | "function"): { map: object; list: Array<[string, T]> } | undefined => {
@@ -244,15 +248,24 @@ export const openFormRequest = (formRequest: FormRequestClass, container: Contai
       ignore(map);
       wrong(`${name}.${what} must return a plain object, got ${typeName(map)}`);
     }
-    const list = attempt(what, () => Reflect.ownKeys(map)).map((key): [string, T] => {
-      if (typeof key !== "string") return wrong(`${name}.${what} has a symbol key`);
-      const value = attempt(what, () => (map as Record<string, unknown>)[key]);
-      if (typeof value !== kind) {
+    const list: Array<[string, T]> = [];
+    // Every value is read once, also past a wrong one, so no rejecting promise is left unhandled. The first one is thrown
+    let first: { readonly error: unknown } | undefined;
+    for (const key of attempt(what, () => Reflect.ownKeys(map))) {
+      try {
+        const value = attempt(what, () => (map as Record<PropertyKey, unknown>)[key]);
+        if (typeof key === "string" && typeof value === kind) {
+          list.push([key, value as T]);
+          continue;
+        }
         ignore(value);
+        if (typeof key !== "string") wrong(`${name}.${what} has a symbol key`);
         wrong(`${name}.${what}: the value of ${JSON.stringify(key)} must be a ${kind}, got ${typeName(value)}`);
+      } catch (error) {
+        first ??= { error };
       }
-      return [key, value as T];
-    });
+    }
+    if (first) throw first.error;
     return { map, list };
   };
 

@@ -771,3 +771,46 @@ describe("messages() for several issues at one path", () => {
     expect(body.errors.other).toHaveLength(2);
   });
 });
+
+describe("a map with several wrong values", () => {
+  it.each(["asyncRules", "messages"])("handles every rejecting promise of %s() before the 500", async (method) => {
+    const unhandled: unknown[] = [];
+    const record = (reason: unknown) => { unhandled.push(reason); };
+    process.on("unhandledRejection", record);
+    try {
+      const Store = formRequest({
+        [method]: () => ({
+          email: Promise.reject(new Error("first")),
+          code: Promise.reject(new Error("second")),
+          nickname: Promise.reject(new Error("third")),
+        }),
+      });
+      expect((await send(boot(Store), method === "messages" ? { email: "no" } : ok)).status).toBe(500);
+      await new Promise((r) => setTimeout(r, 10));
+      expect(unhandled).toEqual([]);
+      expect(logged().message).toContain('the value of "email"');
+    } finally {
+      process.off("unhandledRejection", record);
+    }
+  });
+});
+
+describe("a class with neither messages() nor asyncRules()", () => {
+  class Empty extends FormRequest {}
+  class Misspelled extends FormRequest {
+    asyncRule() { return { email: () => "taken" }; }
+  }
+
+  it.each([["an empty class", Empty], ["a misspelled method", Misspelled]])("is a 500: %s", async (_, Store) => {
+    expect((await send(boot(Store), ok)).status).toBe(500);
+    expect(logged().message).toContain(`${Store.name} has neither messages() nor asyncRules()`);
+    expect(seen).toEqual([]);
+  });
+
+  it.each([["messages", messages(() => ({}))], ["asyncRules", rules(() => ({}))]])(
+    "is not one with %s() alone, even when it returns {}",
+    async (_, Store) => {
+      expect((await send(boot(Store), ok)).status).toBe(200);
+    },
+  );
+});
