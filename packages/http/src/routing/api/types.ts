@@ -104,10 +104,13 @@ export interface EndpointRouteBuilder<E extends AnyEndpoint = AnyEndpoint> {
   ): EndpointRouteBuilder<E>;
 }
 
-/** The keys the method `M` returns that are not in `Allowed`; a map typed with `string` keys is left to the runtime. */
-type UnknownKeys<M, Allowed> = NonNullable<M> extends () => infer R
+/** The keys of each member of `R` that are not in `Allowed`; a member typed with `string` keys is left to the runtime. */
+type KeysOutside<R, Allowed> = R extends unknown
   ? string extends keyof R ? never : Exclude<keyof R, Allowed>
   : never;
+
+/** The keys the method `M` returns that are not in `Allowed`. */
+type UnknownKeys<M, Allowed> = NonNullable<M> extends () => infer R ? KeysOutside<R, Allowed> : never;
 
 /** `unknown` when the class `C` is the FormRequest of endpoint `E`, otherwise `{ error }` naming the problem. */
 type FormRequestFit<E extends AnyEndpoint, C> = 0 extends 1 & E

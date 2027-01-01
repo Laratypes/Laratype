@@ -91,6 +91,76 @@ describe("r.request() types", () => {
     });
   });
 
+  test("every member of a returned union is checked", () => {
+    type Rule = () => undefined;
+    class Messages extends FormRequest<typeof users.store> {
+      messages(): { email: string } | { email: string; emial: string } {
+        return { email: "a" };
+      }
+    }
+    class Rules extends FormRequest<typeof users.store> {
+      asyncRules(): { email: Rule } | { email: Rule; emial: Rule } {
+        return { email: () => undefined };
+      }
+    }
+    class Disjoint extends FormRequest<typeof users.store> {
+      asyncRules(): { email: Rule } | { emial: Rule } {
+        return { email: () => undefined };
+      }
+    }
+    class Known extends FormRequest<typeof users.store> {
+      messages(): { email: string } | { "tags.0": string } | Record<string, string> {
+        return { email: "a" };
+      }
+      asyncRules(): { email: Rule } | Record<string, Rule> {
+        return {};
+      }
+    }
+    class BesideMap extends FormRequest<typeof users.store> {
+      messages(): Record<string, string> | { emial: string } {
+        return {};
+      }
+    }
+    class RulesBesideMap extends FormRequest<typeof users.store> {
+      asyncRules(): Record<string, Rule> | { emial: Rule } {
+        return {};
+      }
+    }
+    typeOnly(() => {
+      Route.api(appApi, (r) => [r.contract(users, UserController, { endpoints: { store: (r) => r.request(Known) } })]);
+      Route.api(appApi, (r) => [
+        r.contract(users, UserController, {
+          // @ts-expect-error one member of the union has emial
+          endpoints: { store: (r) => r.request(Messages) },
+        }),
+      ]);
+      Route.api(appApi, (r) => [
+        r.contract(users, UserController, {
+          // @ts-expect-error one member of the union has emial
+          endpoints: { store: (r) => r.request(Rules) },
+        }),
+      ]);
+      Route.api(appApi, (r) => [
+        r.contract(users, UserController, {
+          // @ts-expect-error emial is in no shared key
+          endpoints: { store: (r) => r.request(Disjoint) },
+        }),
+      ]);
+      Route.api(appApi, (r) => [
+        r.contract(users, UserController, {
+          // @ts-expect-error a string-keyed member does not hide emial
+          endpoints: { store: (r) => r.request(BesideMap) },
+        }),
+      ]);
+      Route.api(appApi, (r) => [
+        r.contract(users, UserController, {
+          // @ts-expect-error a string-keyed member does not hide emial
+          endpoints: { store: (r) => r.request(RulesBesideMap) },
+        }),
+      ]);
+    });
+  });
+
   test("refuses a class that is no FormRequest of the endpoint", () => {
     class Old extends LaratypeRequest {}
     class Bare extends FormRequest {}
