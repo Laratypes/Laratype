@@ -109,6 +109,19 @@ export const nativeResponseStatus = (response: Response, cache = readResponseCac
   cache ? cache[0] : response.status;
 
 /**
+ * The statusText of a native or lightweight Response, or an empty string when it cannot be read. A cached lightweight
+ * Response keeps it in its private init, so it is read through a bodyless copy: reading it on the Response itself would
+ * materialize it.
+ */
+export const nativeResponseStatusText = (response: Response, cache = readResponseCache(response)): string => {
+  try {
+    return (cache ? new globalThis.Response(null, response) : response).statusText;
+  } catch {
+    return "";
+  }
+};
+
+/**
  * The URL of a fetch Response, or an empty string for a locally built one. A cached lightweight Response has no URL and
  * its getter would materialize it, so it counts as locally built.
  */
