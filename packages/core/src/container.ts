@@ -426,23 +426,39 @@ const isName = (source: string, index: number, word: string): boolean =>
  */
 const constructorMember = (source: string, body: number): number | null | undefined => {
   let index = body + 1
+  /** Whether `static` (with `get`, `set`, `async` or `*`) modifies the name at `index`. */
+  let isStatic = false
   while (index < source.length) {
     const char = source[index]!
     const literalEnd = skipLiteral(source, index)
     // The class's closing brace ends its source; anything else means the scan lost its place
     if (char === '}') return index === source.length - 1 ? null : undefined
+    // An escaped ASCII letter (`constr\u0075ctor`) could spell the name; compilers escape only non-ASCII ones
+    if (char === '\\' && /^\\u(?:00[67][\da-f]|\{0*[67][\da-f]\})/i.test(source.slice(index, index + 16))) return undefined
     if (literalEnd > index) {
+      const quoted = char !== '/'
       const open = skipTrivia(source, literalEnd)
-      if (source.slice(index + 1, literalEnd - 1) === 'constructor' && source[open] === '(') return open
+      if (quoted && !isStatic && source.slice(index + 1, literalEnd - 1) === 'constructor' && source[open] === '(') return open
+      if (quoted) isStatic = false
       index = literalEnd
-    } else if (char === '(' || char === '[' || char === '{') {
-      index = skipBalanced(source, index, char, char === '(' ? ')' : char === '[' ? ']' : '}')
+    } else if (isWhitespace(char) || char === '*') {
+      index++
+    } else if (isName(source, index, 'static')) {
+      // `static` before `=`, `;` or `(` is a name of its own: each of them clears the flag below
+      isStatic = true
+      index += 'static'.length
+    } else if (isStatic && ['get', 'set', 'async'].some((word) => isName(source, index, word))) {
+      index += source.startsWith('async', index) ? 'async'.length : 'get'.length
     } else if (isName(source, index, 'constructor')) {
       const open = skipTrivia(source, index + 'constructor'.length)
-      if (source[open] === '(' && !/\bstatic\s*$/.test(source.slice(Math.max(0, index - 16), index))) return open
+      if (!isStatic && source[open] === '(') return open
+      isStatic = false
       index = open
     } else {
-      index++
+      isStatic = false
+      index = char === '(' || char === '[' || char === '{'
+        ? skipBalanced(source, index, char, char === '(' ? ')' : char === '[' ? ']' : '}')
+        : index + 1
     }
   }
   return undefined
@@ -468,7 +484,9 @@ const passesArgumentsOn = (source: string, index: number, end: number, rest: str
       index = open
       if (source[open] !== '(') continue
       index = skipBalanced(source, open, '(', ')')
-      const args = stripComments(source.slice(open + 1, index - 1)).trim().replace(/\s*,$/, '').replace(/^\.\.\.\s+/, '...')
+      let args = stripComments(source.slice(open + 1, index - 1)).trim()
+      if (args.endsWith(',')) args = args.slice(0, -1).trimEnd()
+      if (args.startsWith('...')) args = `...${args.slice(3).trimStart()}`
       if (args !== '...arguments' && (rest === undefined || args !== `...${rest}`)) return false
       calls++
     } else {

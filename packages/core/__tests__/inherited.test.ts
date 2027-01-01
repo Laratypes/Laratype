@@ -79,6 +79,15 @@ describe('an inherited constructor without metadata', () => {
     'class Child extends Parent { constructor(...args) { if (args.length) super(...args); else super(new Clock()) } }',
     'class Child extends Parent { "constructor"() { super(new Clock()) } }',
     'class Child extends Parent { a = 1; constructor(clock = new Clock()) { super(clock) } }',
+    'class Child extends Parent {\n a = 1\n // never static\n constructor() { super(new Clock()) } }',
+    'class Child extends Parent {\n a = this.static\n constructor() { super(new Clock()) } }',
+    'class Child extends Parent { static = 1; constructor() { super(new Clock()) } }',
+    'class Child extends Parent { static; constructor() { super(new Clock()) } }',
+    'class Child extends Parent { static() {} constructor() { super(new Clock()) } }',
+    'class Child extends Parent { static x\n constructor() { super(new Clock()) } }',
+    'class Child extends Parent { constr\\u0075ctor() { super(new Clock()) } }',
+    'class Child extends Parent { constr\\u{75}ctor() { super(new Clock()) } }',
+    'class Child extends Parent { constructor() { super(new Clock() ,   ) } }',
   ])('is built when the class has its own constructor: %s', (source) => {
     expect(childOf(source)).toBeTypeOf('function')
     expect(container().make(childOf(source))).toBeInstanceOf(Unrecorded)
@@ -91,6 +100,14 @@ describe('an inherited constructor without metadata', () => {
     "class Child extends Parent { static constructor() {} }",
     'class Child extends Parent { constructor(...e) { super(... e /* b */), this.o = { class: 1 }, this.k = class extends Parent { constructor() { super(3) } } } }',
     "class Child extends Parent { ['constructor']() { return 1 } a = this?.constructor(1) }",
+    'class Child extends Parent { static get constructor() { return 1 } }',
+    'class Child extends Parent { static async constructor() {} }',
+    'class Child extends Parent { static *constructor() {} }',
+    "class Child extends Parent { static 'constructor'() {} }",
+    'class Child extends Parent { static /* c */ constructor() {} }',
+    'class Child extends Parent { static\n async * constructor() {} }',
+    'class Child extends Parent { constructor(...args) { super(... args ,\n ) } }',
+    'class Child extends Parent { h\\u00e9llo() {} \\u0394 = 1 }',
   ])('is refused when no constructor of its own chooses the arguments: %s', (source) => {
     expect(() => container().make(childOf(source))).toThrow(refused('Child', 'Unrecorded'))
   })
