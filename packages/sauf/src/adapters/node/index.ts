@@ -5,6 +5,7 @@ import { blue, green } from "kolorist";
 import { serve } from "@hono/node-server";
 import { guardStreamErrors } from "./streamErrors";
 import { mountNodeConnInfo } from "./connInfo";
+import { runBoot } from "../../utils/bootError";
 import path from "path";
 
 globalThis.__PROD__ = true;
@@ -13,17 +14,21 @@ globalThis.__APP_PROD__ = true;
 export const start = async () => {
   const startTime = performance.now();
 
-  // dist/app.manifest.js, written by `sauf build` next to this file
-  await useAppManifest();
+  const app = await runBoot(async () => {
+    // dist/app.manifest.js, written by `sauf build` next to this file
+    await useAppManifest();
 
-  const laratype = await importModule(resolveSync("laratype"))
-  
-  const app = laratype.Serve.getInstance();
+    const laratype = await importModule(resolveSync("laratype"))
 
-  // Before bootProvider(): the getConnInfo middleware must run before the providers mount the routes (H30 #299)
-  await mountNodeConnInfo(app);
+    const app = laratype.Serve.getInstance();
 
-  await laratype.Serve.bootProvider();
+    // Before bootProvider(): the getConnInfo middleware must run before the providers mount the routes (H30 #299)
+    await mountNodeConnInfo(app);
+
+    await laratype.Serve.bootProvider();
+
+    return app;
+  });
 
   const version = await getLaratypeVersion();
   const rootInfo = await getRootPackageInfo();

@@ -14,6 +14,7 @@ import {
 import Transpile from './transplie'
 import { resolveSync } from '@laratype/support'
 import SignatureNotConfigYet from '../exceptions/SignatureNotConfigYet'
+import { runBoot } from './bootError'
 
 /**
  * Whether a command needs the app: `register()` (which imports the app's providers, routes and `$api`) and the
@@ -218,13 +219,18 @@ export default class Command {
         // A legacy command that boots no app needs no `laratype` module at all (`types:generate`, `make:*`).
         if (bootsApp(this.commandInstance!)) {
           const laratype = await this.__loadLaratype()
-          const providers = await laratype.register()
-          downs = await laratype.bootProviders(laratype.Serve.getContainer(), await instance.providers(providers))
+          const command = instance
+          downs = await runBoot(async () => {
+            const providers = await laratype.register()
+            return laratype.bootProviders(laratype.Serve.getContainer(), await command.providers(providers))
+          })
         }
       } else {
         const laratype = await this.__loadLaratype()
         if (bootsApp(this.closure ?? this.commandInstance!)) {
-          downs = await laratype.bootProviders(laratype.Serve.getContainer(), await laratype.register())
+          downs = await runBoot(async () =>
+            laratype.bootProviders(laratype.Serve.getContainer(), await laratype.register()),
+          )
         }
         if (this.commandInstance) {
           // Constructor DI (docs/v1/di.md): app commands are resolved by the container after the providers registered.

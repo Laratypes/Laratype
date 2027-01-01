@@ -22,3 +22,4 @@ declare var __sauf_transpiler_instance: any
 declare var __APP_PLATFORM__: 'node' | 'deno' | 'edge' | 'bun';
 
 declare var __APP_PROD__: boolean;
+declare var __laratype_report_boot_error: ((error: unknown) => void) | undefined;
