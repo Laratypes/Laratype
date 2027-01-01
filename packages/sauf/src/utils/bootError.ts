@@ -29,30 +29,33 @@ const print = (error: unknown): void => {
 export const runBoot = async <T>(boot: () => Promise<T>): Promise<T> => {
   if (!globalThis.__APP_PROD__) return boot();
 
-  let uncaughtPrinted: { readonly error: unknown } | undefined;
-  let bootErrorPrinted = false;
+  const printed = new Set<unknown>();
+  let uncaughtPrinted = false;
+  let failed = false;
 
   // An error nothing caught goes to the `uncaughtException` listeners, and the log channel's one exits without
   // printing it. With no listener Node prints it itself. Only the first: a print to a closed stderr raises the next
   // uncaught error.
   const uncaught = (error: unknown) => {
-    if (uncaughtPrinted || bootErrorPrinted || process.listenerCount("uncaughtException") === 0) return;
-    uncaughtPrinted = { error };
-    print(error);
+    if (uncaughtPrinted || failed || process.listenerCount("uncaughtException") === 0) return;
+    uncaughtPrinted = true;
+    printOnce(error);
   };
-  const printBootError = (error: unknown) => {
-    if (bootErrorPrinted) return;
-    bootErrorPrinted = true;
-    if (!uncaughtPrinted || !Object.is(uncaughtPrinted.error, error)) print(error);
+  // By error, not by call: a nested `bootProviders()` failure a provider catches is not the boot error
+  const printOnce = (error: unknown) => {
+    if (printed.has(error)) return;
+    printed.add(error);
+    print(error);
   };
 
   // `bootProviders()` calls it before the `down()` rollback: a failure there must not come first
-  globalThis.__laratype_report_boot_error = printBootError;
+  globalThis.__laratype_report_boot_error = printOnce;
   process.on("uncaughtExceptionMonitor", uncaught);
   try {
     return await boot();
   } catch (error) {
-    printBootError(error);
+    printOnce(error);
+    failed = true;
     await Promise.all([flush(process.stdout), flush(process.stderr)]);
     process.exit(1);
   } finally {

@@ -33,12 +33,23 @@ export default class FakeDatabaseServiceProvider extends ServiceProvider {
 }
 `,
   'app/providers/FailingServiceProvider.ts': `
-import { ServiceProvider } from "@laratype/support";
+import { bootProviders, ServiceProvider } from "@laratype/support";
+
+class NestedFailingProvider extends ServiceProvider {
+  public boot(): void {
+    throw new Error("NESTED optional part");
+  }
+}
 
 export default class FailingServiceProvider extends ServiceProvider {
   public boot(): void | Promise<void> {
     const scenario = process.env.SCENARIO!;
     if (scenario === "none") return;
+    if (scenario === "caught-nested") {
+      return bootProviders((this as any).app, [NestedFailingProvider]).catch(() => {}).then(() => {
+        throw new Error("BOOT missing setting FOO");
+      });
+    }
     if (scenario === "closed-stderr") {
       // A listener that does not end the process; the wait lets the parent close the pipe first
       process.on("uncaughtException", () => {});
@@ -158,6 +169,7 @@ describe('the boot error of a built app (#516)', () => {
       ['a provider that throws after the other connection failed', 'log-first'],
       ['a provider whose boot() promise rejects', 'log-first-rejected'],
       ['a provider that throws before the other connection fails', 'failure-after'],
+      ['a provider that throws after it caught a nested boot failure', 'caught-nested'],
     ])('prints the error once, with its stack, and exits 1: %s', (_, scenario) => {
       const { status, output, stderr } = run(scenario, entry, ...args);
       expect(occurrences(output, 'Error: BOOT missing setting FOO')).toBe(1);
