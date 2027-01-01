@@ -6,11 +6,11 @@ const ERROR_TAGS: ReadonlySet<string> = new Set(["[object Error]", "[object DOME
  */
 export const isError = (value: unknown): value is Error => {
   if (typeof value !== "object" || value === null) return false;
-  if (value instanceof Error || (Error as { isError?: (value: unknown) => boolean }).isError?.(value)) return true;
   try {
+    if (value instanceof Error || (Error as { isError?: (value: unknown) => boolean }).isError?.(value)) return true;
     return ERROR_TAGS.has(Object.prototype.toString.call(value));
   } catch {
-    // A value whose tag cannot be read (a strict Proxy) is not an Error
+    // A value whose prototype or tag cannot be read (a strict Proxy) is not an Error
     return false;
   }
 };

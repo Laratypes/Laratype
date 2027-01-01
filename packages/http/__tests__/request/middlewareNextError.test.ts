@@ -18,6 +18,7 @@ import {
   response,
 } from "../../src/index";
 import type { AnyInterceptor, MiddlewareItem, Request } from "../../src/index";
+import { isError } from "../../src/supports/isError";
 
 type Next = (value?: unknown) => Promise<unknown>;
 
@@ -457,5 +458,133 @@ describe("an answer of its own after a refused next()", () => {
       return value;
     })), "/it");
     expect(answer.status).toBeLessThan(300);
+  });
+});
+
+/** Let every queued rejection be reported. */
+const drain = () => new Promise((resolve) => setImmediate(resolve));
+
+type Use = (next: Next) => unknown;
+
+const syncClass = (name: string, use: Use) => {
+  const Probe = class extends Middleware {
+    handle(_request: Request, _res: globalThis.Response, next: Next) {
+      return use(next) as Promise<unknown>;
+    }
+  };
+  return Object.defineProperty(Probe, "name", { value: name });
+};
+const namedTyped = (name: string, use: Use) =>
+  defineMiddleware({ [name]: (_request: unknown, next: unknown) => use(next as Next) }[name] as never);
+const namedInterceptor = (name: string, use: Use) =>
+  defineInterceptor({ [name]: (_ctx: unknown, next: unknown) => use(next as Next) }[name] as never) as AnyInterceptor;
+
+const intercepted = (...interceptors: AnyInterceptor[]) => {
+  const app = boot();
+  Route.api(plainApi, (r) => [r.interceptor(...(interceptors as never[])).contract(plain, Reads)]).mount(app);
+  return app;
+};
+
+const inners: ReadonlyArray<[string, Use]> = [
+  ["a sync handle", (next) => { next(); next(); }],
+  ["an async handle", async (next) => { next(); next(); }],
+  ["a sync handle that returns the refused call", (next) => { next(); return next(); }],
+  ["an async handle that awaits the refused call", async (next) => { next(); await next(); }],
+];
+
+const twiceUnawaited: Use = (next) => { next(); next(); };
+const twiceUnawaitedAsync: Use = async (next) => { next(); next(); };
+
+describe.each(inners)("nested refused calls, the inner one from %s", (_label, inner) => {
+  it.each([
+    ["typed in typed", "typed middleware Outer", "/it", (outer: Use) => legacy(namedTyped("Outer", outer), namedTyped("Inner", inner))],
+    ["0.5 in 0.5", "middleware Outer", "/it", (outer: Use) => legacy(syncClass("Outer", outer), syncClass("Inner", inner))],
+    ["0.5 in typed", "typed middleware Outer", "/it", (outer: Use) => legacy(namedTyped("Outer", outer), syncClass("Inner", inner))],
+    ["typed in 0.5", "middleware Outer", "/it", (outer: Use) => legacy(syncClass("Outer", outer), namedTyped("Inner", inner))],
+    ["interceptor in interceptor", "interceptor Outer", "/api/plain", (outer: Use) => intercepted(namedInterceptor("Outer", outer), namedInterceptor("Inner", inner))],
+    ["three levels", "typed middleware Outer", "/it", (outer: Use) => legacy(namedTyped("Outer", outer), syncClass("Middle", outer), namedTyped("Inner", inner))],
+  ] as const)("%s leaves no rejection unhandled", async (_kinds, name, path, build) => {
+    for (const outer of [twiceUnawaited, twiceUnawaitedAsync]) {
+      logged.mockClear();
+      const answer = await send(build(outer), path);
+      await drain();
+      expect(answer.status).toBe(500);
+      expect(loggedLines(`[@laratype/http] ${name} called next() more than once`)).toBe(1);
+      expect(unhandled).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe("a handler that throws behind a single next()", () => {
+  class Failing extends Controller {
+    index(): never {
+      throw new Error(SECRET);
+    }
+  }
+
+  const run = async (use: Use) => {
+    const app = boot();
+    app.post("/it", RequestKernel.handle({ method: "post", path: "/it", controller: [Failing, "index"], middleware: [namedTyped("Outer", use)] as never }));
+    // The test runner's own listeners would fail the run on the rejection this test expects
+    const others = process.listeners("unhandledRejection");
+    process.removeAllListeners("unhandledRejection");
+    const reported = vi.fn();
+    process.on("unhandledRejection", reported);
+    try {
+      const answer = await send(app, "/it");
+      await drain();
+      return { answer, reported: reported.mock.calls.length };
+    } finally {
+      process.removeAllListeners("unhandledRejection");
+      for (const listener of others) process.on("unhandledRejection", listener);
+    }
+  };
+
+  it("is reported once when nobody awaits the call", async () => {
+    const { answer, reported } = await run((next) => { next(); return { own: true }; });
+    expect(answer).toEqual({ status: 200, text: JSON.stringify({ own: true }) });
+    expect(reported).toBe(1);
+  });
+
+  it("is not reported when the call is awaited", async () => {
+    const { answer, reported } = await run(async (next) => { await next(); });
+    expect(answer.status).toBe(500);
+    expect(reported).toBe(0);
+  });
+});
+
+describe("a native Response returned while the handler runs", () => {
+  let started!: () => void;
+  let waiting: Promise<void>;
+
+  class Slow extends Controller {
+    async index() {
+      started();
+      await 0;
+      return { secret: HANDLER_DATA };
+    }
+  }
+
+  const early = async (next: Next) => {
+    next();
+    await waiting;
+    return new globalThis.Response("denied", { status: 401 });
+  };
+
+  it.each([["typed", () => namedTyped("Early", early)], ["0.5", () => syncClass("Early", early)]] as const)(
+    "is the answer of a %s middleware on a contract route",
+    async (_kind, build) => {
+      waiting = new Promise((resolve) => { started = resolve; });
+      const app = boot();
+      Route.api(plainApi, (r) => [r.middleware(build() as never).contract(plain, Slow)]).mount(app);
+      expect(await send(app, "/api/plain")).toEqual({ status: 401, text: "denied" });
+    },
+  );
+});
+
+describe("isError", () => {
+  it("is false for a value whose prototype cannot be read", () => {
+    const value = new Proxy({}, { getPrototypeOf() { throw new Error(SECRET); } });
+    expect(isError(value)).toBe(false);
   });
 });

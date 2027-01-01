@@ -82,6 +82,13 @@ const snapshotExtension = (ext: object): object => {
 /** Refuses a call of next(): a rejection with `failure`, already marked handled. */
 type RefuseNext = (failure: unknown) => Promise<never>;
 
+/** What one first next() of a pipeline run handed to its caller. */
+interface Continuation {
+  promise?: Promise<unknown>;
+  /** Whether a refusal further in rejects it: it is then marked handled. */
+  refused?: boolean;
+}
+
 /** One run of a middleware's or interceptor's `handle`, and what its next() does. */
 interface NextRun<Arg> {
   /** How the diagnostics name it: `middleware Audit`, `interceptor log`. */
@@ -93,19 +100,25 @@ interface NextRun<Arg> {
   readonly onRefused?: (arg: Arg) => void;
   /** Whether an error is already recorded as the answer of the request. */
   readonly hasError: () => boolean;
+  /** One list per pipeline run, outermost first: a run that starts finds the calls it is nested in. */
+  readonly continuations: Continuation[];
+  /** Sees the answer in the step that receives it, before the run settles. */
+  readonly onAnswer?: (answer: unknown) => void;
 }
 
 /**
  * Runs `handle` with its own next(), which runs the rest of the pipeline once, until `handle` settles. A refused call
  * is marked handled, so one nobody awaits does not end the process, and its failure is the answer of a run that then
- * returns undefined, unless an error is recorded.
+ * returns undefined, unless an error is recorded. A refusal that leaves the run also rejects what the runs around it
+ * got from next(): those promises are marked handled too, and no other one.
  */
-const runWithNext = async <Arg>({ caller, handle, proceed, onRefused, hasError }: NextRun<Arg>): Promise<unknown> => {
+const runWithNext = async <Arg>({ caller, handle, proceed, onRefused, hasError, continuations, onAnswer }: NextRun<Arg>): Promise<unknown> => {
   let called = false;
   let settled = false;
-  let refused: { failure: unknown } | undefined;
+  const failures: unknown[] = [];
+  const depth = continuations.length;
   const refuse: RefuseNext = (failure) => {
-    refused ??= { failure };
+    failures.push(failure);
     const rejected = Promise.reject(failure);
     rejected.catch(() => {});
     return rejected;
@@ -118,14 +131,29 @@ const runWithNext = async <Arg>({ caller, handle, proceed, onRefused, hasError }
       return refuse(new TypeError(`[@laratype/http] ${caller} called next() ${reason}`));
     }
     called = true;
-    return proceed(arg, refuse);
+    const continuation: Continuation = {};
+    continuations.push(continuation);
+    const rest = proceed(arg, refuse);
+    continuation.promise = rest;
+    // A run further in can refuse before proceed() has returned
+    if (continuation.refused) rest.catch(() => {});
+    return rest;
   };
   try {
     let answer = handle(next);
     // A result with no then() has answered now: awaiting it would let a queued next() in first
     if (typeof (answer as Partial<PromiseLike<unknown>> | null | undefined)?.then === "function") answer = await answer;
-    if (answer === undefined && refused && !hasError()) throw refused.failure;
+    if (answer === undefined && failures.length && !hasError()) throw failures[0];
+    onAnswer?.(answer);
     return answer;
+  } catch (error) {
+    if (failures.includes(error)) {
+      for (const outer of continuations.slice(0, depth)) {
+        outer.refused = true;
+        outer.promise?.catch(() => {});
+      }
+    }
+    throw error;
   } finally {
     settled = true;
   }
@@ -142,11 +170,10 @@ interface PipelineOutcome {
 }
 
 /** Remembers a middleware's native Response returned while the handler step had not completed. */
-const noteEarlyAnswer = (outcome: PipelineOutcome | undefined, answer: unknown): unknown => {
+const noteEarlyAnswer = (outcome: PipelineOutcome | undefined, answer: unknown): void => {
   if (outcome && !outcome.handlerCompleted && isNativeResponse(answer)) {
     (outcome.earlyAnswers ??= new WeakSet()).add(answer);
   }
-  return answer;
 };
 
 type PipeLineType = {
@@ -418,6 +445,7 @@ export default class Request extends AppServiceProvider {
         let bound: Record<string, unknown> = {};
         // What typed middleware passed to next(ext), merged into the handler argument once the request step runs
         const extensions: object[] = [];
+        const continuations: Continuation[] = [];
         const next = async (arg?: any): Promise<any> => {
           const currentPipeline = pipelines[index++];
           if(isError(arg)) {
@@ -531,7 +559,7 @@ export default class Request extends AppServiceProvider {
               const middleware = currentPipeline.handler;
               const name = middlewareName(middleware);
               // A second next() would run the controller a second time (H6 #117)
-              return noteEarlyAnswer(outcome, await runWithNext<unknown>({
+              return await runWithNext<unknown>({
                 caller: `typed middleware ${name}`,
                 handle: (run) => middleware.handle(requestInstance, run),
                 hasError: () => error !== undefined,
@@ -557,7 +585,9 @@ export default class Request extends AppServiceProvider {
                   }
                   return next(arg);
                 },
-              }));
+                continuations,
+                onAnswer: (answer) => noteEarlyAnswer(outcome, answer),
+              });
             }
             else if(currentPipelineType === 'interceptors') {
               // The chain wraps the handler (H11 #138): the first registered is outermost, next() runs the rest once.
@@ -573,6 +603,7 @@ export default class Request extends AppServiceProvider {
                   handle: (proceed) => handle(handlerArg, () => proceed()),
                   hasError: () => error !== undefined,
                   proceed: () => run(),
+                  continuations,
                 });
               };
               const answer = await run();
@@ -598,7 +629,7 @@ export default class Request extends AppServiceProvider {
                 // Read ctx.res lazily only here, for the 0.5 middleware: it gets the real context Response
                 const middlewareRes = typeof res === 'function' ? res() : res;
                 // A middleware may call next() once per run: a second call is a TypeError (H58 #502)
-                return noteEarlyAnswer(outcome, await runWithNext<unknown>({
+                return await runWithNext<unknown>({
                   caller: `middleware ${currentPipeline.handler.name || "(anonymous)"}`,
                   handle: (run) => middleware.handle(requestInstance, middlewareRes, run),
                   hasError: () => error !== undefined,
@@ -615,7 +646,9 @@ export default class Request extends AppServiceProvider {
                   onRefused: (value) => {
                     if(isError(value)) error ??= value;
                   },
-                }));
+                  continuations,
+                  onAnswer: (answer) => noteEarlyAnswer(outcome, answer),
+                });
               } finally {
                 middleware.setPreviousResult(previousResult);
               }
