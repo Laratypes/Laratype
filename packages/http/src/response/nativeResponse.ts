@@ -202,12 +202,6 @@ export const cancelStream = (body: unknown): void => {
   }
 };
 
-/** The body of a Response, read from a lightweight one's cache so it is not materialized */
-const responseBody = (response: Response): unknown => {
-  const cache = readResponseCache(response);
-  return cache ? cache[1] : response.body;
-};
-
 /**
  * Releases the body of a Response that is not sent (refused, or a bodyless status): a stream or upstream fetch is
  * cancelled. A stream another response is sending is left alone. Nothing here throws: a body that cannot be read or
@@ -215,22 +209,10 @@ const responseBody = (response: Response): unknown => {
  */
 export const cancelResponseBody = (response: Response): void => {
   try {
-    const body = responseBody(response);
+    const cache = readResponseCache(response);
+    const body: unknown = cache ? cache[1] : response.body;
     if (!isBodyStreamPassedOn(body)) cancelStream(body);
   } catch {
     // The refusal or the answer stands
-  }
-};
-
-/**
- * Cancels the stream of an answer another one replaces, handed on or not, unless the answer that is sent carries that
- * same stream (`carried`). Nothing here throws.
- */
-export const cancelReplacedBody = (response: Response, carried: unknown): void => {
-  try {
-    const body = responseBody(response);
-    if (body !== carried) cancelStream(body);
-  } catch {
-    // The answer stands
   }
 };

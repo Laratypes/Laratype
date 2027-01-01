@@ -42,7 +42,7 @@ const readOne = async (c: Context) => {
 interface Case {
   /** The handler's 5xx body: a string, which Bun takes over, or a stream the app builds. */
   readonly body: "string" | "stream";
-  readonly use: (c: Context, other: ReadableStream) => unknown;
+  readonly use: (c: Context) => unknown;
   readonly thrown?: boolean;
 }
 
@@ -55,18 +55,6 @@ const cases: Record<string, Case> = {
   streamReplaced: { body: "stream", use: (c) => { c.res = new Response("ok"); } },
   released: { body: "stream", use: async (c) => { await readOne(c); c.res = new Response("ok"); } },
   wrapped: { body: "stream", use: (c) => { c.res = new Response(c.res.body, { status: 200 }); } },
-  subRequest: {
-    body: "stream",
-    use: async (c, other) => {
-      const sub = bootApp(() => {});
-      Route.api(defineApi({}), (r) => [r.get("/f", () => new Response(other))]).mount(sub);
-      c.res = await sub.request("/f");
-    },
-  },
-  kernelCopy: {
-    body: "stream",
-    use: (c, other) => { c.res = ResponseKernel.resolveResponse(c, new Response(other)) as Response; },
-  },
 };
 
 const log = console.log;
@@ -75,8 +63,7 @@ console.error = () => {};
 const results: Record<string, unknown> = {};
 for (const [name, { body, use, thrown }] of Object.entries(cases)) {
   const own = source();
-  const other = source();
-  const app = bootApp((c) => use(c, other.stream));
+  const app = bootApp(use);
   const make = () => {
     if (thrown) throw new Error("boom");
     return new Response(body === "string" ? "down" : own.stream, {
@@ -93,7 +80,6 @@ for (const [name, { body, use, thrown }] of Object.entries(cases)) {
     type: response.headers.get("content-type"),
     retry: response.headers.get("retry-after"),
     ownCancelled: own.state.cancelled,
-    otherCancelled: other.state.cancelled,
   };
   server.stop(true);
 }

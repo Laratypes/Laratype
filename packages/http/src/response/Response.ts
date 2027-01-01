@@ -9,7 +9,7 @@ import { ControllerMethodHttpStatusCode } from "../request/Request";
 import { BODY_HEADERS, REDIRECT_HEADERS, isBodyHeader, isRedirectHeader } from "./bodyHeaders";
 import { isBodylessResponse } from "./bodyless";
 import {
-  cancelReplacedBody, cancelResponseBody, cancelStream, isBodyStreamPassedOn, isNativeResponse, isResponseBodyUsed, isStreamSendable, markBodyStreamPassedOn, nativeResponseStatus,
+  cancelResponseBody, cancelStream, isBodyStreamPassedOn, isNativeResponse, isResponseBodyUsed, isStreamSendable, markBodyStreamPassedOn, nativeResponseStatus,
   nativeResponseStatusText, nativeResponseUrl,
   readResponseCache,
 } from "./nativeResponse";
@@ -373,7 +373,7 @@ const finishReturnedAnswer = (c: Context, returned: ReturnedAnswer) => {
   }
   else {
     const replaced = c.res;
-    let sendable = isStreamSendable(body);
+    const sendable = isStreamSendable(body);
     // The merge Hono's `res` setter would make: the replacing answer's headers but its Content-Type, and both cookies
     const merged = new Headers(headers);
     for (const [name, value] of replaced.headers) {
@@ -400,8 +400,8 @@ const finishReturnedAnswer = (c: Context, returned: ReturnedAnswer) => {
     }
     catch {
       // Bun refuses a stream that was read, even once its reader is released and it shows neither locked nor disturbed
-      sendable = false;
       for (const name of BODY_HEADERS) merged.delete(name);
+      // The 5xx's own stream: no other returned Response was handed it
       cancelStream(body);
       answer = build(null);
     }
@@ -409,7 +409,8 @@ const finishReturnedAnswer = (c: Context, returned: ReturnedAnswer) => {
     // fails at once must stay on the lightweight one to reach the client as a failed transfer
     c.res = undefined;
     c.res = answer;
-    cancelReplacedBody(replaced, sendable ? body : null);
+    // A stream already passed on, this 5xx's own included, is left to the response that sends it
+    cancelResponseBody(replaced);
   }
   scrubErrorHeaders(c.res.headers, NATIVE_ERROR_HEADERS);
 };
@@ -450,12 +451,11 @@ const installErrorScrub = (app: Hono) => {
         if (answer && !isFailureStatus(c.res.status)) {
           const replaced = c.res;
           const cookies = answer.headers.getSetCookie();
-          const carried = answer.body;
           c.res = answer;
           for (const cookie of cookies) {
             if (!c.res.headers.getSetCookie().includes(cookie)) c.res.headers.append("Set-Cookie", cookie);
           }
-          cancelReplacedBody(replaced, carried);
+          cancelResponseBody(replaced);
         }
         else {
           cancelBody(answer?.body);
