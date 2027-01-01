@@ -565,10 +565,12 @@ const valueAtPath = (
   input: unknown,
   path: readonly PropertyKey[],
   budget: ReadBudget,
+  // The keys of a rule are the app's, and only own data is read either way (H10 #137)
+  refused: ReadonlySet<string> = UNSAFE_PATH,
 ): { readonly found: boolean; readonly value: unknown; readonly bounded: boolean } => {
   let current: unknown = input;
   for (const segment of path) {
-    if (typeof segment === "string" && UNSAFE_PATH.has(segment)) return { found: false, value: undefined, bounded: false };
+    if (typeof segment === "string" && refused.has(segment)) return { found: false, value: undefined, bounded: false };
     if (current === null || typeof current !== "object") return { found: false, value: undefined, bounded: false };
     if (!spendRead(budget)) return { found: false, value: undefined, bounded: true };
     const descriptor = Object.getOwnPropertyDescriptor(current, segment);
@@ -858,13 +860,45 @@ export const publicIssue = (issue: StandardIssue, input: unknown, budget: ReadBu
   };
 };
 
+const NO_REFUSED_PATH: ReadonlySet<string> = new Set();
+
+/**
+ * The scrub of an async rule's message (H10 #137): what the message may not repeat is read from every input at the
+ * rule's path before the rule runs, so a rule that changes the body changes nothing here. The returned function applies
+ * the rules of a schema issue's message to the message the rule gave.
+ */
+export const ruleScrub = (path: readonly string[], inputs: readonly unknown[]): ((message: string) => string) => {
+  const budget = createReadBudget();
+  const forms: string[] = [];
+  const tails: ReceivedTail[] = [];
+  let closed = false;
+  for (const input of inputs) {
+    const { found, value, bounded } = valueAtPath(input, path, budget, NO_REFUSED_PATH);
+    if (bounded) closed = true;
+    if (!found) continue;
+    if (printable(value) !== undefined) {
+      forms.push(...searchForms(value));
+      tails.push(...submissionTails(value));
+    } else if (value !== null && typeof value === "object" && !isFile(value)) {
+      const walked = leafValues(value, budget);
+      if (walked.bounded) closed = true;
+      forms.push(...walked.leaves.flatMap(searchForms));
+    }
+  }
+  return (message) => {
+    if (closed) return INVALID_VALUE;
+    const scrubbed = scrub(message, forms, tails);
+    return scrubbed.cut && scrubbed.message.trim() === "" ? INVALID_VALUE : scrubbed.message;
+  };
+};
+
 /**
  * The 422 of a contract route, `{ code: "VALIDATION_ERROR", message, errors }` (docs/v1/http.md › Exceptions), as a
  * Hono `HTTPException` that `Response.resolveException` sends as it is. Its body is built through the catalog's
  * `errors.validation`, so the wire shape stays the catalog's (H5 #108 mapped thrown `ContractError`s; this path keeps
  * the plain HTTP error answer).
  */
-const unprocessable = (issues: readonly PublicIssue[]) => {
+export const unprocessable = (issues: readonly PublicIssue[]) => {
   const error = errors.validation(toErrorBag(issues));
   return new HTTPException(422, { res: Response.json({ code: error.code, ...error.body }, { status: 422 }) });
 };
@@ -885,9 +919,14 @@ const validateSlot = async (schema: StandardSchemaV1 | undefined, value: unknown
 /**
  * Validates the query and the body of a contract route with the endpoint's schemas, through the contract's
  * Standard Schema adapter. Invalid input in either is one 422 listing the issues of both. Only invalid input is a
- * 422: an error thrown inside a schema rejects, and ends as a generic 500.
+ * 422: an error thrown inside a schema rejects, and ends as a generic 500. `bodyMessages` is the FormRequest's
+ * `messages()` (H10 #137): it sees the body's issues only, and only when the body was refused.
  */
-export const validateInput = async (endpoint: AnyEndpoint, input: RawInput): Promise<{ query: unknown; body: unknown }> => {
+export const validateInput = async (
+  endpoint: AnyEndpoint,
+  input: RawInput,
+  bodyMessages?: (issues: readonly StandardIssue[]) => readonly StandardIssue[],
+): Promise<{ query: unknown; body: unknown }> => {
   // In turn: a query schema that throws stops before the body schema's side effects (an async refinement's lookup)
   const query = await validateSlot(endpoint.def.query, input.query);
   const body = await validateSlot(endpoint.def.body, input.body);
@@ -896,7 +935,7 @@ export const validateInput = async (endpoint: AnyEndpoint, input: RawInput): Pro
     const budget = createReadBudget();
     throw unprocessable([
       ...(query.ok ? [] : query.issues.map((issue) => publicIssue(issue, input.query, budget))),
-      ...(body.ok ? [] : body.issues.map((issue) => publicIssue(issue, input.body, budget))),
+      ...(body.ok ? [] : (bodyMessages?.(body.issues) ?? body.issues).map((issue) => publicIssue(issue, input.body, budget))),
     ]);
   }
   return { query: query.value, body: body.value };

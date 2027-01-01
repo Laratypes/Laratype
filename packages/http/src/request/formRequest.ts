@@ -1,4 +1,8 @@
+import { issuePath } from "@laratype/contract";
+import type { StandardIssue } from "@laratype/contract";
+import type { Container } from "@laratype/core";
 import type { FormRequest } from "@laratype/validation";
+import { ruleScrub, unprocessable } from "./input";
 
 /**
  * The FormRequest of a contract route (docs/v1/validation.md › FormRequest v2), H10 #137. The class is told by the
@@ -64,4 +68,186 @@ export const checkFormRequestClass = (
   const refused = refusedMember(value.prototype, name);
   if (refused !== undefined) fail(refused);
   return value;
+};
+
+/** What a value is, for a diagnostic: its type, never the value. */
+const typeName = (value: unknown): string => {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "array";
+  if (typeof value !== "object") return typeof value;
+  try {
+    const tag = Object.prototype.toString.call(value);
+    return tag === "[object Error]" ? "Error" : tag === "[object Promise]" ? "promise" : "object";
+  } catch {
+    return "object";
+  }
+};
+
+/** A `null` prototype or any realm's `Object.prototype`: the root of its chain, with its own `hasOwnProperty`. */
+const isObjectPrototype = (value: object): boolean =>
+  Object.getPrototypeOf(value) === null && Object.hasOwn(value, "hasOwnProperty");
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> => {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const prototype: object | null = Object.getPrototypeOf(value);
+  return prototype === null || isObjectPrototype(prototype);
+};
+
+/** A promise nobody will await: its rejection is handled, so it does not end the process. */
+const ignore = (value: unknown): void => {
+  try {
+    const then = (value as { then?: unknown } | null | undefined)?.then;
+    if (typeof then === "function") then.call(value, () => {}, () => {});
+  } catch {
+    // The value is already refused: what its `then` does changes nothing
+  }
+};
+
+/** The value at a rule's path in the validated body, own data properties only. */
+type Found = { readonly present: false } | { readonly present: true; readonly value: unknown };
+
+/**
+ * Walks `segments` through own data properties. A path that is not there is absent, and so is a member of
+ * `Object.prototype`; a member only a getter or a prototype gives is an error, never a skipped rule.
+ */
+const readPath = (body: unknown, segments: readonly string[]): Found => {
+  let current = body;
+  for (const segment of segments) {
+    if (current === null || (typeof current !== "object" && typeof current !== "function")) return { present: false };
+    const own = Object.getOwnPropertyDescriptor(current, segment);
+    if (own === undefined) {
+      for (let proto: object | null = Object.getPrototypeOf(current); proto !== null; proto = Object.getPrototypeOf(proto)) {
+        if (isObjectPrototype(proto)) break;
+        if (Object.getOwnPropertyDescriptor(proto, segment) !== undefined) {
+          throw new TypeError(`${JSON.stringify(segment)} is reached through a prototype of the value`);
+        }
+      }
+      return { present: false };
+    }
+    if (!("value" in own)) throw new TypeError(`${JSON.stringify(segment)} is a getter of the value`);
+    current = own.value;
+  }
+  return { present: true, value: current };
+};
+
+/** A `messages()` key, split once. */
+type MessageKey = { readonly segments: readonly string[]; readonly message: string };
+
+/** `*` matches an array index, which a schema reports as a number; a record key is a string. */
+const matches = (segments: readonly string[], path: readonly PropertyKey[]): boolean =>
+  segments.length === path.length
+  && segments.every((segment, index) =>
+    segment === "*" ? typeof path[index] === "number" : segment === String(path[index]));
+
+/** Whether `key` names the path more exactly than `other`: compared segment by segment, an index before `*`. */
+const moreSpecific = (key: MessageKey, other: MessageKey): boolean => {
+  for (const [index, segment] of key.segments.entries()) {
+    const exact = segment !== "*";
+    if (exact !== (other.segments[index] !== "*")) return exact;
+  }
+  return false;
+};
+
+/** The FormRequest of one request: its messages and rules. Every failure of the class is the generic 500. */
+export interface OpenFormRequest {
+  /** The body's issues with the messages of `messages()`. Call it once, and only when the body was refused. */
+  messages(issues: readonly StandardIssue[]): readonly StandardIssue[];
+  /** Runs `asyncRules()` on a body the schemas passed, and throws the 422 when a rule returned a message. */
+  rules(raw: unknown, body: unknown): Promise<void>;
+}
+
+/** Resolves the class from the request's container, as a controller, and checks what only an instance shows. */
+export const openFormRequest = (formRequest: FormRequestClass, container: Container): OpenFormRequest => {
+  const name = className(formRequest);
+  // Whatever the app's code throws is a 500, a status of its own included: the caller is not told anything by it
+  const failed = (what: string, cause: unknown) =>
+    new Error(`[@laratype/http] FormRequest ${name}: ${what} failed`, { cause });
+  const attempt = <T>(what: string, run: () => T): T => {
+    try {
+      return run();
+    } catch (cause) {
+      throw failed(what, cause);
+    }
+  };
+  const wrong = (what: string): never => {
+    throw new TypeError(`[@laratype/http] ${what}`);
+  };
+
+  const instance = attempt("the constructor", () => container.make(formRequest)) as unknown as Record<string, unknown>;
+  if (!attempt("the constructor", () => (instance as { [FORM_REQUEST]?: unknown })[FORM_REQUEST] === true)) {
+    wrong(`the container gave no FormRequest for ${name}`);
+  }
+  const refused = attempt("the constructor", () => refusedMember(instance, name));
+  if (refused !== undefined) wrong(refused);
+
+  /** The map `method` returns, as its own entries: never an empty one in place of a wrong value. */
+  const entries = <T>(method: "messages" | "asyncRules", kind: "string" | "function"): { map: object; list: Array<[string, T]> } | undefined => {
+    const what = `${method}()`;
+    const member = attempt(what, () => instance[method]);
+    if (member === undefined && !attempt(what, () => method in instance)) return undefined;
+    if (typeof member !== "function") wrong(`${name}.${method} must be a method, got ${typeName(member)}`);
+    const map = attempt(what, () => Reflect.apply(member as () => unknown, instance, [])) as object;
+    if (!attempt(what, () => isPlainObject(map))) {
+      ignore(map);
+      wrong(`${name}.${what} must return a plain object, got ${typeName(map)}`);
+    }
+    const list = attempt(what, () => Reflect.ownKeys(map)).map((key): [string, T] => {
+      if (typeof key !== "string") return wrong(`${name}.${what} has a symbol key`);
+      const value = attempt(what, () => (map as Record<string, unknown>)[key]);
+      if (typeof value !== kind) {
+        ignore(value);
+        wrong(`${name}.${what}: the value of ${JSON.stringify(key)} must be a ${kind}, got ${typeName(value)}`);
+      }
+      return [key, value as T];
+    });
+    return { map, list };
+  };
+
+  return {
+    messages(issues) {
+      const found = entries<string>("messages", "string");
+      if (found === undefined) return issues;
+      const keys: MessageKey[] = found.list.map(([key, message]) => ({ segments: key.split("."), message }));
+      return issues.map((issue) => {
+        const path = issuePath(issue);
+        let best: MessageKey | undefined;
+        for (const key of keys) {
+          if (matches(key.segments, path) && (best === undefined || moreSpecific(key, best))) best = key;
+        }
+        return best === undefined ? issue : { message: best.message, path };
+      });
+    },
+
+    async rules(raw, body) {
+      type Rule = (value: unknown, body: unknown) => unknown;
+      const found = entries<Rule>("asyncRules", "function");
+      if (found === undefined) return;
+      const wildcard = found.list.find(([key]) => key.includes("*"));
+      if (wildcard) wrong(`${name}.asyncRules(): the key ${JSON.stringify(wildcard[0])} has a "*", which a rule key cannot have`);
+      // Every value is read before the first rule runs, so a rule that changes the body changes neither what a later rule
+      // gets nor what is scrubbed out of its message
+      const pending = found.list.flatMap(([key, rule]) => {
+        const what = `the rule of ${JSON.stringify(key)}`;
+        const segments = key.split(".");
+        const target = attempt(what, () => readPath(body, segments));
+        if (!target.present || target.value === undefined) return [];
+        return [{ key, what, rule, segments, value: target.value, scrubbed: attempt(what, () => ruleScrub(segments, [raw, body])) }];
+      });
+      const failures: Array<{ path: string[]; message: string }> = [];
+      for (const { key, what, rule, segments, value, scrubbed } of pending) {
+        let message: unknown;
+        try {
+          message = await Reflect.apply(rule, found.map, [value, body]);
+        } catch (cause) {
+          throw failed(what, cause);
+        }
+        if (message === undefined) continue;
+        if (typeof message !== "string") {
+          wrong(`${name}: the rule of ${JSON.stringify(key)} must return a message or undefined, got ${typeName(message)}`);
+        }
+        failures.push({ path: segments, message: scrubbed(message as string) });
+      }
+      if (failures.length) throw unprocessable(failures);
+    },
+  };
 };

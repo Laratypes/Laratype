@@ -13,6 +13,8 @@ import { Container } from "@laratype/core";
 import { errors, isStandardSchema, validate } from "@laratype/contract";
 import type { AnyEndpoint, StandardSchemaV1 } from "@laratype/contract";
 import { createReadBudget, publicIssue, readBody, readQuery, validateInput } from "./input";
+import { openFormRequest } from "./formRequest";
+import type { FormRequestClass } from "./formRequest";
 import type { RawInput } from "./input";
 import { hasCachedBody, resolveAppBodyLimit, routeRaisesBodyLimit } from "./bodyLimit";
 import { clearDeferredBodyRead, registerDeferredBodyRead } from "./deferredBody";
@@ -176,6 +178,9 @@ const noteEarlyAnswer = (outcome: PipelineOutcome | undefined, answer: unknown):
   }
 };
 
+/** What the request step of a contract route validates: the raw input, and the endpoint's FormRequest (H10 #137). */
+type ContractInput = { endpoint: AnyEndpoint, input: RawInput, formRequest?: FormRequestClass };
+
 type PipeLineType = {
   type: 'middleware',
   handler: MiddlewareClass,
@@ -196,7 +201,7 @@ type PipeLineType = {
   type: 'request',
   handler: RequestSupport,
   /** A contract route's endpoint and raw input, validated before the handler runs. */
-  contract?: { endpoint: AnyEndpoint, input: RawInput },
+  contract?: ContractInput,
   /** A raised route's deferred body read, run at the very start of this step (H48 #382). */
   prepare?: () => Promise<void>,
 } | {
@@ -377,11 +382,15 @@ export default class Request extends AppServiceProvider {
    * doesn't copy the endpoint definition.
    */
   public static async contractContext(
-    { endpoint, input }: { endpoint: AnyEndpoint, input: RawInput },
+    { endpoint, input, formRequest }: ContractInput,
     extensions: readonly object[] = [],
     bound: Record<string, unknown> = {},
   ) {
-    const { query, body } = await validateInput(endpoint, input);
+    // The FormRequest is resolved here, after the policies, and runs inside this step: its rules after both schemas
+    // passed, and the ctx is built only once they did (H10 #137)
+    const form = formRequest && openFormRequest(formRequest, Request.container());
+    const { query, body } = await validateInput(endpoint, input, form && ((issues) => form.messages(issues)));
+    await form?.rules(input.body, body);
     // Bindings merge last: a typed middleware extension adding the same param key must not replace the model the
     // route proof promises the handler (docs/v1/http.md › Model binding)
     const merged = Object.keys(bound).length ? [...extensions, { params: bound }] : extensions;
@@ -709,7 +718,7 @@ export default class Request extends AppServiceProvider {
       const requestInstance = await this.processData(ctx.req, deferred ? {} : body);
       // A contract route's raw input: Hono builds a new params object per call; the query is the one `processData`
       // parsed, so a contract route parses the URL once (H31 #308)
-      const contract = endpoint && { endpoint, input: { params: ctx.req.param(), query: endpoint.def.query && parsedQueryOf.get(ctx.req), body } };
+      const contract = endpoint && { endpoint, formRequest: routeOption.formRequest, input: { params: ctx.req.param(), query: endpoint.def.query && parsedQueryOf.get(ctx.req), body } };
       const transformedRequest = this.transformRequest(requestInstance, routeOption);
       const deferredRead = deferred && routeLimit !== undefined
         ? registerDeferredBodyRead(ctx.req, routeLimit, () => readBody(ctx.req, { route: routeLimit, mode: "min" }))
