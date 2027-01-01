@@ -693,7 +693,7 @@ export default class Request extends AppServiceProvider {
     const { endpoint } = routeOption;
     // A contract route validates its endpoint's schemas: the rules() of a request class would be skipped silently
     if(endpoint && routeOption.request) {
-      throw new TypeError(`${routeOption.name ?? routeOption.path}: a contract route validates its endpoint's query and body schemas, so it takes no request class (${routeOption.request.name})`);
+      throw new TypeError(`${routeOption.name ?? routeOption.path}: a contract route validates its endpoint's query and body schemas, so it takes no request class (${routeOption.request.name}). Fix: mount a FormRequest with r.request() in the endpoints callback`);
     }
     return async (ctx: Context) => {
       const routeLimit = routeOption.bodyLimit;
