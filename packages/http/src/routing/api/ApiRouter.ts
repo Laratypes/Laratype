@@ -37,6 +37,8 @@ import { contractPolicies } from "./contractPolicies";
 import type { ContractPolicyChecks } from "./contractPolicies";
 import { registerRoutes } from "../routeUrl";
 import { resolveAppBodyLimitAtBoot, routeCapOf } from "../../request/bodyLimit";
+import { checkFormRequestClass } from "../../request/formRequest";
+import type { FormRequestClass } from "../../request/formRequest";
 
 /** A 0.5 `Middleware` class (or a constructable function) or a `defineMiddleware()` value; anything else fails the request. */
 const checkMiddleware = (middleware: unknown): void => {
@@ -80,11 +82,23 @@ class RouteBuilder {
     /** The endpoint callback's `r.bodyLimit()` value, copied at the call, and how many times it was called (H48 #382). */
     readonly bodyLimitOption: unknown = undefined,
     readonly bodyLimitCalls: number = 0,
+    /**
+     * Set on the builder of an `endpoints` callback only: every `r.request()` value, shared by all builders made from it,
+     * so a call on a builder the callback does not return is never lost (H10 #137).
+     */
+    readonly requests?: unknown[],
   ) {}
+
+  /** The FormRequest of one endpoint (H10 #137): checked when the route is planned. */
+  request(formRequest: unknown) {
+    if (!this.requests) fail("r.request() belongs to an endpoints callback: r.contract(c, Ctrl, { endpoints: { store: (r) => r.request(StoreRequest) } })");
+    this.requests!.push(formRequest);
+    return this;
+  }
 
   middleware(...middleware: MiddlewareItem[]) {
     middleware.forEach(checkMiddleware);
-    return new RouteBuilder([...this.stack, ...middleware], this.entries, this.bindings, this.interceptors, this.implicitBinding, this.scopedBindings, this.bodyLimitOption, this.bodyLimitCalls);
+    return new RouteBuilder([...this.stack, ...middleware], this.entries, this.bindings, this.interceptors, this.implicitBinding, this.scopedBindings, this.bodyLimitOption, this.bodyLimitCalls, this.requests);
   }
 
   /** Drops every middleware of `middleware` from the stack: the same value only, as in the 0.5 `withoutMiddleware`. */
@@ -98,13 +112,14 @@ class RouteBuilder {
       this.scopedBindings,
       this.bodyLimitOption,
       this.bodyLimitCalls,
+      this.requests,
     );
   }
 
   /** Interceptors around the handlers of what this builder mounts (H11 #138): first registered is outermost. */
   interceptor(...interceptors: AnyInterceptor[]) {
     interceptors.forEach(checkInterceptor);
-    return new RouteBuilder(this.stack, this.entries, this.bindings, [...this.interceptors, ...interceptors], this.implicitBinding, this.scopedBindings, this.bodyLimitOption, this.bodyLimitCalls);
+    return new RouteBuilder(this.stack, this.entries, this.bindings, [...this.interceptors, ...interceptors], this.implicitBinding, this.scopedBindings, this.bodyLimitOption, this.bodyLimitCalls, this.requests);
   }
 
   /** Binds path params for what this builder mounts (H7 #118): a later call wins a key it binds again. */
@@ -112,22 +127,22 @@ class RouteBuilder {
     // The checked snapshot is what the builder keeps: a getter or a Proxy that answers another binder on a second read
     // cannot store something the check never saw, and a key the check read is never dropped (H7 #118 follow-up)
     const checked = copyBindingMap(bindings);
-    return new RouteBuilder(this.stack, this.entries, Object.freeze({ ...this.bindings, ...checked }), this.interceptors, this.implicitBinding, this.scopedBindings, this.bodyLimitOption, this.bodyLimitCalls);
+    return new RouteBuilder(this.stack, this.entries, Object.freeze({ ...this.bindings, ...checked }), this.interceptors, this.implicitBinding, this.scopedBindings, this.bodyLimitOption, this.bodyLimitCalls, this.requests);
   }
 
   /** The contracts mounted from the returned builder bind no registered model (H14 #163): a param stays a string. */
   withoutImplicitBinding() {
-    return new RouteBuilder(this.stack, this.entries, this.bindings, this.interceptors, false, this.scopedBindings, this.bodyLimitOption, this.bodyLimitCalls);
+    return new RouteBuilder(this.stack, this.entries, this.bindings, this.interceptors, false, this.scopedBindings, this.bodyLimitOption, this.bodyLimitCalls, this.requests);
   }
 
   /** The contracts mounted from the returned builder resolve each child model through its parent (H14 #163). */
   scopeBindings() {
-    return new RouteBuilder(this.stack, this.entries, this.bindings, this.interceptors, this.implicitBinding, true, this.bodyLimitOption, this.bodyLimitCalls);
+    return new RouteBuilder(this.stack, this.entries, this.bindings, this.interceptors, this.implicitBinding, true, this.bodyLimitOption, this.bodyLimitCalls, this.requests);
   }
 
   /** One endpoint's body limit override (H48 #382): chainable with the other endpoint callback methods. */
   bodyLimit(limit: RouteBodyLimit) {
-    return new RouteBuilder(this.stack, this.entries, this.bindings, this.interceptors, this.implicitBinding, this.scopedBindings, copyBodyLimitMap(limit), this.bodyLimitCalls + 1);
+    return new RouteBuilder(this.stack, this.entries, this.bindings, this.interceptors, this.implicitBinding, this.scopedBindings, copyBodyLimitMap(limit), this.bodyLimitCalls + 1, this.requests);
   }
 
   contract(contract: object, controller: ControllerClass, options?: ContractRouteOptions<object>): MountedContract<object> {
@@ -490,7 +505,7 @@ const plan = (api: unknown, entries: readonly TreeEntry[], items: readonly ApiRo
           `declare .response(schema, ${decorated}) on the endpoint, or drop the decorator`,
       );
     }
-    const endpointHooks = endpointPipeline(mounted.options, key, route.name);
+    const endpointHooks = endpointPipeline(mounted.options, key, route.name, route.endpoint.def.body !== undefined);
     const declaredBodyLimit = mergeRouteBodyLimit(mounted.options?.bodyLimit, endpointHooks.bodyLimit);
     const scopeItems = entry.scopes.map(({ dir }) => scopes.get(dir)).filter((s): s is MountedScope => s !== undefined);
     const implicitBindings = mounted.implicitBinding === false ? [] : implicitParamNames(route.path, modelKeys);
@@ -510,6 +525,7 @@ const plan = (api: unknown, entries: readonly TreeEntry[], items: readonly ApiRo
       implicitBinding: mounted.implicitBinding !== false,
       scopedBindings,
       unenforced: unenforcedCaps(route),
+      ...(endpointHooks.formRequest === undefined ? {} : { formRequest: endpointHooks.formRequest }),
       domain: undefined,
     }) as RouteEntry;
     if (declaredBodyLimit !== undefined) DECLARED_BODY_LIMITS.set(planned, declaredBodyLimit);
@@ -982,25 +998,36 @@ const isCallback = (value: unknown) => {
   return rest.startsWith("(");
 };
 
-/** The middleware, interceptors and body limit of one endpoint's `endpoints` callback, run on a fresh builder. */
+/** What one endpoint's `endpoints` callback adds to its route, run on a fresh builder. */
 const endpointPipeline = (
   options: ContractRouteOptions<object> | undefined,
   key: string,
   name: string,
-): { middleware: readonly MiddlewareItem[]; interceptors: readonly AnyInterceptor[]; bodyLimit: RouteBodyLimit | undefined } => {
-  const empty = { middleware: [] as const, interceptors: [] as const, bodyLimit: undefined };
+  hasBody: boolean,
+): {
+  middleware: readonly MiddlewareItem[];
+  interceptors: readonly AnyInterceptor[];
+  bodyLimit: RouteBodyLimit | undefined;
+  formRequest: FormRequestClass | undefined;
+} => {
+  const empty = { middleware: [] as const, interceptors: [] as const, bodyLimit: undefined, formRequest: undefined };
   const endpoints = options?.endpoints as Record<string, (r: RouteBuilder) => unknown> | undefined;
   // Own keys only: an endpoint named toString must not pick up Object.prototype.toString
   if (endpoints === undefined || !Object.hasOwn(endpoints, key)) return empty;
   const callback = endpoints[key]!;
-  const built = callback(new RouteBuilder());
+  const requests: unknown[] = [];
+  const built = callback(new RouteBuilder([], [], {}, [], true, false, undefined, 0, requests));
   if (!(built instanceof RouteBuilder)) fail(`${name}: endpoints.${key} must return the builder it gets, (r) => r.middleware(...)`);
   const builder = built as RouteBuilder;
   if (builder.bodyLimitCalls > 1) fail(`${name}: endpoints.${key} called r.bodyLimit() twice: merge them into one call`);
   const bodyLimit = builder.bodyLimitCalls === 0
     ? undefined
     : validateBodyLimitMap(builder.bodyLimitOption, `${name}: endpoints.${key} r.bodyLimit()`);
-  return { middleware: builder.stack, interceptors: builder.interceptors, bodyLimit };
+  if (requests.length > 1) fail(`${name}: endpoints.${key} called r.request() twice: one FormRequest per endpoint`);
+  const formRequest = requests.length === 0
+    ? undefined
+    : checkFormRequestClass(requests[0], hasBody, (message) => fail(`${name}: ${message}`));
+  return { middleware: builder.stack, interceptors: builder.interceptors, bodyLimit, formRequest };
 };
 
 /**
@@ -1282,6 +1309,7 @@ const routeParams = (
     middleware: [...prepend, ...route.middleware],
     interceptors: [...route.interceptors],
     bindings: route.bindings,
+    ...(route.formRequest === undefined ? {} : { formRequest: route.formRequest }),
     implicitBindings: route.implicitBindings,
     scopedBindings: route.scopedBindings,
     ...(route.bodyLimit === undefined ? {} : { bodyLimit: route.bodyLimit }),

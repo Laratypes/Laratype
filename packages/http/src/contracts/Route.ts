@@ -8,6 +8,7 @@ import type { AnyInterceptor } from "../interceptor/defineInterceptor"
 import type { Bindings } from "../routing/api/proof"
 import type { MiddlewareClass, PolicyClass, ResolvedBodyLimit } from "../routing/api/types";
 import Request from "../supports/Request";
+import type { FormRequestClass } from "../request/formRequest";
 import type { METHOD } from "./Request";
 
 export { };
@@ -76,6 +77,8 @@ export type RouteParams = {
   interceptors?: Array<AnyInterceptor>,
   /** The `r.bind()` bindings of a `Route.api` route, resolved once per request before policies (H7 #118). */
   bindings?: Bindings,
+  /** @internal The class the endpoint's `r.request()` mounted on a `Route.api` route (H10 #137). */
+  formRequest?: FormRequestClass,
   /** @internal The path params the app's registered models bind implicitly, in path order (H14 #163). */
   implicitBindings?: readonly string[],
   /** @internal `r.scopeBindings()`: the bindings resolve in path order, each child with its parents as scope (H14 #163). */

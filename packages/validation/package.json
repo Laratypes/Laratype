@@ -27,6 +27,7 @@
     "./*": "./*"
   },
   "dependencies": {
+    "@laratype/contract": "workspace:*",
     "@laratype/support": "workspace:*"
   },
   "devDependencies": {

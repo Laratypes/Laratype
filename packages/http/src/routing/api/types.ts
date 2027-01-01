@@ -1,5 +1,7 @@
 import type { API_NODE, AnyContract, AnyEndpoint, ApiEntry, ApiNodeInfo, ApiRoute, EndpointTypes, EntryContext, PathParams, RootContext } from "@laratype/contract";
 import type { Newable } from "@laratype/core";
+import type { FormRequest, FormRequestMessages, FormRequestRules } from "@laratype/validation";
+import type { FormRequestClass } from "../../request/formRequest";
 import type { AnyInterceptor } from "../../interceptor/defineInterceptor";
 import type Middleware from "../../middleware/Middleware";
 import type { MiddlewareItem, TypedMiddleware } from "../../middleware/defineMiddleware";
@@ -87,6 +89,13 @@ export interface EndpointRouteBuilder<E extends AnyEndpoint = AnyEndpoint> {
    */
   bodyLimit(limit: RouteBodyLimit): EndpointRouteBuilder<E>;
   /**
+   * Mounts the `FormRequest` of this endpoint (docs/v1/validation.md › FormRequest v2): a subclass of
+   * `FormRequest<typeof thisEndpoint>`. The handler is unchanged. Calling it twice for one endpoint is a boot error.
+   */
+  request<C extends abstract new (...args: any[]) => FormRequest<any>>(
+    formRequest: C & FormRequestFit<E, C>,
+  ): EndpointRouteBuilder<E>;
+  /**
    * Interceptors for this one endpoint (H11 #138): the callback is checked before the options argument, so the check
    * covers the endpoint's response type, not the route's bindings or middleware extensions.
    */
@@ -94,6 +103,31 @@ export interface EndpointRouteBuilder<E extends AnyEndpoint = AnyEndpoint> {
     ...interceptors: W & EndpointInterceptorFit<E, W>
   ): EndpointRouteBuilder<E>;
 }
+
+/** The keys of each member of `R` that are not in `Allowed`; a member typed with `string` keys is left to the runtime. */
+type KeysOutside<R, Allowed> = R extends unknown
+  ? string extends keyof R ? never : Exclude<keyof R, Allowed>
+  : never;
+
+/** The keys the method `M` returns that are not in `Allowed`. */
+type UnknownKeys<M, Allowed> = NonNullable<M> extends () => infer R ? KeysOutside<R, Allowed> : never;
+
+/** `unknown` when the class `C` is the FormRequest of endpoint `E`, otherwise `{ error }` naming the problem. */
+type FormRequestFit<E extends AnyEndpoint, C> = 0 extends 1 & E
+  ? unknown
+  : C extends abstract new (...args: any[]) => FormRequest<any>
+    ? InstanceType<C> extends infer I extends FormRequest<any>
+      ? [E["__types"]["body"]] extends [undefined]
+        ? { error: "r.request(): the endpoint has no body schema" }
+        : Equal<Exclude<I["__endpoint"], undefined>, E> extends true
+          ? [UnknownKeys<I["messages"], keyof FormRequestMessages<E>>] extends [never]
+            ? [UnknownKeys<I["asyncRules"], keyof FormRequestRules<E>>] extends [never]
+              ? unknown
+              : { error: "r.request(): asyncRules() has a key that is not a path of the body" }
+            : { error: "r.request(): messages() has a key that is not a path of the body" }
+          : { error: "r.request(): the class is not the FormRequest of this endpoint" }
+      : never
+    : { error: "r.request(): not a FormRequest class" };
 
 /** The callback of one `endpoints` key. For an endpoint named after an `Object.prototype` member (`toString`), a map that
  * leaves it out still has the inherited member, which TypeScript compares with the callback type, so that member's type
@@ -517,6 +551,8 @@ export interface RouteEntry extends ApiRoute {
    * (docs/v1/http.md › Default body limit › Per-route body limit).
    */
   readonly bodyLimit?: ResolvedBodyLimit;
+  /** The `FormRequest` class the endpoint's `r.request()` mounted (H10 #137). @internal */
+  readonly formRequest?: FormRequestClass;
   /** Hostname set with `.domain()`, or `undefined` for any host. */
   readonly domain: string | undefined;
 }

@@ -49,6 +49,7 @@
         "@laratype/database": "workspace:*",
         "@laratype/http": "workspace:*",
         "@laratype/support": "workspace:*",
+        "@laratype/validation": "workspace:*",
         "dotenv": "^18.0.10",
         "laratype": "workspace:*",
         "mysql2": "^3.26.6",
@@ -355,6 +356,7 @@
       "name": "@laratype/validation",
       "version": "0.5.4",
       "dependencies": {
+        "@laratype/contract": "workspace:*",
         "@laratype/support": "workspace:*",
       },
       "devDependencies": {

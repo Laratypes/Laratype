@@ -8,13 +8,13 @@ last-verified: 2026-10-12
 
 # Validation
 
-v1 validates requests against the contract's Standard Schema slots: query and body (a headers schema is not enforced yet). The schema-agnostic primitive lives in `@laratype/contract`. Running it in the request pipeline belongs to `@laratype/http` (H3), and Laravel-style request classes belong to `@laratype/validation` (H10). `@laratype/validation` on master is still the 0.5 package.
+v1 validates requests against the contract's Standard Schema slots: query and body (a headers schema is not enforced yet). The schema-agnostic primitive lives in `@laratype/contract`. Running it in the request pipeline belongs to `@laratype/http` (H3), and Laravel-style request classes belong to `@laratype/validation` (H10). `@laratype/validation` keeps the 0.5 API next to `FormRequest`.
 
 | Section | Status |
 |---|---|
 | [Standard Schema adapter](#standard-schema-adapter) | merged @ 883a8e2 |
 | [Pipeline validation and 422](#pipeline-validation-and-422) | proposed: PR [#345](https://github.com/Laratypes/Laratype/pull/345) @ e54cb4d |
-| [FormRequest v2](#formrequest-v2) | planned → #137 |
+| [FormRequest v2](#formrequest-v2) | proposed: #137 @ 6257bd9c |
 
 ---
 
@@ -75,7 +75,7 @@ export type Ctx<E extends AnyEndpoint, Requires extends object = {}>;   // BaseC
 - **Params** are the raw path params (strings), folder params included. Converting them is `r.bind()` (H7 [#118](https://github.com/Laratypes/Laratype/issues/118)).
 - **Validation:** the endpoint's `query` and `body` schemas go through the contract's `validate()` (C3), in that order, after middleware and policies and before the handler. The body itself is read at the start of `RequestKernel.handle`, before the route middleware, so a middleware that needs the raw stream must run before the kernel (`app.use()`). A contract route takes no 0.5 request class: `RequestKernel.handle` with both an `endpoint` and a `request` throws (see Diagnostics).
 - **422:** invalid input in the query, the body or both answers **422** with the catalog `errors.validation` body and its code, `{ code: "VALIDATION_ERROR", message: "The given data was invalid.", errors: ErrorBag }`, one bag for both slots (dot paths, unprefixed). Until H5 [#108](https://github.com/Laratypes/Laratype/issues/108) maps a thrown `ContractError`, it is sent as a Hono `HTTPException`, so middleware headers stay.
-- **422 messages:** each issue becomes `{ path, message }` only, never the library's `input`, `received` or `keys`, on 0.5 request classes too. The submitted data is the raw request input at the issue's path — the query or the body slot the contract validated, the `all()` object for a 0.5 request class — read from own data properties only: `Object.getOwnPropertyDescriptor` is used and only its `value` read, so a getter is never invoked, the prototype chain is never followed (`__proto__`, `constructor` and `prototype` are never resolved), and an array is walked by index. A printable value there is searched in the message, for every issue code, `invalid_type` included, case-folded, and for a string in its trimmed form too (a `trim()` transform makes a translated message quote the trimmed value) and in its JSON-escaped spelling (`JSON.stringify`'s form when it differs: a message built with `JSON.stringify(input)` writes a newline, quote or backslash escaped); a search form equal to a type name (`string`, `number`, `boolean`, `bigint`, `object`, `array`, `null`, `undefined`, `date`, `symbol`, `function`, `nan`, `int`, `integer`, `float`, bare or quoted and in any case) is skipped, so zod's and valibot's default `invalid_type` messages (`Invalid input: expected number, received string`) are kept while a custom map that echoes another value is scrubbed; a default message that ends with the word `received` (in any case) and the value (in any case; valibot `... but received "x"` and `Invalid email: Received "x"`) loses that tail with the separators before it (`, `, `: `, ` but `, and `but` after any separator, as in `Expected x,but`); `received` inside a word (`unreceived`) is not that tail, though the value it carries is still scanned for. The trimmed prefix is scanned again, and a message that still carries the value anywhere — a translated default such as zod-i18n's `Ungültiger Enum-Wert. Erwartet 'a' | 'b', erhalten 'secret'`, or a custom one — is replaced by `Invalid value` (H31 [#308](https://github.com/Laratypes/Laratype/issues/308)); a value the message does not carry (an app's own message, a translated one that dropped it) leaves the message as written. A value shorter than 3 characters is not searched (the exact `received` tail is still cut): a 1-2 character value leaks next to nothing, and searching it would turn the common "too short" messages generic. An object or array at the path is searched through its printable leaves, read under the same rules and bounded at 3 levels, 50 leaves and 51 keys or indices per container (a large array or object is never walked whole): it answers `Invalid value` only when a leaf of 3 or more characters is in the message or the bound is hit, so an object-level message (`Passwords do not match`) survives. Every descriptor read spends one request-wide budget shared by all issues of the 422 (4096 reads), so a shape of empty containers cannot repeat its walk for every issue: when the budget runs out the issue answers `Invalid value`. A path that does not resolve falls back to the library's printable `received` (zod 3, valibot); with neither, the message is kept, so a missing value (a required-key issue) never turns generic. An unrecognized-keys issue is cut to what carries no key: the key list after the first `": "` is cut when it lists one of the keys or the prefix is the library's own format (`Unrecognized key: "a"` → `Unrecognized key`), while a custom instruction whose suffix lists no key (`Invalid object: remove fields not in the schema.`) is kept; the retained text is searched for the submitted values too, so a prefix that echoes one becomes `Invalid value`. The key list is bounded: only the first 50 keys of 3 or more characters are searched, once each, in that folded prefix, while an issue with more than 50 keys answers `Invalid value` without echoing any (zod 3's `Unrecognized key(s) in object: ...` takes the same path; valibot's strict object has no key list, so its `received` tail is cut). A cut that leaves nothing, empty or whitespace only (`Received "x"`, `: a`, `" : a"`), becomes `Invalid value`; a message no cut shortened is kept as the app wrote it, an empty one included. zod 4's regex failures say `Invalid string: must match pattern <regex>` (zod 3 said `Invalid`): the pattern is schema text, not user input, and a custom message hides it.
+- **422 messages:** each issue becomes `{ path, message }` only, never the library's `input`, `received` or `keys`, on 0.5 request classes too. The submitted data is the raw request input at the issue's path — the query or the body slot the contract validated, the `all()` object for a 0.5 request class — read from own data properties only: `Object.getOwnPropertyDescriptor` is used and only its `value` read, so a getter is never invoked, the prototype chain is never followed (`__proto__`, `constructor` and `prototype` are never resolved), and an array is walked by index. A printable value there is searched in the message, for every issue code, `invalid_type` included, case-folded, and for a string in its trimmed form too (a `trim()` transform makes a translated message quote the trimmed value) and in its JSON-escaped spelling (`JSON.stringify`'s form when it differs: a message built with `JSON.stringify(input)` writes a newline, quote or backslash escaped); a search form equal to a type name (`string`, `number`, `boolean`, `bigint`, `object`, `array`, `null`, `undefined`, `date`, `symbol`, `function`, `nan`, `int`, `integer`, `float`, bare or quoted and in any case) is skipped, so zod's and valibot's default `invalid_type` messages (`Invalid input: expected number, received string`) are kept while a custom map that echoes another value is scrubbed; a default message that ends with the word `received` (in any case) and the value (in any case; valibot `... but received "x"` and `Invalid email: Received "x"`) loses that tail with the separators before it (`, `, `: `, ` but `, and `but` after any separator, as in `Expected x,but`); `received` inside a word (`unreceived`) is not that tail, though the value it carries is still scanned for. The trimmed prefix is scanned again, and a message that still carries the value anywhere — a translated default such as zod-i18n's `Ungültiger Enum-Wert. Erwartet 'a' | 'b', erhalten 'secret'`, or a custom one — is replaced by `Invalid value` (H31 [#308](https://github.com/Laratypes/Laratype/issues/308)); a value the message does not carry (an app's own message, a translated one that dropped it) leaves the message as written. A value shorter than 3 characters is not searched (the exact `received` tail is still cut): a 1-2 character value leaks next to nothing, and searching it would turn the common "too short" messages generic. An object or array at the path is searched through its printable leaves, read under the same rules and bounded at 3 levels, 50 leaves and 51 keys or indices per container (a large array or object is never walked whole): it answers `Invalid value` only when a leaf of 3 or more characters is in the message or the bound is hit, so an object-level message (`Passwords do not match`) survives. Every descriptor read spends one budget shared by all issues of the 422 from the schemas (4096 reads; each async rule path of a [FormRequest](#formrequest-v2) has its own limit), so a shape of empty containers cannot repeat its walk for every issue: when the budget runs out the issue answers `Invalid value`. A path that does not resolve falls back to the library's printable `received` (zod 3, valibot); with neither, the message is kept, so a missing value (a required-key issue) never turns generic. An unrecognized-keys issue is cut to what carries no key: the key list after the first `": "` is cut when it lists one of the keys or the prefix is the library's own format (`Unrecognized key: "a"` → `Unrecognized key`), while a custom instruction whose suffix lists no key (`Invalid object: remove fields not in the schema.`) is kept; the retained text is searched for the submitted values too, so a prefix that echoes one becomes `Invalid value`. The key list is bounded: only the first 50 keys of 3 or more characters are searched, once each, in that folded prefix, while an issue with more than 50 keys answers `Invalid value` without echoing any (zod 3's `Unrecognized key(s) in object: ...` takes the same path; valibot's strict object has no key list, so its `received` tail is cut). A cut that leaves nothing, empty or whitespace only (`Received "x"`, `: a`, `" : a"`), becomes `Invalid value`; a message no cut shortened is kept as the app wrote it, an empty one included. zod 4's regex failures say `Invalid string: must match pattern <regex>` (zod 3 said `Invalid`): the pattern is schema text, not user input, and a custom message hides it.
 - **Only invalid input is a 422:** an error thrown inside a schema rejects and ends as the generic 500 ([http.md › Exceptions](./http.md#exceptions)).
 - **Context:** the handler context is built from the validated **output** types (`InferOut`), so handlers see coerced and defaulted values.
 
@@ -101,15 +101,139 @@ Runtime tests: [`packages/http/__tests__/request/pipeline.test.ts`](../../packag
 ## FormRequest v2
 
 ### Status
-planned → [#137](https://github.com/Laratypes/Laratype/issues/137) (H10, M3).
+proposed: [#137](https://github.com/Laratypes/Laratype/issues/137) (H10, M3) @ 6257bd9c.
 
-### Design (non-binding)
-- **Base class (#137):** `FormRequest<typeof users.store>`, with `messages()`. Message keys are inferred from the schema.
-- **No `authorize()`:** a 403 only comes from the `authorize` capability and its policy ([http.md › Authorization from the contract](./http.md#authorization-from-the-contract)).
-- **Async rules:** for example a unique email, run as async refinements.
-- **i18n:** messages through `@laratype/i18n` ([#167](https://github.com/Laratypes/Laratype/issues/167)).
-- **Rules:** the rules default to the contract's body schema. FormRequest only **adds** messages and async rules, and never redefines the schema.
-- **Pipeline position:** it runs with validation, after the policies (see [http.md › Request pipeline](./http.md#request-pipeline)).
+### Public API
+[`packages/validation/src/form-request/FormRequest.ts @ 6257bd9c`](https://github.com/Laratypes/Laratype/blob/6257bd9cd392ed9a3fde6be6b83b25b61f5ba2d7/packages/validation/src/form-request/FormRequest.ts) · [`packages/http/src/request/formRequest.ts @ 6257bd9c`](https://github.com/Laratypes/Laratype/blob/6257bd9cd392ed9a3fde6be6b83b25b61f5ba2d7/packages/http/src/request/formRequest.ts) · [`packages/http/src/routing/api/types.ts @ 6257bd9c`](https://github.com/Laratypes/Laratype/blob/6257bd9cd392ed9a3fde6be6b83b25b61f5ba2d7/packages/http/src/routing/api/types.ts)
+
+```ts
+// @laratype/validation
+class FormRequest<E extends AnyEndpoint = AnyEndpoint> {
+  declare readonly authorize?: never;
+  declare readonly rules?: never;
+  messages?(): FormRequestMessages<E>;
+  asyncRules?(): FormRequestRules<E>;
+}
+
+// A message per dot path of the body schema's input type, "*" for an array index
+type FormRequestMessages<E> = { readonly [path]?: string };
+
+// A rule per dot path of the body schema's output type, without "*"
+type FormRequestRules<E> = {
+  readonly [path]?: (value: /* output at the path */, body: /* the output body, read-only */) =>
+    string | undefined | Promise<string | undefined>;
+};
+
+// @laratype/http, on the builder of an endpoints callback
+r.request(StoreUserRequest);
+```
+
+A class is mounted on one endpoint, next to its other options. The handler does not change: it gets the validated body in `ctx`, typed by the contract.
+
+```ts
+r.contract(users, UserController, { endpoints: { store: (r) => r.request(StoreUserRequest) } })
+```
+
+Annotate `messages()` and `asyncRules()` with `FormRequestMessages<E>` and `FormRequestRules<E>`: TypeScript gives an overriding method no parameter types from its base class, and the annotation gives the rules their types. Each key written in an object literal returned from an annotated method is type-checked, and so are the keys of every member of the return type of a method without annotation, at `r.request()`.
+
+A body field whose name holds a dot is no key of either map, because it reads like a nested path.
+
+### Invariants
+- **One class per endpoint**, and `FormRequest<E>` fits only the endpoint `E`: another endpoint, an endpoint without a body schema and an unknown key in the return type of `messages()` or `asyncRules()` are type errors at `r.request()`. The type check does not replace the boot check.
+- **Boot check:** the value is a class that extends `FormRequest`, recognized by a brand, so it also works with two copies of the package. The endpoint has a body schema. The class has no `authorize()` (a 403 only comes from the contract's `.authorize()` and its policy, [http.md › Authorization from the contract](./http.md#authorization-from-the-contract)) and no `rules()` (the rules are the contract's body schema; a class only adds messages and async rules). An inherited one counts, and so does a `static` one. `messages()` and `asyncRules()` are not `static`, inherited ones included. The boot check creates no instance; a class field named `authorize` or `rules` exists only on the instance and is a 500 on the request.
+- **Instance:** resolved from the request's container for each request, as a controller, with constructor injection. It is created in the request step, after the policies. The container must give an instance of the mounted class or of a subclass of it, with `messages()`, `asyncRules()` or both. Keep no request data on the instance: a class bound as a singleton serves overlapping requests.
+- **Order:** auth, route middleware, model binding, policies, then the query and body schemas, then the async rules, then the interceptors and the handler. The rules run only when the query **and** the body passed their schemas.
+- **`messages()`** is called once per request, only when the body schema refused the input, inside the request context, so `trans()` and `validationMessage()` use the request's locale. A message replaces every schema message at its path, and is in the bag once. It applies to body issues only: a query issue at the same path keeps its own message. `*` matches an array index, never a record key. The most specific key wins: segment by segment from the left, an exact index before `*`.
+- **No rule names:** Standard Schema issues carry no rule code, so nothing maps an issue to a rule of `lang/<locale>/validation.ts`. Name it yourself: `validationMessage("email", { attribute: "email" })`.
+- **Own keys of a plain object:** `messages()` and `asyncRules()` return one. Each value of `messages()` is a string, each value of `asyncRules()` a function; leave a key out instead of setting it to `undefined`. The methods are not `async`. A rule key with `*` is refused.
+- **`asyncRules()`** run one after the other in the order of the object's keys (JavaScript lists whole-number keys first), and all of them run, so the client gets every message. A rule gets the value at its path in the validated output, and the whole body. The value type covers the branches of the body a path can reach: a key that matches a record or array pattern can have the types of several of them, or `unknown` in a recursive or very deep body, so narrow it before use. Every value is read before the first rule runs. A rule whose path has no value, or the value `undefined`, is skipped; `null` is a value. A path is walked through own data properties: a member of `Object.prototype` is absent. These are a 500, never a skipped rule: a value that only a getter or a prototype gives, on an array, a segment that starts like a number but is not an index written as `0` or `12` (any other name on an array, `length` included, is absent), a path through a `Map` or a `Set`, and an absent path where the body has a key made of two or more of its segments joined with dots.
+- **The body is read-only:** a rule must not change it. The framework neither freezes nor copies it, and the handler's `ctx.body` is the object the schema returned.
+- **A rule returns** a message, or `undefined` for a valid value. Any other value, an `Error` included, is a 500.
+- **422:** the same `errors.validation` body and status as the schema's own, in one bag, under the rule's key.
+- **Do not quote the body in a message.** The submitted value and the validated value at the rule's own path are searched as text and numbers, and cut from a rule's message, as for a schema message ([Pipeline validation and 422](#pipeline-validation-and-422)); a message that nothing is left of, or whose value is too large to search, becomes `Invalid value`. Each rule path has its own limit of the message search.
+- **Failures are a 500:** whatever the constructor, `messages()`, `asyncRules()` or a rule throws, an exception that carries its own status included, ends as the generic 500 with a log entry. It is never a 422 and never a pass.
+- **Unchanged:** the client type and the manifest (the 422 already comes from the body schema), and 0.5 routes with their `Request` classes.
+
+Limits:
+
+- A rule that forgets its `return`, or does not await its own promise, counts as valid. A rule is not an access check.
+- A unique check is a hint for the user, not a guarantee: two requests can pass it together. Keep a unique index on the column and answer its conflict, as [`RegisterController`](../../examples/basic/app/http/controllers/RegisterController.ts) does.
+- A rule that says a value is taken tells the caller that it exists. On a public endpoint, use `.throttle()` and a neutral message where that matters.
+- A rule that calls another service needs its own timeout.
+- The rules run before the interceptors, so a repeated request with an idempotency interceptor can get a 422 instead of the stored answer.
+
+### Diagnostics
+Type errors at `r.request()`:
+
+- `r.request(): the endpoint has no body schema`
+- `r.request(): the class is not the FormRequest of this endpoint`
+- `r.request(): messages() has a key that is not a path of the body`
+- `r.request(): asyncRules() has a key that is not a path of the body`
+- `r.request(): not a FormRequest class`
+
+Boot, with the route name first:
+
+- `r.request() needs a class that extends FormRequest from @laratype/validation, got <value>`
+- `r.request(<Class>) needs an endpoint with a body schema (.body())`
+- `<Class> declares authorize(), which a FormRequest does not have. Fix: use the contract's .authorize() and a policy.`
+- ``<Class> declares static messages(), which is never called. Fix: remove `static`.`` (and `static asyncRules()`)
+- `<Class> declares rules(), which a FormRequest does not have. Fix: the contract's body schema is the rules; add async checks in asyncRules().`
+- `endpoints.<key> called r.request() twice: one FormRequest per endpoint`
+
+And, without a route name: `r.request() belongs to an endpoints callback: ...` for a call on the route builder.
+
+Request time, each the generic 500 with the class, the key and the type of a wrong value in the log, never the value:
+
+- `FormRequest <Class>: the constructor failed` (and `messages()`, `asyncRules()`, `the rule of "<key>"`), with the thrown value as the cause.
+- `the container gave no instance of <Class>`
+- `<Class> has neither messages() nor asyncRules()`
+- `<Class> declares authorize()` or `rules()`, for a class field
+- `<Class>.messages must be a method, got <type>` (and `asyncRules`)
+- `<Class>.messages() must return a plain object, got <type>` (same for `asyncRules()`), `has a symbol key`, `the value of "<key>" must be a string` or `a function`.
+- `<Class>.asyncRules(): the key "<key>" has a "*", which a rule key cannot have`
+- `<Class>: the rule of "<key>" must return a message or undefined, got <type>`
+
+The cause of `the rule of "<key>" failed` for a path that cannot be read is one of:
+
+- `the body has the key "<key>", which a rule path cannot tell from a nested path`
+- `"<segment>" is not an index of an array`, for a segment that starts like a number
+- `"<segment>" is read from a Map or a Set`
+- `"<segment>" is a getter of the value`
+- `"<segment>" is reached through a prototype of the value`
+
+### Example
+```ts
+import { FormRequest } from "@laratype/validation";
+import type { FormRequestMessages, FormRequestRules } from "@laratype/validation";
+import { trans } from "@laratype/i18n";
+import type users from "../../api/users";
+import UserRepository from "../../repositories/UserRepository";
+
+export default class StoreUserRequest extends FormRequest<typeof users.store> {
+
+  constructor(private readonly users: UserRepository) { super() }
+
+  messages(): FormRequestMessages<typeof users.store> {
+    return { email: trans("validation.email_invalid"), "tags.*": "Each tag is a short word." };
+  }
+
+  asyncRules(): FormRequestRules<typeof users.store> {
+    return {
+      email: async (value) => (await this.users.taken(value)) ? trans("users.email_taken") : undefined,
+    };
+  }
+}
+```
+
+A running one: [`examples/basic/app/http/requests/RegisterRequest.ts`](../../examples/basic/app/http/requests/RegisterRequest.ts). `sauf make:request <Name>` writes the class ([cli.md › Generators](./cli.md#make-generators)).
+
+### Non-goals
+- No `authorize()` and no `rules()`.
+- No handler parameter of the class type: `r.request()` is the only way to mount it.
+- No schema for the query or the params, and no `*` in a rule key.
+
+### Open questions
+- None recorded.
 
 ### Acceptance
 [#137 Done when](https://github.com/Laratypes/Laratype/issues/137)
