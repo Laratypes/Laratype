@@ -398,6 +398,96 @@ const leadingConstructorParamCount = (cls: Function): number | undefined => {
   return count ?? undefined
 }
 
+/** `cls.length` when it is a count: a class can replace it with a static field (NaN, a string, -1, 0.5). */
+const engineParamCount = (cls: Function): number =>
+  typeof cls.length === 'number' && Number.isInteger(cls.length) && cls.length >= 0 ? cls.length : 0
+
+/** The params the constructor of `cls` takes, as read from its source and its `length`, whichever reports more. */
+const constructorParamCount = (cls: Function): number =>
+  Math.max(leadingConstructorParamCount(cls) ?? 0, engineParamCount(cls))
+
+/**
+ * Whether the super call arguments `args` only pass on what the constructor was given: `super(...arguments)`, or the
+ * rest of `constructor(...args)`. A compiler writes one of the two for a class with fields and no constructor.
+ */
+const passesArgumentsOn = (source: string, args: string): boolean => {
+  if (args === '...arguments') return true
+  const rest = /^\.\.\.\s*([\p{ID_Continue}$]+)$/u.exec(args)?.[1]
+  return rest !== undefined
+    && new RegExp(`constructor\\s*\\(\\s*\\.\\.\\.\\s*${rest.replaceAll('$', '\\$')}\\s*\\)`).test(source)
+}
+
+/** Whether the class body at `body` has a `super(...)` call that chooses the parent's arguments itself. */
+const choosesSuperArguments = (source: string, body: number): boolean => {
+  const end = skipBalanced(source, body, '{', '}')
+  let index = body + 1
+  while (index < end) {
+    const char = source[index]!
+    if (char === '"' || char === "'" || char === '`') {
+      index = skipQuoted(source, index)
+    } else if (char === '/' && (source[index + 1] === '/' || source[index + 1] === '*')) {
+      index = skipTrivia(source, index)
+    } else if (char === '/') {
+      index = skipSlash(source, index) ?? end
+    } else if (startsClassWord(source, index)) {
+      // A class nested in a member has super calls of its own
+      const nested = classBodies(source, index)
+      index = nested ? skipBalanced(source, nested.body, '{', '}') : index + 1
+    } else if (source.startsWith('super', index) && source[index - 1] !== '.'
+      && !isIdentifierPart(source[index - 1]) && !isIdentifierPart(source[index + 'super'.length])) {
+      const open = skipTrivia(source, index + 'super'.length)
+      if (source[open] !== '(') {
+        index = open
+        continue
+      }
+      const args = source.slice(open + 1, skipBalanced(source, open, '(', ')') - 1)
+      return !passesArgumentsOn(source, stripComments(args).trim())
+    } else {
+      index++
+    }
+  }
+  return false
+}
+
+/** Per-class cache of `hasOwnSuperCall`, `null` for a function that is not written with `class` syntax. */
+const OWN_SUPER_CALLS = new WeakMap<Function, boolean | null>()
+
+/**
+ * For a class written with `class` syntax, whether it has a constructor that chooses what its parent gets; else
+ * `undefined` (function-style, native or unreadable).
+ */
+const hasOwnSuperCall = (cls: Function): boolean | undefined => {
+  let cached = OWN_SUPER_CALLS.get(cls)
+  if (cached === undefined) {
+    cached = null
+    try {
+      const source = Function.prototype.toString.call(cls)
+      const bodies = classBodies(source)
+      if (bodies) cached = choosesSuperArguments(source, bodies.body)
+    } catch {
+      // Unreadable: as a function that is not a class
+    }
+    OWN_SUPER_CALLS.set(cls, cached)
+  }
+  return cached ?? undefined
+}
+
+/**
+ * The parent whose constructor runs for `cls` and takes params nothing recorded: walking up while a class has no
+ * constructor of its own, to the first one that takes params or whose metadata the lookup has. Only parents written
+ * with `class` syntax are counted.
+ */
+const unrecordedParent = (cls: Function, deps: DepsLookup): { parent: Function, params: number } | undefined => {
+  let current = cls
+  while (hasOwnSuperCall(current) === false) {
+    current = Object.getPrototypeOf(current) as Function
+    if (current === Function.prototype || hasOwnSuperCall(current) === undefined || deps.hasOwn?.(current)) break
+    const params = constructorParamCount(current)
+    if (params > 0) return { parent: current, params }
+  }
+  return undefined
+}
+
 /**
  * `Cannot autowire` hints (di.md › Resolution errors with fix hints). Production `sauf build` runs no laratype:di
  * transform yet (B2 #126, B4 #128), so only a factory binding can add the class. In dev both fixes exist, and the
@@ -426,10 +516,12 @@ const errors = {
     `Cannot resolve ${param}: its type resolved to undefined at runtime.`
     + ' It is probably an interface/type imported without `import type`, or a circular import evaluated too early.'
     + ' Fix: use `import type` + @Inject(token), or import the class as a value.',
-  noMetadata: (cls: Function, requiredBy?: string, paramCount = cls.length): string =>
+  noMetadata: (cls: Function, requiredBy?: string, paramCount = cls.length, parent?: Function): string =>
     `Cannot autowire ${keyName(cls)}: its constructor takes ${paramCount} param(s) but no dependency metadata was found.`
+    + (parent ? ` It inherits the constructor of ${keyName(parent)}.` : '')
     + (requiredBy ? ` Required by ${requiredBy}.` : '')
-    + (isProduction() ? NO_METADATA_PRODUCTION_HINT : NO_METADATA_DEV_HINT),
+    + (isProduction() ? NO_METADATA_PRODUCTION_HINT : NO_METADATA_DEV_HINT)
+    + (parent ? ` Or give ${keyName(cls)} its own constructor that calls super(...) with the values it wants.` : ''),
   conflict: (param: string, fromTransform: unknown, fromInject: unknown): string =>
     `Conflicting metadata for ${param}: transform says ${keyName(fromTransform)}, @Inject says ${keyName(fromInject)}.`
     + ' Fix: use @Inject from @laratype/core directly (aliases/wrappers are invisible to the build transform).',
@@ -783,11 +875,7 @@ export class Container {
   /** Construct `cls`, resolving its constructor params from the deps lookup and `@Inject` records. */
   protected build(cls: Newable, requiredBy?: string): unknown {
     const entry = this.deps.get(cls)
-    // A class can replace `length` with a static field (NaN, a string, a negative or a fractional number), so only
-    // a non-negative integer is a count; the source scan decides otherwise.
-    const engineParams = typeof cls.length === 'number' && Number.isInteger(cls.length) && cls.length >= 0
-      ? cls.length
-      : 0
+    const engineParams = engineParamCount(cls)
     // An inherited entry with no slots does not cover a constructor whose defaults hide its params. Only a lookup
     // that implements `hasOwn` can say an entry is inherited; without it, the entry is authoritative.
     const hiddenParams = entry !== undefined
@@ -798,10 +886,15 @@ export class Container {
       // `engineParams` is 0 when every param has a default or `length` is not a real count; the source tells those
       // apart from a no-arg constructor. It is also a lower bound: a scan that misreads the list must not report
       // fewer params than the engine counted.
-      const params = Math.max(leadingConstructorParamCount(cls) ?? 0, engineParams)
+      const params = constructorParamCount(cls)
       if (params > 0) throw new DiError(errors.noMetadata(cls, requiredBy, params))
-      if (!entry) return new cls()
     }
+    // Without an entry of its own, the constructor that runs may be a parent's that nothing recorded
+    if (!entry || this.deps.hasOwn?.(cls) === false) {
+      const inherited = unrecordedParent(cls, this.deps)
+      if (inherited) throw new DiError(errors.noMetadata(cls, requiredBy, inherited.params, inherited.parent))
+    }
+    if (!entry) return new cls()
     const injected = injectTokens(cls)
     const args: unknown[] = []
     // A loop, not `map`: one less frame per level keeps a deep autowire chain off the call stack limit.
