@@ -3,6 +3,7 @@ import { HonoRequest } from "hono/request"
 import RequestSupport, { DEFAULT_RULES, HONO_CONTEXT } from "../supports/Request"
 import ResponseKernel from "../response/Response";
 import { resolveContractResponse } from "../response/contractResponse";
+import { isNativeResponse } from "../response/nativeResponse";
 import { checkUndeclaredError } from "../response/undeclaredError";
 import type { KernelRouteParams, PolicyFactory, RouteParams } from "../contracts/Route";
 import { AppServiceProvider, ContextApi, InternalException, MetaDataKey, ModelBindingRegistry, NotFoundException, UnauthorizedException, ValidationException } from "@laratype/support"
@@ -92,7 +93,17 @@ const RESERVED_EXTENSION_KEYS: ReadonlySet<string> = new Set(["query", "body", "
 /** Whether the handler step (handler plus interceptors) completed with a value. */
 interface PipelineOutcome {
   handlerCompleted?: boolean;
+  /** The native Responses a middleware returned before it did: its own answers, never the handler's. */
+  earlyAnswers?: WeakSet<object>;
 }
+
+/** Remembers a middleware's native Response returned while the handler step had not completed. */
+const noteEarlyAnswer = (outcome: PipelineOutcome | undefined, answer: unknown): unknown => {
+  if (outcome && !outcome.handlerCompleted && isNativeResponse(answer)) {
+    (outcome.earlyAnswers ??= new WeakSet()).add(answer);
+  }
+  return answer;
+};
 
 type PipeLineType = {
   type: 'middleware',
@@ -492,11 +503,11 @@ export default class Request extends AppServiceProvider {
                 return await next(arg);
               };
               // Not async: that would wrap the refusal in a new promise, which nothing has marked handled
-              return await middleware.handle(requestInstance, (ext): Promise<unknown> => {
+              return noteEarlyAnswer(outcome, await middleware.handle(requestInstance, (ext): Promise<unknown> => {
                 if(called) return refuseSecondNext(`typed middleware ${name}`);
                 called = true;
                 return proceed(ext);
-              });
+              }));
             }
             else if(currentPipelineType === 'interceptors') {
               // The chain wraps the handler (H11 #138): the first registered is outermost, next() runs the rest once.
@@ -548,7 +559,7 @@ export default class Request extends AppServiceProvider {
               try {
                 // Read ctx.res lazily only here, for the 0.5 middleware: it gets the real context Response
                 const middlewareRes = typeof res === 'function' ? res() : res;
-                return await middleware.handle(requestInstance, middlewareRes, once);
+                return noteEarlyAnswer(outcome, await middleware.handle(requestInstance, middlewareRes, once));
               } finally {
                 middleware.setPreviousResult(previousResult);
               }
@@ -701,7 +712,8 @@ export default class Request extends AppServiceProvider {
               pipelineResult,
               routeOption.endpoint,
               routeOption.name ?? routeOption.path,
-              outcome.handlerCompleted === true,
+              // A middleware's answer from before the handler step completed stays its own, however late the rest ends
+              outcome.handlerCompleted === true && !outcome.earlyAnswers?.has(pipelineResult as object),
             )
             : ResponseKernel.resolveResponse(ctx, pipelineResult, routeOption);
         }
