@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { parseSync } from 'oxc-parser';
 import { transformSync } from '@swc/core';
 import { TraceMap, originalPositionFor } from '@jridgewell/trace-mapping';
 import { DI_DEFAULT_CLASS_NAME, transformDi, type DiTransformOptions } from '../../src/di';
@@ -7,7 +8,7 @@ import { warmupSwcOptions } from './support/pipeline';
 // Targeted unit cases: options, pre-checks, source maps, and edge cases that need no runtime.
 // End-to-end behaviour + output snapshots per edge case live in `fixtures.test.ts`.
 
-const HEADER ='import { __laratype_deps } from "virtual:laratype/di";\n';
+const HEADER ='import { __laratype_deps } from "virtual:laratype/di";';
 
 const run = (code: string, id = '/app/src/main.ts', options?: DiTransformOptions) =>
   transformDi(code, id, options)?.code ?? null;
@@ -358,19 +359,19 @@ describe('transformDi', () => {
       const out = transformDi('"use strict";\nclass A { constructor() {} }\nclass B { constructor() {} }', '/a.ts', {
         helperId: '@laratype/core/di',
       })!.code;
-      expect(out.startsWith('"use strict";\nimport { __laratype_deps } from "@laratype/core/di";\nclass A')).toBe(true);
+      expect(out.startsWith('"use strict";\nimport { __laratype_deps } from "@laratype/core/di";class A')).toBe(true);
       expect(out.match(/import \{ __laratype_deps \}/g)).toHaveLength(1);
     });
 
     it('aliases the helper when the file already uses its name, and never emits internal names like `bind`', () => {
       const plain = run('function bind() {}\nclass Dep {}\nclass A { constructor(d: Dep) {} }')!;
       expect(plain).toContain(HEADER);
-      expect(plain).toContain('\n__laratype_deps(A, [() => Dep], { params: ["d"] });');
+      expect(plain).toContain(';__laratype_deps(A, [() => Dep], { params: ["d"] });');
       expect(plain.match(/\bbind\b/g)).toHaveLength(1);
 
       const out = run('const __laratype_deps = 1, __laratype_deps_1 = 2;\nclass Dep {}\nclass A { constructor(d: Dep) {} }')!;
-      expect(out).toContain('import { __laratype_deps as __laratype_deps_2 } from "virtual:laratype/di";\n');
-      expect(out).toContain('\n__laratype_deps_2(A, [() => Dep], { params: ["d"] });');
+      expect(out).toContain('import { __laratype_deps as __laratype_deps_2 } from "virtual:laratype/di";');
+      expect(out).toContain(';__laratype_deps_2(A, [() => Dep], { params: ["d"] });');
 
       // Mentions in strings and comments are not identifiers: no alias.
       expect(run('// __laratype_deps\nlog("__laratype_deps");\nclass A { constructor() {} }')).toContain(HEADER);
@@ -381,18 +382,18 @@ describe('transformDi', () => {
         .toEqual(['Named: [() => Dep], { params: ["d"] }']);
       const out = run('class Dep {}\n@Injectable() /* class */ export default abstract class<T> { constructor(d: Dep) {} }')!;
       expect(out).toContain(`export default abstract class ${DI_DEFAULT_CLASS_NAME}<T> {`);
-      expect(out).toContain(`}\n__laratype_deps(${DI_DEFAULT_CLASS_NAME}, [() => Dep], { params: ["d"], abstract: true });`);
+      expect(out).toContain(`};__laratype_deps(${DI_DEFAULT_CLASS_NAME}, [() => Dep], { params: ["d"], abstract: true });`);
     });
 
     it('aliases the anonymous default class name when the file already uses it', () => {
       const out = run(`class ${DI_DEFAULT_CLASS_NAME} {}\nconst ${DI_DEFAULT_CLASS_NAME}_1 = 1;\nclass Dep {}\nexport default class { constructor(d: Dep) {} }`)!;
       expect(out).toContain(`export default class ${DI_DEFAULT_CLASS_NAME}_2 {`);
-      expect(out).toContain(`}\n__laratype_deps(${DI_DEFAULT_CLASS_NAME}_2, [() => Dep], { params: ["d"] });`);
+      expect(out).toContain(`};__laratype_deps(${DI_DEFAULT_CLASS_NAME}_2, [() => Dep], { params: ["d"] });`);
     });
 
     it('places the call after a decorated class declaration', () => {
       expect(run('class Dep {}\n@Injectable()\nexport class Svc {\n  constructor(d: Dep) {}\n}\nfoo();'))
-        .toContain('export class Svc {\n  constructor(d: Dep) {}\n}\n__laratype_deps(Svc, [() => Dep], { params: ["d"] });\nfoo();');
+        .toContain('export class Svc {\n  constructor(d: Dep) {}\n};__laratype_deps(Svc, [() => Dep], { params: ["d"] });\nfoo();');
     });
 
     it('resolves type params, nested classes and function scopes', () => {
@@ -439,5 +440,30 @@ describe('transformDi', () => {
         'A: [{ unresolved: "Dep", index: 0 }, { unresolved: "Other", index: 1 }], { params: ["d","o"] }',
       ]);
     });
+  });
+});
+
+describe('transformDi keeps the line numbers', () => {
+  it('adds its import and its calls on the existing lines', () => {
+    const source = 'import Svc from "./Svc";\nexport class A {\n  constructor(svc: Svc) {}\n}\nexport const after = 1;\n';
+    const code = transformDi(source, '/app/a.ts')!.code;
+    expect(code.split('\n')).toHaveLength(source.split('\n').length);
+    expect(code.split('\n')[4]).toBe('export const after = 1;');
+  });
+});
+
+describe('transformDi: the helper import and decorators', () => {
+  it.each([
+    ['export class', '@dec export class A { constructor() {} }'],
+    ['export default, two decorators', '@a @b export default class { constructor() {} }'],
+    ['decorator on its own line', '@dec()\nexport abstract class A {}'],
+    ['no export', '@dec class A { constructor() {} }'],
+    ['after a directive', '"use strict";\n@dec export class A { constructor() {} }'],
+  ])('goes before the first decorator: %s', (_, source) => {
+    const code = transformDi(source, '/a.ts')!.code;
+    const imported = code.indexOf('import {');
+    expect(imported).toBeLessThan(code.indexOf('@'));
+    const parsed = parseSync('a.ts', code, { sourceType: 'module', lang: 'ts' });
+    expect(parsed.errors).toEqual([]);
   });
 });

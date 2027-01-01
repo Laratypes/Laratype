@@ -9,6 +9,7 @@ import {
   emitManifest, emitManifestError, inManifestDirs, isManifestFile, laratypeManifest, MANIFEST_DIRS, MANIFEST_ID,
   ManifestScanError, scanManifest, useAppManifest, type ScannedManifest,
 } from '../../src/manifest';
+import { isManifestScanUnchanged } from '../../src/manifest/scan';
 import { importRootCommands, importRouteConsoleCommands } from '../../src/utils';
 import { shouldRestart } from '../../src/utils/restarter';
 
@@ -248,6 +249,59 @@ describe('symlinks', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+describe('a module index linked outside the project', () => {
+  it('is skipped with the warning, like the files of the other kinds', (ctx) => {
+    const dir = mkdtempSync(join(tmp, 'module link '));
+    const outside = mkdtempSync(join(tmp, 'module-outside-'));
+    write(outside, 'index.ts');
+    write(dir, 'app/modules/billing/index.ts');
+    mkdirSync(join(dir, 'app/modules/evil'), { recursive: true });
+    try {
+      symlinkSync(join(outside, 'index.ts'), join(dir, 'app/modules/evil/index.ts'), 'file');
+    } catch {
+      return ctx.skip();
+    }
+    const warn = vi.spyOn(Console, 'warn').mockImplementation(() => {});
+    try {
+      expect(scanManifest(dir).kinds.modules.map((e) => e.name)).toEqual(['billing']);
+      expect(warn.mock.calls[0]![0]).toContain('app/modules/evil/index.ts (links outside the project)');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+describe('a cached scan and a symlink that moved', () => {
+  // #472 follow-up: the listing still says "link", so only resolving it tells that it left the project
+  const retarget = (path: string, target: string) => {
+    rmSync(path, { recursive: true, force: true });
+    symlinkSync(target, path, 'junction');
+  };
+
+  it.each([
+    ['an entry in a scanned folder', 'app/database/seeders/Shared'],
+    ['a scanned folder itself', 'app/models'],
+    ['a parent of the scanned folders', 'app'],
+  ])('is not reused once %s resolves outside the project', (_, linkPath) => {
+    const dir = mkdtempSync(join(tmp, 'moved link '));
+    const outside = mkdtempSync(join(tmp, 'moved-outside-'));
+    write(dir, 'shared/Thing.ts');
+    write(outside, 'Thing.ts');
+    if (linkPath !== 'app') write(dir, 'app/database/seeders/DatabaseSeeder.ts');
+    else write(dir, 'shared/models/User.ts');
+    if (linkPath === 'app') write(outside, 'models/User.ts');
+    try {
+      symlinkSync(join(dir, 'shared'), join(dir, linkPath), 'junction');
+    } catch {
+      return;
+    }
+    const scan = scanManifest(dir);
+    expect(isManifestScanUnchanged(scan)).toBe(true);
+    retarget(join(dir, linkPath), outside);
+    expect(isManifestScanUnchanged(scan)).toBe(false);
   });
 });
 

@@ -1,5 +1,4 @@
-import { __laratype_deps } from "virtual:laratype/di";
-import { Container, assertEqual } from 'virtual:laratype/di';
+import { __laratype_deps } from "virtual:laratype/di";import { Container, assertEqual } from 'virtual:laratype/di';
 import { UserRepo } from './repo.js';
 
 class Logger {}
@@ -9,13 +8,11 @@ export class UserService {
   get repoRef() {
     return this.repo;
   }
-}
-__laratype_deps(UserService, [() => UserRepo, () => Logger], { params: ["repo","logger"] });
+};__laratype_deps(UserService, [() => UserRepo, () => Logger], { params: ["repo","logger"] });
 
 class NoArgs {
   constructor() {}
-}
-__laratype_deps(NoArgs, [], { params: [] });
+};__laratype_deps(NoArgs, [], { params: [] });
 
 const c = new Container();
 const svc = c.resolve<UserService>(UserService);

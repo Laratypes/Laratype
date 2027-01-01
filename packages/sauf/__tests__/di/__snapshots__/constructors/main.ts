@@ -1,5 +1,4 @@
-import { __laratype_deps } from "virtual:laratype/di";
-import { Container, getDeps, hasOwnDeps, assertEqual } from 'virtual:laratype/di';
+import { __laratype_deps } from "virtual:laratype/di";import { Container, getDeps, hasOwnDeps, assertEqual } from 'virtual:laratype/di';
 
 class Clock {}
 
@@ -7,13 +6,11 @@ export class Overloads {
   constructor(clock: Clock);
   constructor(clock: Clock, label: string);
   constructor(public clock: Clock, public label?: string) {}
-}
-__laratype_deps(Overloads, [() => Clock, { unresolved: "string", index: 1 }], { params: ["clock","label"], optional: [1] });
+};__laratype_deps(Overloads, [() => Clock, { unresolved: "string", index: 1 }], { params: ["clock","label"], optional: [1] });
 
 export abstract class Base {
   constructor(public clock: Clock) {}
-}
-__laratype_deps(Base, [() => Clock], { params: ["clock"], abstract: true });
+};__laratype_deps(Base, [() => Clock], { params: ["clock"], abstract: true });
 export class FromAbstract extends Base {}
 
 export class Params {
@@ -22,8 +19,7 @@ export class Params {
     this.rest = rest;
     void tag;
   }
-}
-__laratype_deps(Params, [() => Clock, { unresolved: "number", index: 1 }, { unresolved: "{ tag?: string }", index: 2 }], { params: ["clock","count","#2"], optional: [0,1,2] });
+};__laratype_deps(Params, [() => Clock, { unresolved: "number", index: 1 }, { unresolved: "{ tag?: string }", index: 2 }], { params: ["clock","count","#2"], optional: [0,1,2] });
 
 export class PassThrough extends Params {
   constructor(...args: any[]) {

@@ -2,6 +2,7 @@ import type { RedirectStatusCode, StatusCode } from "hono/utils/http-status";
 import type ResponseInterface from "../contracts/Response"
 import { GeneralTypesEnum } from "@laratype/support";
 import JsonResource from "../resource/json/JsonResource";
+import { FRAMEWORK_RESPONSE } from "./isResponse";
 
 /**
  * A value with a JSON shape: an array (a subclass too), or an object whose prototype is `Object.prototype` or `null`
@@ -136,3 +137,6 @@ export class ResponseSerialization {
     return GeneralTypesEnum.NOTHING
   }
 }
+
+// On the prototype, not a field: an own key would be copied or serialized with the response
+Object.defineProperty(Response.prototype, FRAMEWORK_RESPONSE, { value: true });

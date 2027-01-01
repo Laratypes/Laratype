@@ -1,5 +1,4 @@
-import { __laratype_deps } from "virtual:laratype/di";
-import { Container, Inject, assertEqual, assertThrows } from 'virtual:laratype/di';
+import { __laratype_deps } from "virtual:laratype/di";import { Container, Inject, assertEqual, assertThrows } from 'virtual:laratype/di';
 
 interface ILogger {
   log(m: string): string;
@@ -15,13 +14,11 @@ const InjectLogger = () => Inject(LOGGER);
 
 export class UsesWrapperOnInterface {
   constructor(@InjectLogger() public logger: ILogger) {}
-}
-__laratype_deps(UsesWrapperOnInterface, [{ unresolved: "ILogger", index: 0 }], { params: ["logger"] });
+};__laratype_deps(UsesWrapperOnInterface, [{ unresolved: "ILogger", index: 0 }], { params: ["logger"] });
 
 export class UsesWrapperOnClass {
   constructor(@InjectLogger() public logger: ConsoleLogger) {}
-}
-__laratype_deps(UsesWrapperOnClass, [() => ConsoleLogger], { params: ["logger"] });
+};__laratype_deps(UsesWrapperOnClass, [() => ConsoleLogger], { params: ["logger"] });
 
 const c = new Container().bind(LOGGER, { log: (m: string) => `bound:${m}` });
 assertEqual(

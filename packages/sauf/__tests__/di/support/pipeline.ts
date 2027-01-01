@@ -9,7 +9,7 @@ import { DI_VIRTUAL_ID, transformDi, type DiTransformOptions } from '../../../sr
 const here = fileURLToPath(new URL('.', import.meta.url));
 export const fixturesDir = join(here, '../fixtures');
 
-/** Same options as the `RollupPluginSwc` call in `packages/sauf/src/bin/warmup.ts`. */
+/** Same options as the `RollupPluginSwc` call in `packages/sauf/src/plugins.ts`. */
 export const warmupSwcOptions = (decoratorMetadata = true): Options => ({
   sourceMaps: true,
   module: {

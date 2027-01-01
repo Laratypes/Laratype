@@ -109,8 +109,14 @@ export default class LaratypeDevCommand extends Command {
       await previous?.close().catch(() => {});
       throw error;
     }
-    await previous?.close();
-    
+    try {
+      await previous?.close();
+    } catch (error) {
+      // The dev server is up: close it (its watcher first, so nothing restarts) and take the started app down
+      await this.runner.close().catch((closeError) => Console.error(closeError));
+      await this.server?.stop().catch((downError) => Console.error(downError));
+      throw error;
+    }
   }
 
   protected async appStart(vite: ViteDevServer): Promise<{ app: Hono, down: () => void }> {

@@ -15,6 +15,9 @@
  * A type imported from an optional peer (`optionalPeers`) is never a thunk: the dist must not import a package the
  * consumer may not have installed, so its slot is unresolved and the runtime diagnostic applies (#328).
  *
+ * The transform adds no line break of its own: only an `@Inject(token)` expression or a qualified type name written
+ * over several lines is copied with its breaks.
+ *
  * Ported from the S3 spike (#86, `spikes/v1/s3-di`).
  */
 import { parseSync, visitorKeys } from 'oxc-parser';
@@ -450,8 +453,8 @@ export function transformDi(code: string, id: string, options: DiTransformOption
         name = defaultClassName;
         s.appendLeft(classKeywordEnd(cls), ` ${name}`);
       }
-      // After the class, so it runs after SWC's `X = _ts_decorate([...], X)` and registers the final binding.
-      s.appendLeft(cls.end, `\n${helper}(${name}, ${args});`);
+      // After the class (on its closing line), so it runs after SWC's `X = _ts_decorate([...], X)` and registers the final binding.
+      s.appendLeft(cls.end, `;${helper}(${name}, ${args});`);
       return;
     }
     const name = cls.id ? undefined : inferredName(cls);
@@ -552,8 +555,11 @@ export function transformDi(code: string, id: string, options: DiTransformOption
   if (emitted === 0) return null;
 
   // Before the first non-directive statement: keeps a hashbang, directives and leading pragma comments in place.
-  const first = program.body.find((stmt: AstNode) => !stmt.directive);
-  s.prependLeft(first?.start ?? 0, `import { ${helper === DI_HELPER ? helper : `${DI_HELPER} as ${helper}`} } from ${JSON.stringify(helperId)};\n`);
+  // A decorator may start before its statement does (`@dec export class A`): the import goes before it too.
+  const first: AstNode = program.body.find((stmt: AstNode) => !stmt.directive);
+  const decorators: AstNode[] = [...(first?.decorators ?? []), ...(first?.declaration?.decorators ?? [])];
+  const at = Math.min(first?.start ?? 0, ...decorators.map((decorator) => decorator.start));
+  s.prependLeft(at, `import { ${helper === DI_HELPER ? helper : `${DI_HELPER} as ${helper}`} } from ${JSON.stringify(helperId)};`);
 
   return {
     code: s.toString(),

@@ -1,5 +1,4 @@
-import { __laratype_deps as __laratype_deps_1 } from "virtual:laratype/di";
-import { __laratype_deps, getDeps, hasOwnDeps, assertEqual } from 'virtual:laratype/di';
+import { __laratype_deps as __laratype_deps_1 } from "virtual:laratype/di";import { __laratype_deps, getDeps, hasOwnDeps, assertEqual } from 'virtual:laratype/di';
 
 // The D2 runtime shape the transform targets: a hidden, configurable own property, own entry before parent.
 const KEY = Symbol.for('laratype.di.deps');
@@ -8,8 +7,7 @@ class Dep {}
 
 export class Parent {
   constructor(public dep: Dep) {}
-}
-__laratype_deps_1(Parent, [() => Dep], { params: ["dep"] });
+};__laratype_deps_1(Parent, [() => Dep], { params: ["dep"] });
 export class Child extends Parent {}
 
 const own = Object.getOwnPropertyDescriptor(Parent, KEY)!;

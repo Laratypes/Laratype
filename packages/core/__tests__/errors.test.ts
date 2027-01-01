@@ -151,13 +151,13 @@ describe('no dependency metadata: more requesters', () => {
 describe('no dependency metadata: hint wording', () => {
   it('in production names the factory, not the plugin', () => {
     vi.stubGlobal('__PROD__', true)
-    expect(messageOf(() => new Container().make(Notifier))).toMatchInlineSnapshot(`"Cannot autowire Notifier: its constructor takes 2 param(s) but no dependency metadata was found. Fix: bind it with a factory in a service provider \`register()\` of the app container; a production \`sauf build\` does not run the laratype:di plugin yet, so it cannot add the metadata."`)
+    expect(messageOf(() => new Container().make(Notifier))).toMatchInlineSnapshot(`"Cannot autowire Notifier: its constructor takes 2 param(s) but no dependency metadata was found. Fix: bind it with a factory in a service provider \`register()\` of the app container; \`sauf build\` adds the metadata to app classes only, after \`tsc\`."`)
   })
 
   it('in production via NODE_ENV when __PROD__ is unset', () => {
     vi.stubGlobal('__PROD__', undefined)
     vi.stubEnv('NODE_ENV', 'production')
-    expect(messageOf(() => new Container().make(Notifier))).toMatchInlineSnapshot(`"Cannot autowire Notifier: its constructor takes 2 param(s) but no dependency metadata was found. Fix: bind it with a factory in a service provider \`register()\` of the app container; a production \`sauf build\` does not run the laratype:di plugin yet, so it cannot add the metadata."`)
+    expect(messageOf(() => new Container().make(Notifier))).toMatchInlineSnapshot(`"Cannot autowire Notifier: its constructor takes 2 param(s) but no dependency metadata was found. Fix: bind it with a factory in a service provider \`register()\` of the app container; \`sauf build\` adds the metadata to app classes only, after \`tsc\`."`)
   })
 
   it('in dev names the factory first and keeps the plugin hint for app code', () => {
