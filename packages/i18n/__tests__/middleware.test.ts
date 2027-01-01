@@ -259,7 +259,7 @@ describe("Translator.setLocale()", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       // A 0.5 route run inside ContextApi.run but not through RequestKernel: no request container to hold the locale
-      await ContextApi.run({ request: {} as Request, modelBindings: {} }, () => {
+      await ContextApi.run({ request: {} as Request, user: undefined, modelBindings: {} }, () => {
         setLocale("vi");
         setLocale("ru");
       });
@@ -275,7 +275,7 @@ describe("Translator.setLocale()", () => {
     const app = setup();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
-      await ContextApi.run({ request: {} as Request, modelBindings: {} }, () => {
+      await ContextApi.run({ request: {} as Request, user: undefined, modelBindings: {} }, () => {
         setLocale("vi");
       });
       await inScope(app, undefined, async () => {
