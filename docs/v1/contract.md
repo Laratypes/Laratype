@@ -334,7 +334,7 @@ export const validateSync: <S extends StandardSchemaV1>(schema: S, value: unknow
 [`examples/contract/validate.ts`](./examples/contract/validate.ts).
 
 ### Non-goals
-- No FormRequest, messages or async DB rules here. That is H10 [#137](https://github.com/Laratypes/Laratype/issues/137) in `@laratype/validation`.
+- No FormRequest, messages or async DB rules here. Those are `FormRequest` in `@laratype/validation` ([validation.md › FormRequest v2](./validation.md#formrequest-v2), H10 [#137](https://github.com/Laratypes/Laratype/issues/137)).
 - No pipeline wiring here. H3 [#106](https://github.com/Laratypes/Laratype/issues/106) calls `validate()` on the query and the body ([validation.md › Pipeline validation and 422](./validation.md#pipeline-validation-and-422)).
 
 ### Open questions

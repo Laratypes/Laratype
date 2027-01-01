@@ -8,13 +8,13 @@ last-verified: 2026-10-12
 
 # Validation
 
-v1 validates requests against the contract's Standard Schema slots: query and body (a headers schema is not enforced yet). The schema-agnostic primitive lives in `@laratype/contract`. Running it in the request pipeline belongs to `@laratype/http` (H3), and Laravel-style request classes belong to `@laratype/validation` (H10). `@laratype/validation` on master is still the 0.5 package.
+v1 validates requests against the contract's Standard Schema slots: query and body (a headers schema is not enforced yet). The schema-agnostic primitive lives in `@laratype/contract`. Running it in the request pipeline belongs to `@laratype/http` (H3), and Laravel-style request classes belong to `@laratype/validation` (H10). `@laratype/validation` keeps the 0.5 API next to `FormRequest`.
 
 | Section | Status |
 |---|---|
 | [Standard Schema adapter](#standard-schema-adapter) | merged @ 883a8e2 |
 | [Pipeline validation and 422](#pipeline-validation-and-422) | proposed: PR [#345](https://github.com/Laratypes/Laratype/pull/345) @ e54cb4d |
-| [FormRequest v2](#formrequest-v2) | planned → #137 |
+| [FormRequest v2](#formrequest-v2) | proposed: #137 @ e5bbe291 |
 
 ---
 
@@ -101,15 +101,124 @@ Runtime tests: [`packages/http/__tests__/request/pipeline.test.ts`](../../packag
 ## FormRequest v2
 
 ### Status
-planned → [#137](https://github.com/Laratypes/Laratype/issues/137) (H10, M3).
+proposed: [#137](https://github.com/Laratypes/Laratype/issues/137) (H10, M3) @ e5bbe291.
 
-### Design (non-binding)
-- **Base class (#137):** `FormRequest<typeof users.store>`, with `messages()`. Message keys are inferred from the schema.
-- **No `authorize()`:** a 403 only comes from the `authorize` capability and its policy ([http.md › Authorization from the contract](./http.md#authorization-from-the-contract)).
-- **Async rules:** for example a unique email, run as async refinements.
-- **i18n:** messages through `@laratype/i18n` ([#167](https://github.com/Laratypes/Laratype/issues/167)).
-- **Rules:** the rules default to the contract's body schema. FormRequest only **adds** messages and async rules, and never redefines the schema.
-- **Pipeline position:** it runs with validation, after the policies (see [http.md › Request pipeline](./http.md#request-pipeline)).
+### Public API
+[`packages/validation/src/form-request/FormRequest.ts`](../../packages/validation/src/form-request/FormRequest.ts) · [`packages/http/src/request/formRequest.ts`](../../packages/http/src/request/formRequest.ts) · [`packages/http/src/routing/api/types.ts`](../../packages/http/src/routing/api/types.ts)
+
+```ts
+// @laratype/validation
+class FormRequest<E extends AnyEndpoint = AnyEndpoint> {
+  declare readonly authorize?: never;
+  declare readonly rules?: never;
+  messages?(): FormRequestMessages<E>;
+  asyncRules?(): FormRequestRules<E>;
+}
+
+// A message per dot path of the body schema's input type, "*" for an array index
+type FormRequestMessages<E> = { readonly [path]?: string };
+
+// A rule per dot path of the body schema's output type, without "*"
+type FormRequestRules<E> = {
+  readonly [path]?: (value: /* output at the path */, body: /* the output body, read-only */) =>
+    string | undefined | Promise<string | undefined>;
+};
+
+// @laratype/http, on the builder of an endpoints callback
+r.request(StoreUserRequest);
+```
+
+A class is mounted on one endpoint, next to its other options. The handler does not change: it gets the validated body in `ctx`, typed by the contract.
+
+```ts
+r.contract(users, UserController, { endpoints: { store: (r) => r.request(StoreUserRequest) } })
+```
+
+Annotate `messages()` and `asyncRules()` with `FormRequestMessages<E>` and `FormRequestRules<E>`: TypeScript gives an overriding method no parameter types from its base class, and the annotation checks the keys in the class itself. Without it, an unknown key is still a type error at `r.request()`.
+
+### Invariants
+- **One class per endpoint**, and `FormRequest<E>` fits only the endpoint `E`: another endpoint, an endpoint without a body schema and an unknown key of `messages()` or `asyncRules()` are type errors at `r.request()`. The type check does not replace the boot check.
+- **Boot check:** the value is a class that extends `FormRequest`, recognized by a brand, so it also works with two copies of the package. The endpoint has a body schema. The class has no `authorize()` (a 403 only comes from the contract's `.authorize()` and its policy, [http.md › Authorization from the contract](./http.md#authorization-from-the-contract)) and no `rules()` (the rules are the contract's body schema; a class only adds messages and async rules). An inherited one counts. The boot check creates no instance; a class field with one of those two names exists only on the instance and is a 500 on the request.
+- **Instance:** resolved from the request's container for each request, as a controller, with constructor injection. It is created in the request step, after the policies. Keep no request data on the instance: a class bound as a singleton serves overlapping requests.
+- **Order:** auth, route middleware, model binding, policies, then the query and body schemas, then the async rules, then the interceptors and the handler. The rules run only when the query **and** the body passed their schemas.
+- **`messages()`** is called once per request, only when the body schema refused the input, inside the request context, so `trans()` and `validationMessage()` use the request's locale. A message replaces every schema message at its path. It applies to body issues only: a query issue at the same path keeps its own message. `*` matches an array index, never a record key. The most specific key wins: segment by segment from the left, an exact index before `*`.
+- **No rule names:** Standard Schema issues carry no rule code, so nothing maps an issue to a rule of `lang/<locale>/validation.ts`. Name it yourself: `validationMessage("email", { attribute: "email" })`.
+- **Own keys of a plain object:** `messages()` and `asyncRules()` return one. Each value of `messages()` is a string, each value of `asyncRules()` a function; leave a key out instead of setting it to `undefined`. The methods are not `async`. A rule key with `*` is refused.
+- **`asyncRules()`** run one after the other in the order of the object's keys (JavaScript lists whole-number keys first), and all of them run, so the client gets every message. A rule gets the value at its path in the validated output, and the whole body. Every value is read before the first rule runs. A rule whose path has no value, or the value `undefined`, is skipped; `null` is a value. A path is walked through own data properties: a member of `Object.prototype` is absent, and a value that only a getter or a prototype gives is a 500.
+- **The body is read-only:** a rule must not change it. The framework neither freezes nor copies it, and the handler's `ctx.body` is the object the schema returned.
+- **A rule returns** a message, or `undefined` for a valid value. Any other value, an `Error` included, is a 500.
+- **422:** the same `errors.validation` body and status as the schema's own, in one bag, under the rule's key.
+- **A message never quotes the body.** The submitted value and the validated value at the rule's path are cut from a rule's message, as for a schema message ([Pipeline validation and 422](#pipeline-validation-and-422)); a message that nothing is left of, or whose value is too large to search, becomes `Invalid value`.
+- **Failures are a 500:** whatever the constructor, `messages()`, `asyncRules()` or a rule throws, an exception that carries its own status included, ends as the generic 500 with a log entry. It is never a 422 and never a pass.
+- **Unchanged:** the client type and the manifest (the 422 already comes from the body schema), and 0.5 routes with their `Request` classes.
+
+Limits:
+
+- A rule that forgets its `return`, or does not await its own promise, counts as valid. A rule is not an access check.
+- A unique check is a hint for the user, not a guarantee: two requests can pass it together. Keep a unique index on the column and answer its conflict, as [`RegisterController`](../../examples/basic/app/http/controllers/RegisterController.ts) does.
+- A rule that says a value is taken tells the caller that it exists. On a public endpoint, use `.throttle()` and a neutral message where that matters.
+- A rule that calls another service needs its own timeout.
+- The rules run before the interceptors, so a repeated request with an idempotency interceptor can get a 422 instead of the stored answer.
+
+### Diagnostics
+Type errors at `r.request()`:
+
+- `r.request(): the endpoint has no body schema`
+- `r.request(): the class is not the FormRequest of this endpoint`
+- `r.request(): messages() has a key that is not a path of the body`
+- `r.request(): asyncRules() has a key that is not a path of the body`
+- `r.request(): not a FormRequest class`
+
+Boot, with the route name first:
+
+- `r.request() needs a class that extends FormRequest from @laratype/validation, got <value>`
+- `r.request(<Class>) needs an endpoint with a body schema (.body())`
+- `<Class> declares authorize(), which a FormRequest does not have. Fix: use the contract's .authorize() and a policy.`
+- `<Class> declares rules(), which a FormRequest does not have. Fix: the contract's body schema is the rules; add async checks in asyncRules().`
+- `endpoints.<key> called r.request() twice: one FormRequest per endpoint`
+
+And, without a route name: `r.request() belongs to an endpoints callback: ...` for a call on the route builder.
+
+Request time, each the generic 500 with the class, the key and the type of a wrong value in the log, never the value:
+
+- `FormRequest <Class>: the constructor failed` (and `messages()`, `asyncRules()`, `the rule of "<key>"`), with the thrown value as the cause.
+- `<Class>.messages() must return a plain object, got <type>` (same for `asyncRules()`), `has a symbol key`, `the value of "<key>" must be a string` or `a function`.
+- `<Class>.asyncRules(): the key "<key>" has a "*", which a rule key cannot have`
+- `<Class>: the rule of "<key>" must return a message or undefined, got <type>`
+
+### Example
+```ts
+import { FormRequest } from "@laratype/validation";
+import type { FormRequestMessages, FormRequestRules } from "@laratype/validation";
+import { trans } from "@laratype/i18n";
+import type users from "../../api/users";
+import UserRepository from "../../repositories/UserRepository";
+
+export default class StoreUserRequest extends FormRequest<typeof users.store> {
+
+  constructor(private readonly users: UserRepository) { super() }
+
+  messages(): FormRequestMessages<typeof users.store> {
+    return { email: trans("validation.email_invalid"), "tags.*": "Each tag is a short word." };
+  }
+
+  asyncRules(): FormRequestRules<typeof users.store> {
+    return {
+      email: async (value) => (await this.users.taken(value)) ? trans("users.email_taken") : undefined,
+    };
+  }
+}
+```
+
+A running one: [`examples/basic/app/http/requests/RegisterRequest.ts`](../../examples/basic/app/http/requests/RegisterRequest.ts). `sauf make:request <Name>` writes the class ([cli.md › Generators](./cli.md#make-generators)).
+
+### Non-goals
+- No `authorize()` and no `rules()`.
+- No handler parameter of the class type: `r.request()` is the only way to mount it.
+- No schema for the query or the params, and no `*` in a rule key.
+
+### Open questions
+- None recorded.
 
 ### Acceptance
 [#137 Done when](https://github.com/Laratypes/Laratype/issues/137)
