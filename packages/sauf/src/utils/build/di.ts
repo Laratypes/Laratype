@@ -83,6 +83,25 @@ const isNamespaceImportAlias = (ts: typeof TS, alias: TS.Symbol) =>
   (alias.declarations ?? []).some(
     (declaration) => ts.isImportEqualsDeclaration(declaration) && ts.isModuleBlock(declaration.parent));
 
+/**
+ * Whether a slot body (`Dep`, `ns.Dep`), whose first name is `alias`, refers to a class. Every alias on the way is
+ * followed, so an alias of an interface, a type alias or an enum does not count.
+ */
+const refersToClass = (ts: typeof TS, checker: TS.TypeChecker, body: TS.Node, alias: TS.Symbol) => {
+  const follow = (symbol: TS.Symbol) => (symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol);
+  const members: TS.__String[] = [];
+  for (let node = body; ts.isPropertyAccessExpression(node); node = node.expression) {
+    members.unshift(ts.escapeLeadingUnderscores(node.name.text));
+  }
+  let symbol: TS.Symbol | undefined = follow(alias);
+  for (const member of members) {
+    const found: TS.Symbol | undefined = symbol.exports?.get(member);
+    if (!found) return false;
+    symbol = follow(found);
+  }
+  return !!(symbol.flags & ts.SymbolFlags.Class);
+};
+
 /** The slots of `sourceFile` that start at an import of the source. */
 const importedSlots = (ts: typeof TS, checker: TS.TypeChecker, sourceFile: TS.SourceFile) => {
   /** The first identifier of a slot body (`Dep`, `ns` of `ns.Dep`) that names an import. */
@@ -96,9 +115,9 @@ const importedSlots = (ts: typeof TS, checker: TS.TypeChecker, sourceFile: TS.So
     // The innermost declaration in scope: a local class of the same name is not an alias
     const symbol = checker.resolveName(root.text, root, ts.SymbolFlags.Value | ts.SymbolFlags.Alias, false);
     if (!symbol || !(symbol.flags & ts.SymbolFlags.Alias)) continue;
-    if (isNamespaceImportAlias(ts, symbol)) {
+    if (isNamespaceImportAlias(ts, symbol) && refersToClass(ts, checker, body, symbol)) {
       throw new Error(
-        `sauf build: ${sourceFile.fileName}: a constructor parameter cannot be typed by \`${root.text}\`, an import alias inside a namespace. Fix: use the class itself as the type, or @Inject(token) with it`,
+        `sauf build: ${sourceFile.fileName}: a constructor parameter refers to \`${root.text}\`, an import alias inside a namespace. Fix: name the class itself, not the alias, as the type or in @Inject`,
       );
     }
     imported.set(root, root.text);

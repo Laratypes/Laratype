@@ -46,6 +46,12 @@ const app = {
     'import Svc from "./Svc";\nexport default class Controller {\n  constructor(readonly svc: Svc) {}\n}\n',
 };
 
+const build = async (dir: string) => {
+  runTsc(dir);
+  await runSaufBuild(dir);
+  return readDist(dir);
+};
+
 const roots: string[] = [];
 const project = (files: Record<string, string> = app, options: Record<string, unknown> = {}) => {
   const dir = makeRoot('di-safety');
@@ -119,18 +125,47 @@ describe('sauf build: the manifest is written last', () => {
 });
 
 describe('sauf build: an import alias inside a namespace', () => {
+  const outer =
+    'namespace Outer {\n  export class Dep {}\n  export interface Shape { a: string }\n  export type Id = string;\n' +
+    '  export enum Color { Red }\n}\nclass Other {}\n';
+  const source = (alias: string, classes: string) =>
+    `${outer}function Inject(_: unknown): any { return () => {}; }\nnamespace Inner {\n  ${alias}\n${classes}\n}\nexport default Inner;\n`;
+
   it.each([
-    ['its name', 'import Dep = Outer.Dep;', 'Dep'],
-    ['a member of it', 'import ns = Outer;', 'ns.Dep'],
-  ])('fails the build when a constructor parameter is typed by %s', async (_, alias, type) => {
-    const dir = project({
-      'app/services/Spaced.ts':
-        `namespace Outer { export class Dep {} }\nnamespace Inner {\n  ${alias}\n  export class Spaced { constructor(readonly dep: ${type}) {} }\n}\nexport default Inner.Spaced;\n`,
-    });
+    ['its name', 'import Dep = Outer.Dep;', 'readonly dep: Dep', 'Dep'],
+    ['a member of it', 'import ns = Outer;', 'readonly dep: ns.Dep', 'ns'],
+    ['an alias made through another alias', 'import ns = Outer;\n  import Dep = ns.Dep;', 'readonly dep: Dep', 'Dep'],
+    ['a token in @Inject', 'import A = Outer.Dep;', '@Inject(A) readonly dep: unknown', 'A'],
+  ])('fails the build when a constructor parameter refers to a class by %s', async (_, alias, param, name) => {
+    const dir = project({ 'app/services/Spaced.ts': source(alias, `  export class Spaced { constructor(${param}) {} }`) });
     runTsc(dir);
     await expect(runSaufBuild(dir)).rejects.toThrow(
-      new RegExp(`Spaced\\.ts: a constructor parameter cannot be typed by \`${type.split('.')[0]}\`, an import alias inside a namespace`),
+      new RegExp(
+        `Spaced\\.ts: a constructor parameter refers to \`${name}\`, an import alias inside a namespace\\. ` +
+        'Fix: name the class itself, not the alias, as the type or in @Inject',
+      ),
     );
     expect(existsSync(join(dir, 'dist/app.manifest.js'))).toBe(false);
+  });
+
+  it.each([
+    ['an interface', 'import Id = Outer.Shape;', 'Id', 'void 0'],
+    ['a type alias', 'import Id = Outer.Id;', 'Id', 'void 0'],
+    ['an enum', 'import Id = Outer.Color;', 'Id', 'void 0'],
+    ['an interface, through a namespace alias', 'import ns = Outer;', 'ns.Shape', '(void 0).Shape'],
+  ])('builds a class whose parameter is typed by %s', async (_, alias, type, slot) => {
+    const dir = project({
+      'app/services/Spaced.ts': source(alias, [
+        `  export class Alone { constructor(readonly id: ${type}) {} }`,
+        `  export class Mixed { constructor(readonly other: Other, readonly id: ${type}) {} }`,
+        `  export class Err extends Error { constructor(id: ${type}) { super(String(id)); } }`,
+      ].join('\n')),
+    });
+    const dist = await build(dir);
+    const out = dist['dist/app/services/Spaced.js']!;
+    expect(out).toContain(`__laratype_deps(Alone, [() => ${slot}]`);
+    expect(out).toContain(`__laratype_deps(Mixed, [() => Other, () => ${slot}]`);
+    expect(out).toContain(`__laratype_deps(Err, [() => ${slot}]`);
+    expect(dist['dist/app.manifest.js']).toBeDefined();
   });
 });
