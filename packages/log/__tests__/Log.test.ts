@@ -21,11 +21,12 @@ type Channel = LaratypeConfig.Logging.CHANNEL
 
 /** A LogManager whose `single` channel is `logger`, so a test never creates the log file. */
 const managerWith = (logger: Logger): LogManager =>
+  // `as unknown as LogManager` here and below: Manager types its factories with `this`, so a subclass is not assignable to its base
   new (class extends LogManager {
     protected override createDriver(name: Channel): Logger {
       return name === 'single' ? logger : super.createDriver(name)
     }
-  })()
+  })() as unknown as LogManager
 
 /** The value a throwing call threw: DriverNotImplement throws a plain object, not an Error. */
 const caught = (fn: () => unknown): unknown => {
@@ -42,7 +43,7 @@ describe('Log facade', () => {
 
   it('works detached from the class', () => {
     const memory = new MemoryLog()
-    const restore = Log.fake(memory)
+    const restore = Log.fake(memory as unknown as LogManager)
     const info = Log.info
     info('detached')
     expect(memory.lines).toEqual(['info: detached'])
@@ -53,7 +54,7 @@ describe('Log facade', () => {
     const app = new Container()
     Facade.setFacadeApplication(app)
     const memory = new MemoryLog()
-    const restore = app.swap(LogManager, memory)
+    const restore = app.swap(LogManager, memory as unknown as LogManager)
     Log.info('hello')
     Log.error('boom')
     expect(memory.lines).toEqual(['info: hello', 'error: boom'])
@@ -63,7 +64,7 @@ describe('Log facade', () => {
 
   it('Log.fake() replaces the implementation', () => {
     const memory = new MemoryLog()
-    const restore = Log.fake(memory)
+    const restore = Log.fake(memory as unknown as LogManager)
     Log.info('faked')
     expect(memory.lines).toEqual(['info: faked'])
     restore()
