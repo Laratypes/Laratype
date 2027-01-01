@@ -255,8 +255,8 @@ export default class LaratypeBuildCommand extends Command {
 
     const rootInfo = await getRootPackageInfo();
 
-    // The old manifest is removed first and the new one written last: a build that stops anywhere leaves none, so the
-    // app does not start on a half-done dist
+    // The new manifest is written last: once the old one is removed here, a build that stops leaves none, so the app
+    // does not start on a half-done dist
     const manifestFile = getProjectPath(`dist/${MANIFEST_FILE}`, false);
     rmSync(manifestFile, { force: true });
     const ts = await loadBuildTypeScript();
