@@ -9,7 +9,7 @@ import { ControllerMethodHttpStatusCode } from "../request/Request";
 import { BODY_HEADERS, REDIRECT_HEADERS, isBodyHeader, isRedirectHeader } from "./bodyHeaders";
 import { isBodylessResponse } from "./bodyless";
 import {
-  cancelResponseBody, isBodyStreamPassedOn, isNativeResponse, isResponseBodyUsed, isStreamSendable, markBodyStreamPassedOn, nativeResponseStatus,
+  cancelReplacedBody, cancelResponseBody, cancelStream, isBodyStreamPassedOn, isNativeResponse, isResponseBodyUsed, isStreamSendable, markBodyStreamPassedOn, nativeResponseStatus,
   nativeResponseStatusText, nativeResponseUrl,
   readResponseCache,
 } from "./nativeResponse";
@@ -314,7 +314,7 @@ const resolveNativeResponse = (ctx: Context, response: globalThis.Response, rout
     headers,
   });
   if (status >= 500) {
-    returnedAnswers.set(ctx, { status, statusText: nativeResponseStatusText(response, cache), headers: new Headers(headers), body });
+    returnedAnswers.set(ctx, { status, statusText: nativeResponseStatusText(response, cache) ?? "", headers: new Headers(headers), body });
   }
   return sent;
 };
@@ -348,7 +348,7 @@ const keepErrorAnswer = (c: Context, response: globalThis.Response) => {
 
 /**
  * The answer in `c.res` without its body and without the headers that describe it, for one that was read or locked.
- * The statusText of an untouched answer comes from `returned`, since a locked body can't be copied to read it
+ * It keeps its own statusText; the returned 5xx's stands in only for one of the same status that cannot be read
  */
 const dropUnsendableBody = (c: Context, returned: ReturnedAnswer) => {
   const current = c.res;
@@ -357,7 +357,7 @@ const dropUnsendableBody = (c: Context, returned: ReturnedAnswer) => {
     headers.delete(name);
   }
   const { status } = current;
-  const statusText = status === returned.status ? returned.statusText : nativeResponseStatusText(current);
+  const statusText = nativeResponseStatusText(current) ?? (status === returned.status ? returned.statusText : "");
   c.res = undefined;
   c.res = new globalThis.Response(null, { status, statusText, headers });
 };
@@ -373,7 +373,7 @@ const finishReturnedAnswer = (c: Context, returned: ReturnedAnswer) => {
   }
   else {
     const replaced = c.res;
-    const sendable = isStreamSendable(body);
+    let sendable = isStreamSendable(body);
     // The merge Hono's `res` setter would make: the replacing answer's headers but its Content-Type, and both cookies
     const merged = new Headers(headers);
     for (const [name, value] of replaced.headers) {
@@ -393,12 +393,23 @@ const finishReturnedAnswer = (c: Context, returned: ReturnedAnswer) => {
       if (value === null) merged.delete(name);
       else merged.set(name, value);
     }
+    const build = (sent: BodyInit | null) => new globalThis.Response(sent, { status, statusText, headers: merged });
+    let answer: globalThis.Response;
+    try {
+      answer = build(sendable ? body as BodyInit | null : null);
+    }
+    catch {
+      // Bun refuses a stream that was read, even once its reader is released and it shows neither locked nor disturbed
+      sendable = false;
+      for (const name of BODY_HEADERS) merged.delete(name);
+      cancelStream(body);
+      answer = build(null);
+    }
     // Cleared first: over an existing response the setter rebuilds the new one as a real Response, and a stream that
     // fails at once must stay on the lightweight one to reach the client as a failed transfer
     c.res = undefined;
-    c.res = new globalThis.Response(sendable ? body as BodyInit | null : null, { status, statusText, headers: merged });
-    // A stream already passed on, this 5xx's own included, is left to the response that sends it
-    cancelResponseBody(replaced);
+    c.res = answer;
+    cancelReplacedBody(replaced, sendable ? body : null);
   }
   scrubErrorHeaders(c.res.headers, NATIVE_ERROR_HEADERS);
 };
@@ -439,11 +450,12 @@ const installErrorScrub = (app: Hono) => {
         if (answer && !isFailureStatus(c.res.status)) {
           const replaced = c.res;
           const cookies = answer.headers.getSetCookie();
+          const carried = answer.body;
           c.res = answer;
           for (const cookie of cookies) {
             if (!c.res.headers.getSetCookie().includes(cookie)) c.res.headers.append("Set-Cookie", cookie);
           }
-          cancelResponseBody(replaced);
+          cancelReplacedBody(replaced, carried);
         }
         else {
           cancelBody(answer?.body);

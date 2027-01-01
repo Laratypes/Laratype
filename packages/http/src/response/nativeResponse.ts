@@ -109,15 +109,15 @@ export const nativeResponseStatus = (response: Response, cache = readResponseCac
   cache ? cache[0] : response.status;
 
 /**
- * The statusText of a native or lightweight Response, or an empty string when it cannot be read. A cached lightweight
+ * The statusText of a native or lightweight Response, or `undefined` when it cannot be read. A cached lightweight
  * Response keeps it in its private init, so it is read through a bodyless copy: reading it on the Response itself would
  * materialize it.
  */
-export const nativeResponseStatusText = (response: Response, cache = readResponseCache(response)): string => {
+export const nativeResponseStatusText = (response: Response, cache = readResponseCache(response)): string | undefined => {
   try {
     return (cache ? new globalThis.Response(null, response) : response).statusText;
   } catch {
-    return "";
+    return undefined;
   }
 };
 
@@ -187,16 +187,10 @@ export const isResponseBodyUsed = (response: Response, cache = readResponseCache
   }
 };
 
-/**
- * Releases the body of a Response that is not sent (refused, or a bodyless status): a stream or upstream fetch is
- * cancelled. A stream another response is sending is left alone. Nothing here throws: a body that cannot be read or
- * cancelled (locked, already read, a throwing getter) never replaces the caller's own diagnostic.
- */
-export const cancelResponseBody = (response: Response): void => {
+/** Cancels a value with a `cancel()` method, a stream; a failed cancel, a locked stream's included, is ignored */
+export const cancelStream = (body: unknown): void => {
   try {
-    const cache = readResponseCache(response);
-    const body: unknown = cache ? cache[1] : response.body;
-    if (typeof body !== "object" || body === null || isBodyStreamPassedOn(body)) return;
+    if (typeof body !== "object" || body === null) return;
     const cancel = (body as { cancel?: unknown }).cancel;
     if (typeof cancel !== "function") return;
     const result = cancel.call(body) as PromiseLike<unknown> | undefined;
@@ -205,5 +199,38 @@ export const cancelResponseBody = (response: Response): void => {
     }
   } catch {
     // The refusal or the answer stands
+  }
+};
+
+/** The body of a Response, read from a lightweight one's cache so it is not materialized */
+const responseBody = (response: Response): unknown => {
+  const cache = readResponseCache(response);
+  return cache ? cache[1] : response.body;
+};
+
+/**
+ * Releases the body of a Response that is not sent (refused, or a bodyless status): a stream or upstream fetch is
+ * cancelled. A stream another response is sending is left alone. Nothing here throws: a body that cannot be read or
+ * cancelled (locked, already read, a throwing getter) never replaces the caller's own diagnostic.
+ */
+export const cancelResponseBody = (response: Response): void => {
+  try {
+    const body = responseBody(response);
+    if (!isBodyStreamPassedOn(body)) cancelStream(body);
+  } catch {
+    // The refusal or the answer stands
+  }
+};
+
+/**
+ * Cancels the stream of an answer another one replaces, handed on or not, unless the answer that is sent carries that
+ * same stream (`carried`). Nothing here throws.
+ */
+export const cancelReplacedBody = (response: Response, carried: unknown): void => {
+  try {
+    const body = responseBody(response);
+    if (body !== carried) cancelStream(body);
+  } catch {
+    // The answer stands
   }
 };

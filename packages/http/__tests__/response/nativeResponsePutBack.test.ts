@@ -180,6 +180,30 @@ describe("a returned 5xx left in c.res after its body was read or locked", () =>
   });
 });
 
+describe("the statusText of another 503 answer that was read", () => {
+  const own = (after?: (response: Response) => void) => async (c: Context) => {
+    c.res = new Response("x", { status: 503, statusText: "Maintenance" });
+    await c.res.text();
+    after?.(c.res);
+  };
+  const handler = (Source: typeof Response) => () => new Source("down", { status: 503, statusText: "Try later" });
+
+  it.each(forms)("%s: is the answer's own", async (_label, Source) => {
+    const app = serve(bootApp(own()), handler(Source));
+    const response = await app.request("/target");
+    expect(response.statusText).toBe("Maintenance");
+    expect(await response.text()).toBe("");
+  });
+
+  it.each(forms)("%s: is the handler's only when the answer's cannot be read", async (_label, Source) => {
+    const app = serve(bootApp(own((response) => {
+      Object.defineProperty(response, "statusText", { get() { throw new Error("no"); } });
+    })), handler(Source));
+    const response = await app.request("/target");
+    expect(response.statusText).toBe("Try later");
+  });
+});
+
 describe("an answer in c.res whose body getter throws", () => {
   const broken = (status: number) => (c: Context) => {
     c.res = new Response("x", { status });
@@ -206,8 +230,7 @@ describe("an answer in c.res whose body getter throws", () => {
 });
 
 describe("the answer a 5xx replaces", () => {
-  /** A stream one request is already sending, and a replacing answer that carries it in a second request. */
-  const shared = () => {
+  const source = () => {
     const state = { cancelled: false };
     const stream = new ReadableStream<Uint8Array>({
       pull(controller) {
@@ -221,21 +244,37 @@ describe("the answer a 5xx replaces", () => {
   const answers = [["a returned", () => new Response("down", { status: 503 })], ["a thrown", (): Response => { throw new Error("boom"); }]] as const;
   const cases = forms.flatMap(([label, Source]) => answers.map(([name, make]) => [label, name, Source, make] as const));
 
-  it.each(cases)("%s, under %s 5xx: is not cancelled while another response sends its stream", async (_l, _n, Source, make) => {
-    const { stream, state } = shared();
-    const app = bootApp((c) => {
-      if (c.req.path === "/target") c.res = new Source(stream, { status: 200 });
-    });
-    serve(app, () => new Response(stream), "/first");
-    serve(app, make);
-    const first = await app.request("/first");
-    await app.request("/target");
+  const copies = [
+    ["a sub.request answer", async (c: Context, Source: typeof Response, stream: ReadableStream) => {
+      const sub = serve(bootApp(), () => new Source(stream), "/f");
+      c.res = await sub.request("/f");
+    }],
+    ["ResponseKernel's copy", (c: Context, Source: typeof Response, stream: ReadableStream) => {
+      c.res = ResponseKernel.resolveResponse(c, new Source(stream)) as Response;
+    }],
+  ] as const;
+  const copyCases = cases.flatMap(([label, name, Source, make]) => copies.map(([kind, copy]) => [label, name, kind, Source, make, copy] as const));
+
+  it.each(copyCases)("%s, under %s 5xx: cancels the stream of %s", async (_l, _n, _k, Source, make, copy) => {
+    const { stream, state } = source();
+    const app = serve(bootApp((c) => copy(c, Source, stream)), make);
+    const response = await app.request("/target");
+    expect(response.status).toBeGreaterThanOrEqual(500);
+    expect(state.cancelled).toBe(true);
+  });
+
+  it.each(forms)("%s: a copy that wraps the 5xx's own stream leaves it to be sent", async (_label, Source) => {
+    const { stream, state } = source();
+    const app = serve(bootApp((c) => {
+      c.res = new Response(c.res.body, { status: 200 });
+    }), () => new Source(stream, { status: 503 }));
+    const response = await app.request("/target");
     expect(state.cancelled).toBe(false);
-    expect(await first.text()).toBe("chunk");
+    expect(await response.text()).toBe("chunk");
   });
 
   it.each(cases)("%s, under %s 5xx: is cancelled when the answer does not carry it", async (_l, _n, Source, make) => {
-    const { stream, state } = shared();
+    const { stream, state } = source();
     const app = serve(bootApp((c) => { c.res = new Source(stream, { status: 200 }); }), make);
     await app.request("/target");
     expect(state.cancelled).toBe(true);
@@ -301,17 +340,24 @@ describe("a middleware that refuses after next()", () => {
 });
 
 describe("a returned 5xx on Bun", () => {
-  it("is sent without a body once it is put back, read or locked", () => {
+  it("is sent as docs/v1/http.md says for a string and for an app's own stream", () => {
     const fixture = fileURLToPath(new URL("../fixtures/nativePutBack.bun.ts", import.meta.url));
     const output = execFileSync("bun", [fixture], { encoding: "utf8", timeout: 30_000, stdio: ["ignore", "pipe", "ignore"] });
-    const bodyless = { status: 503, body: "", type: null, retry: "5" };
+    const untouched = { ownCancelled: false, otherCancelled: false };
+    const bodyless = { status: 503, body: "", type: null, retry: "5", ...untouched };
+    const whole = { status: 503, body: "down", type: "text/plain", retry: "5", ...untouched };
     expect(JSON.parse(output.trim().split("\n").at(-1)!)).toEqual({
-      untouched: { status: 503, body: "down", type: "text/plain", retry: "5" },
+      untouched: whole,
       replaced: bodyless,
       read: bodyless,
       locked: bodyless,
       // A thrown error's answer is kept as a clone, so it is put back whole
-      thrown: { status: 500, body: '{"message":"Server Error"}', type: "application/json", retry: null },
+      thrown: { ...whole, status: 500, body: '{"message":"Server Error"}', type: "application/json", retry: null },
+      streamReplaced: whole,
+      released: { ...bodyless, ownCancelled: true },
+      wrapped: whole,
+      subRequest: { ...whole, otherCancelled: true },
+      kernelCopy: { ...whole, otherCancelled: true },
     });
   }, 60_000);
 });
