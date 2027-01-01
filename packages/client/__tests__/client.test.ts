@@ -470,7 +470,7 @@ describe('createClient', () => {
     Object.defineProperty(foreign, Symbol.for('laratype.endpoint'), { value: true })
     const api = defineApi({ things: { contract: defineContract()({ show: foreign as never }), path: '/api/things', scopes: [] } })
     const { fetch, calls } = fakeFetch()
-    await (createClient(api, { fetch }) as { things: { show: (i: object) => Promise<Response> } }).things.show({ params: { id: 3 } })
+    await (createClient(api, { fetch }) as unknown as { things: { show: (i: object) => Promise<Response> } }).things.show({ params: { id: 3 } })
     expect(calls.map((c) => [c.method, c.url])).toEqual([['GET', '/api/things/3']])
   })
 
@@ -816,7 +816,7 @@ describe('options and hooks', () => {
     })
     const api = createClient(appApi, {
       fetch,
-      onRequest: ({ init }) => Object.assign(init, { body: stream, duplex: 'half' }),
+      onRequest: ({ init }) => { Object.assign(init, { body: stream, duplex: 'half' }) },
     })
     await api.users.posts.update({ params: { user: 1, post: 2 }, body: { title: 'T' } })
     expect(fetch).toHaveBeenCalledTimes(1)
@@ -844,7 +844,7 @@ describe('options and hooks', () => {
       const getReader = vi.spyOn(stream, 'getReader')
       const api = createClient(appApi, {
         fetch,
-        onRequest: ({ init }) => Object.assign(init, { body: stream, duplex: 'half' }, patch),
+        onRequest: ({ init }) => { Object.assign(init, { body: stream, duplex: 'half' }, patch) },
       })
       await expect(api.users.store({ body: { name: 'A', email: 'a' }, headers: { 'x-tenant': 't' } })).rejects.toThrow(message)
       expect(stream.locked, name).toBe(false)
@@ -860,7 +860,7 @@ describe('options and hooks', () => {
       const stream = new ReadableStream<Uint8Array>({ start: (controller) => controller.close() })
       const api = createClient(appApi, {
         fetch,
-        onRequest: ({ init }) => Object.assign(init, { body: stream, duplex: 'half', keepalive }),
+        onRequest: ({ init }) => { Object.assign(init, { body: stream, duplex: 'half', keepalive }) },
       })
       await expect(api.users.store({ body: { name: 'A', email: 'a' }, headers: { 'x-tenant': 't' } })).rejects.toThrow(/cannot use keepalive/)
       expect(stream.locked).toBe(false)
@@ -873,7 +873,7 @@ describe('options and hooks', () => {
       const stream = new ReadableStream<Uint8Array>({ start: (controller) => controller.close() })
       const api = createClient(appApi, {
         fetch,
-        onRequest: ({ init }) => Object.assign(init, { body: stream, duplex: 'half', keepalive }),
+        onRequest: ({ init }) => { Object.assign(init, { body: stream, duplex: 'half', keepalive }) },
       })
       await api.users.store({ body: { name: 'A', email: 'a' }, headers: { 'x-tenant': 't' } })
       expect(fetch).toHaveBeenCalledTimes(1)
@@ -886,7 +886,7 @@ describe('options and hooks', () => {
       const stream = new ReadableStream<Uint8Array>({ start: (controller) => controller.close() })
       const api = createClient(appApi, {
         fetch,
-        onRequest: ({ init }) => Object.assign(init, { body: stream, duplex: 'half', mode }),
+        onRequest: ({ init }) => { Object.assign(init, { body: stream, duplex: 'half', mode }) },
       })
       await expect(api.users.store({ body: { name: 'A', email: 'a' }, headers: { 'x-tenant': 't' } })).rejects.toThrow(/needs mode: "same-origin" or "cors"/)
       expect(stream.locked).toBe(false)
@@ -898,7 +898,7 @@ describe('options and hooks', () => {
       const stream = new ReadableStream<Uint8Array>({ start: (controller) => controller.close() })
       const api = createClient(appApi, {
         fetch,
-        onRequest: ({ init }) => Object.assign(init, { body: stream, duplex: 'half', mode }),
+        onRequest: ({ init }) => { Object.assign(init, { body: stream, duplex: 'half', mode }) },
       })
       await api.users.store({ body: { name: 'A', email: 'a' }, headers: { 'x-tenant': 't' } })
       expect(fetch).toHaveBeenCalledTimes(1)
@@ -1135,7 +1135,7 @@ describe('the result union', () => {
   })
 
   it('a 2xx other than the declared status is unexpected, with the response: 200 for a declared 201', async () => {
-    const result = await createClient(appApi, { fetch: json({ id: 1 }, 200) }).users.store({ body: { name: 'A', email: 'a@b.c' } })
+    const result = await createClient(appApi, { fetch: json({ id: 1 }, 200) }).users.store({ body: { name: 'A', email: 'a@b.c' }, headers: { 'x-tenant': 't' } })
     expect(result).toEqual({ ok: false, unexpected: true, status: 200, error: { id: 1 }, response: expect.any(Response) })
   })
 
@@ -1178,7 +1178,7 @@ describe('the result union', () => {
 
   it('a declared error: the wire { code, ...body } splits into code and error', async () => {
     const api = createClient(appApi, { fetch: json({ code: 'EMAIL_TAKEN', message: 'The email is taken.', email: 'a@b.c' }, 409) })
-    const result = await api.users.store({ body: { name: 'Ada', email: 'a@b.c' } })
+    const result = await api.users.store({ body: { name: 'Ada', email: 'a@b.c' }, headers: { 'x-tenant': 't' } })
     expect(result).toEqual({
       ok: false,
       status: 409,
@@ -1218,10 +1218,11 @@ describe('the result union', () => {
     // a declared code with the wrong status
     const wrongStatus = await createClient(appApi, { fetch: json({ code: 'EMAIL_TAKEN', message: 'x' }, 400) }).users.store({
       body: { name: 'Ada', email: 'a@b.c' },
+      headers: { 'x-tenant': 't' },
     })
     expect(wrongStatus).toMatchObject({ ok: false, unexpected: true, status: 400 })
     // a JSON body without a code
-    const noCode = await createClient(appApi, { fetch: json(['x'], 409) }).users.store({ body: { name: 'Ada', email: 'a@b.c' } })
+    const noCode = await createClient(appApi, { fetch: json(['x'], 409) }).users.store({ body: { name: 'Ada', email: 'a@b.c' }, headers: { 'x-tenant': 't' } })
     expect(noCode).toMatchObject({ ok: false, unexpected: true, status: 409, error: ['x'] })
   })
 
