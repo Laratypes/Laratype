@@ -44,6 +44,11 @@ jobs:
       - name: Test
         run: bunx vitest run
 
+      # B18 (#254): tsc over the test files (tsconfig.tests.json). Runs even when the tests fail
+      - name: Check test types
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: bun run check:types-tests
+
       # B22 (#277): Biome lint-only (no formatting) until the repo-wide format lands.
       # Last, so a lint error does not hide the build and test results; runs even when they fail.
       - name: Lint
