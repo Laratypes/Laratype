@@ -28,7 +28,7 @@ Decision record: S1 [#84](https://github.com/Laratypes/Laratype/issues/84), [DEC
 | [Node adapter: stream errors](#node-adapter-stream-errors) | proposed: PR [#454](https://github.com/Laratypes/Laratype/pull/454) @ b8427f90 (H25 [#276](https://github.com/Laratypes/Laratype/issues/276), H28 [#292](https://github.com/Laratypes/Laratype/issues/292)) |
 | [Native Response](#native-response) | proposed: [#481](https://github.com/Laratypes/Laratype/issues/481) (H51), [#485](https://github.com/Laratypes/Laratype/issues/485) (H53) @ 45f9587b |
 | [Exceptions](#exceptions) | proposed: PR [#404](https://github.com/Laratypes/Laratype/pull/404) @ 23875e4e (H29 [#295](https://github.com/Laratypes/Laratype/issues/295), X3 [#392](https://github.com/Laratypes/Laratype/issues/392), H32 [#312](https://github.com/Laratypes/Laratype/issues/312)); error handling merged (#267, #272, #275); contract errors PR #307 @ 1d24eb0 (#108) |
-| [Typed middleware](#typed-middleware) | merged @ 112ec823 (PR [#352](https://github.com/Laratypes/Laratype/pull/352)); one `next()` call proposed: [#502](https://github.com/Laratypes/Laratype/issues/502) (H58) @ [c0fed9ec](https://github.com/Laratypes/Laratype/commit/c0fed9ec7b1a332560e47911f590f7c68e4f8609); what `next()` takes proposed: [#507](https://github.com/Laratypes/Laratype/issues/507) (H59) @ [4f7ed864](https://github.com/Laratypes/Laratype/commit/4f7ed864958838d417ca3e31d07b63e57d692f02); one `next()` rule for every kind proposed: [#514](https://github.com/Laratypes/Laratype/issues/514) (H61) @ [bc6e549c](https://github.com/Laratypes/Laratype/commit/bc6e549c4a14d77f739e872c0af810de40875101) |
+| [Typed middleware](#typed-middleware) | merged @ 112ec823 (PR [#352](https://github.com/Laratypes/Laratype/pull/352)); one `next()` call proposed: [#502](https://github.com/Laratypes/Laratype/issues/502) (H58) @ [c0fed9ec](https://github.com/Laratypes/Laratype/commit/c0fed9ec7b1a332560e47911f590f7c68e4f8609); what `next()` takes proposed: [#507](https://github.com/Laratypes/Laratype/issues/507) (H59) @ [4f7ed864](https://github.com/Laratypes/Laratype/commit/4f7ed864958838d417ca3e31d07b63e57d692f02); one `next()` rule for every kind proposed: [#514](https://github.com/Laratypes/Laratype/issues/514) (H61) @ [6c7ae5ed](https://github.com/Laratypes/Laratype/commit/6c7ae5ed486e0dbf45ca42e1d1049a91d9d39a3b) |
 | [Model binding](#model-binding) | proposed: PR [#420](https://github.com/Laratypes/Laratype/pull/420) @ 076be51a (H14 [#163](https://github.com/Laratypes/Laratype/issues/163), M2: implicit binding, `.withoutImplicitBinding()`, `.scopeBindings()`, generated `Register['models']`) over H7 [#118](https://github.com/Laratypes/Laratype/issues/118) (PR [#379](https://github.com/Laratypes/Laratype/pull/379) @ 1821cd59) |
 | [Policies on routes: .can()](#policies-on-routes-can) | superseded by [Authorization from the contract](#authorization-from-the-contract) (merged @ eef408a8, PR [#416](https://github.com/Laratypes/Laratype/pull/416), [#122](https://github.com/Laratypes/Laratype/issues/122)): the `authorize` capability + `{ policy }` |
 | [Authorization from the contract](#authorization-from-the-contract) | merged @ eef408a8 (PR [#416](https://github.com/Laratypes/Laratype/pull/416), H8 [#122](https://github.com/Laratypes/Laratype/issues/122)) |
@@ -957,7 +957,7 @@ H59 [#507](https://github.com/Laratypes/Laratype/issues/507), what `next()` take
 [4f7ed864](https://github.com/Laratypes/Laratype/commit/4f7ed864958838d417ca3e31d07b63e57d692f02).
 
 H61 [#514](https://github.com/Laratypes/Laratype/issues/514), one `next()` rule and diagnostic for middleware and interceptors: proposed @
-[bc6e549c](https://github.com/Laratypes/Laratype/commit/bc6e549c4a14d77f739e872c0af810de40875101).
+[6c7ae5ed](https://github.com/Laratypes/Laratype/commit/6c7ae5ed486e0dbf45ca42e1d1049a91d9d39a3b).
 
 ### Public API
 [`packages/http/src/middleware/defineMiddleware.ts`](https://github.com/Laratypes/Laratype/blob/112ec823994208673974b071b1a57351042ae121/packages/http/src/middleware/defineMiddleware.ts) ·
@@ -1071,7 +1071,8 @@ interface EndpointRouteBuilder {                       // the r of an endpoints 
   text of its `TypeError`. The warning is for every refused call of a 0.5 class, a typed middleware or an interceptor whose
   failure does not end the request: a call after the middleware returned its answer, a refusal the middleware or an outer
   one drops by answering, one that a middleware replaces with its own error, and each further refused call beside the one
-  that is the outcome. It is written when the request has its outcome, and at once for a call made later. It names the
+  that is the outcome. It is written when the request has its outcome, and at once for a call made later; a request that
+  never gets its outcome writes none. It names the
   middleware or interceptor and the reason, and carries no value of the request. When reading what a typed middleware
   passed threw, the warning is `typed middleware <name>: reading what it passed to next() threw`.
 - **A refused call and no answer:** when a call of `next()` was refused and the middleware (0.5 class or typed) or
@@ -1112,7 +1113,7 @@ interface EndpointRouteBuilder {                       // the r of an endpoints 
 - A `Response` is a web `Response`, of any realm, or the one `response()` and `redirect()` build.
 - Every kind refuses a second call and a call after `handle` settled, with `called next() more than once` and
   `called next() after it returned`.
-- Nothing after a refused call runs. A native promise passed to a refused call is marked handled, and so are the
+- Nothing after a refused call runs. A native promise passed to a refused call, or ignored by an interceptor, is marked handled, and so are the
   promise the call returns and the promises of the runs around it that the refusal rejects.
 - **The warning:** a refused call whose failure is not the outcome of the request is logged once with `console.warn`,
   with the same text ([Invariants](#typed-middleware) above).
