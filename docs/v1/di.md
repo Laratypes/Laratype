@@ -333,7 +333,7 @@ Output snapshots: `packages/sauf/__tests__/di/` (`bun run test:di`). CI runs the
 
 ### Status
 merged @ 468c2ec (D4 [#99](https://github.com/Laratypes/Laratype/issues/99)).
-Boot errors of the built app: D15 [#516](https://github.com/Laratypes/Laratype/issues/516) @ 88afbafb.
+Boot errors of the built app: D15 [#516](https://github.com/Laratypes/Laratype/issues/516) @ 7a58cf47.
 
 ### Public API
 [`ServiceProvider.ts` @ 468c2ec](https://github.com/Laratypes/Laratype/blob/468c2ec5b2ba51e92d52ebcd25c41128ea39067c/packages/support/src/ServiceProvider.ts#L1-L86) · [`serve.ts` @ 468c2ec](https://github.com/Laratypes/Laratype/blob/468c2ec5b2ba51e92d52ebcd25c41128ea39067c/packages/laratype/src/serve.ts)
