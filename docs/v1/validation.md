@@ -14,7 +14,7 @@ v1 validates requests against the contract's Standard Schema slots: query and bo
 |---|---|
 | [Standard Schema adapter](#standard-schema-adapter) | merged @ 883a8e2 |
 | [Pipeline validation and 422](#pipeline-validation-and-422) | proposed: PR [#345](https://github.com/Laratypes/Laratype/pull/345) @ e54cb4d |
-| [FormRequest v2](#formrequest-v2) | proposed: #137 @ 6c6c989a |
+| [FormRequest v2](#formrequest-v2) | proposed: #137 @ 492ae2d1 |
 
 ---
 
@@ -101,7 +101,7 @@ Runtime tests: [`packages/http/__tests__/request/pipeline.test.ts`](../../packag
 ## FormRequest v2
 
 ### Status
-proposed: [#137](https://github.com/Laratypes/Laratype/issues/137) (H10, M3) @ 6c6c989a.
+proposed: [#137](https://github.com/Laratypes/Laratype/issues/137) (H10, M3) @ 492ae2d1.
 
 ### Public API
 [`packages/validation/src/form-request/FormRequest.ts`](../../packages/validation/src/form-request/FormRequest.ts) · [`packages/http/src/request/formRequest.ts`](../../packages/http/src/request/formRequest.ts) · [`packages/http/src/routing/api/types.ts`](../../packages/http/src/routing/api/types.ts)
@@ -141,16 +141,16 @@ A body field whose name holds a dot is no key of either map, because it reads li
 ### Invariants
 - **One class per endpoint**, and `FormRequest<E>` fits only the endpoint `E`: another endpoint, an endpoint without a body schema and an unknown key in the return type of `messages()` or `asyncRules()` are type errors at `r.request()`. The type check does not replace the boot check.
 - **Boot check:** the value is a class that extends `FormRequest`, recognized by a brand, so it also works with two copies of the package. The endpoint has a body schema. The class has no `authorize()` (a 403 only comes from the contract's `.authorize()` and its policy, [http.md › Authorization from the contract](./http.md#authorization-from-the-contract)) and no `rules()` (the rules are the contract's body schema; a class only adds messages and async rules). An inherited one counts, and so does a `static` one. `messages()` and `asyncRules()` are not `static`, inherited ones included. The boot check creates no instance; a class field named `authorize` or `rules` exists only on the instance and is a 500 on the request.
-- **Instance:** resolved from the request's container for each request, as a controller, with constructor injection. It is created in the request step, after the policies. The container must give an instance of the mounted class or of a subclass of it. Keep no request data on the instance: a class bound as a singleton serves overlapping requests.
+- **Instance:** resolved from the request's container for each request, as a controller, with constructor injection. It is created in the request step, after the policies. The container must give an instance of the mounted class or of a subclass of it, with `messages()`, `asyncRules()` or both. Keep no request data on the instance: a class bound as a singleton serves overlapping requests.
 - **Order:** auth, route middleware, model binding, policies, then the query and body schemas, then the async rules, then the interceptors and the handler. The rules run only when the query **and** the body passed their schemas.
 - **`messages()`** is called once per request, only when the body schema refused the input, inside the request context, so `trans()` and `validationMessage()` use the request's locale. A message replaces every schema message at its path, and is in the bag once. It applies to body issues only: a query issue at the same path keeps its own message. `*` matches an array index, never a record key. The most specific key wins: segment by segment from the left, an exact index before `*`.
 - **No rule names:** Standard Schema issues carry no rule code, so nothing maps an issue to a rule of `lang/<locale>/validation.ts`. Name it yourself: `validationMessage("email", { attribute: "email" })`.
 - **Own keys of a plain object:** `messages()` and `asyncRules()` return one. Each value of `messages()` is a string, each value of `asyncRules()` a function; leave a key out instead of setting it to `undefined`. The methods are not `async`. A rule key with `*` is refused.
-- **`asyncRules()`** run one after the other in the order of the object's keys (JavaScript lists whole-number keys first), and all of them run, so the client gets every message. A rule gets the value at its path in the validated output, and the whole body. Every value is read before the first rule runs. A rule whose path has no value, or the value `undefined`, is skipped; `null` is a value. A path is walked through own data properties: a member of `Object.prototype` is absent. These are a 500, never a skipped rule: a value that only a getter or a prototype gives, a number on an array that is not an index written as `0` or `12` (any other name on an array, `length` included, is absent), a path through a `Map` or a `Set`, and an absent path where the body has a key made of two or more of its segments joined with dots.
+- **`asyncRules()`** run one after the other in the order of the object's keys (JavaScript lists whole-number keys first), and all of them run, so the client gets every message. A rule gets the value at its path in the validated output, and the whole body. Every value is read before the first rule runs. A rule whose path has no value, or the value `undefined`, is skipped; `null` is a value. A path is walked through own data properties: a member of `Object.prototype` is absent. These are a 500, never a skipped rule: a value that only a getter or a prototype gives, on an array, a segment that starts like a number but is not an index written as `0` or `12` (any other name on an array, `length` included, is absent), a path through a `Map` or a `Set`, and an absent path where the body has a key made of two or more of its segments joined with dots.
 - **The body is read-only:** a rule must not change it. The framework neither freezes nor copies it, and the handler's `ctx.body` is the object the schema returned.
 - **A rule returns** a message, or `undefined` for a valid value. Any other value, an `Error` included, is a 500.
 - **422:** the same `errors.validation` body and status as the schema's own, in one bag, under the rule's key.
-- **Do not quote the body in a message.** The submitted value and the validated value at the rule's own path are cut from a rule's message, as for a schema message ([Pipeline validation and 422](#pipeline-validation-and-422)); a message that nothing is left of, or whose value is too large to search, becomes `Invalid value`.
+- **Do not quote the body in a message.** The submitted value and the validated value at the rule's own path are searched as text and numbers, and cut from a rule's message, as for a schema message ([Pipeline validation and 422](#pipeline-validation-and-422)); a message that nothing is left of, or whose value is too large to search, becomes `Invalid value`.
 - **Failures are a 500:** whatever the constructor, `messages()`, `asyncRules()` or a rule throws, an exception that carries its own status included, ends as the generic 500 with a log entry. It is never a 422 and never a pass.
 - **Unchanged:** the client type and the manifest (the 422 already comes from the body schema), and 0.5 routes with their `Request` classes.
 
@@ -186,6 +186,7 @@ Request time, each the generic 500 with the class, the key and the type of a wro
 
 - `FormRequest <Class>: the constructor failed` (and `messages()`, `asyncRules()`, `the rule of "<key>"`), with the thrown value as the cause.
 - `the container gave no instance of <Class>`
+- `<Class> has neither messages() nor asyncRules()`
 - `<Class> declares authorize()` or `rules()`, for a class field
 - `<Class>.messages must be a method, got <type>` (and `asyncRules`)
 - `<Class>.messages() must return a plain object, got <type>` (same for `asyncRules()`), `has a symbol key`, `the value of "<key>" must be a string` or `a function`.
