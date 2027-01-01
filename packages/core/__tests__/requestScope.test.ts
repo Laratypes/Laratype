@@ -416,7 +416,7 @@ describe('scope bubbling', () => {
     expect(fromB).not.toBe(fromA)
     expect(fromB.service).not.toBe(fromA.service)
     expect(fromB.service.repo.id).toBe(b.make(RequestId))
-    expect(warn.mock.calls.map(([text]) => text)).toEqual([message('Service', 'RequestId'), message('Controller', 'RequestId')])
+    expect(warn.mock.calls.map(([text]: unknown[]) => text)).toEqual([message('Service', 'RequestId'), message('Controller', 'RequestId')])
   })
 
   it('a bubbled singleton is still built by the container that owns its binding', () => {
@@ -590,7 +590,7 @@ describe('class-key instance() in a request scope', () => {
     // The scoped() binding is found, so nothing is autowired; the singleton bubbles with its own warning
     expect(scope.make(Other).tenant).toBe(scope.make(Tenant))
     expect(warn).not.toHaveBeenCalledWith(message('Tenant'))
-    expect(warn.mock.calls.map(([text]) => text)).toEqual([
+    expect(warn.mock.calls.map(([text]: unknown[]) => text)).toEqual([
       '[@laratype/core] Other is a singleton but depends on request-scoped Tenant, so it is resolved once per request. Make Other request-scoped (or transient) to silence this.',
     ])
   })
