@@ -157,6 +157,169 @@ describe("FormRequest types", () => {
     });
   });
 
+  describe("a rule value covers every branch its path pattern overlaps", () => {
+    const Strings = z.record(z.string(), z.string());
+
+    test("an array next to a record", () => {
+      const body = endpoint.post("/").body(z.object({
+        x: z.union([z.array(z.number()), Strings]),
+        y: z.object({ x: z.union([z.array(z.number()), Strings]) }),
+        z: z.union([z.array(z.number()), Strings]).nullable().optional(),
+      }));
+      typeOnly(() => {
+        const rules: FormRequestRules<typeof body> = {
+          "x.0": (value) => {
+            expectTypeOf(value).toEqualTypeOf<string | number>();
+            return undefined;
+          },
+          "y.x.0": (value) => {
+            expectTypeOf(value).toEqualTypeOf<string | number>();
+            return undefined;
+          },
+          "z.0": (value) => {
+            expectTypeOf(value).toEqualTypeOf<string | number>();
+            return undefined;
+          },
+        };
+        // @ts-expect-error the value at x.0 may be a number
+        const top: FormRequestRules<typeof body> = { "x.0": (v: string) => undefined };
+        // @ts-expect-error one level deeper too
+        const deeper: FormRequestRules<typeof body> = { "y.x.0": (v: string) => undefined };
+        // @ts-expect-error and with null and undefined members
+        const optional: FormRequestRules<typeof body> = { "z.0": (v: string) => undefined };
+        return { rules, top, deeper, optional };
+      });
+    });
+
+    test("an object next to a record", () => {
+      const body = endpoint.post("/").body(z.object({
+        x: z.union([z.object({ a: z.number() }), Strings]),
+        y: z.object({ x: z.union([z.object({ a: z.number() }), Strings]).nullable() }),
+      }));
+      typeOnly(() => {
+        const rules: FormRequestRules<typeof body> = {
+          "x.a": (value) => {
+            expectTypeOf(value).toEqualTypeOf<string | number>();
+            return undefined;
+          },
+          "y.x.a": (value) => {
+            expectTypeOf(value).toEqualTypeOf<string | number>();
+            return undefined;
+          },
+          "x.other": (value) => {
+            expectTypeOf(value).toEqualTypeOf<string | number>();
+            return undefined;
+          },
+        };
+        return rules;
+      });
+    });
+
+    test("a record of objects, whose pattern also matches deeper paths", () => {
+      const body = endpoint.post("/").body(z.object({ x: z.record(z.string(), z.object({ a: z.number() })) }));
+      typeOnly(() => {
+        const rules: FormRequestRules<typeof body> = {
+          "x.k": (value) => {
+            expectTypeOf(value).toEqualTypeOf<number | { a: number }>();
+            return undefined;
+          },
+          "x.k.a": (value) => {
+            expectTypeOf(value).toEqualTypeOf<number | { a: number }>();
+            return undefined;
+          },
+        };
+        // @ts-expect-error x.k may be an object
+        const object: FormRequestRules<typeof body> = { "x.k": (v: number) => undefined };
+        // @ts-expect-error the pattern of x.k.a also matches the key "k.a"
+        const number: FormRequestRules<typeof body> = { "x.k.a": (v: number) => undefined };
+        return { rules, object, number };
+      });
+    });
+
+    test("an array of objects next to a record", () => {
+      const body = endpoint.post("/").body(z.object({
+        x: z.union([z.array(z.object({ a: z.number() })), Strings]),
+      }));
+      typeOnly(() => {
+        // @ts-expect-error x.0.a is a number in the array branch
+        const narrow: FormRequestRules<typeof body> = { "x.0.a": (v: string) => undefined };
+        // @ts-expect-error x.0 is an object in the array branch and a string in the record
+        const item: FormRequestRules<typeof body> = { "x.0": (v: string) => undefined };
+        const rules: FormRequestRules<typeof body> = {
+          "x.0.a": (value) => {
+            expectTypeOf(value).toEqualTypeOf<string | number | { a: number }>();
+            return undefined;
+          },
+        };
+        return { narrow, item, rules };
+      });
+    });
+
+    test("a record or an array as the whole body", () => {
+      const body = endpoint.post("/").body(z.union([z.array(z.number()), Strings]));
+      typeOnly(() => {
+        const rules: FormRequestRules<typeof body> = {
+          "0": (value) => {
+            expectTypeOf(value).toEqualTypeOf<string | number>();
+            return undefined;
+          },
+        };
+        return rules;
+      });
+    });
+  });
+
+  test("plain paths keep their exact type", () => {
+    interface Tree { name: string; children: Tree[]; named: Record<string, Tree> }
+    const Node: z.ZodType<Tree> = z.lazy(() => z.object({ name: z.string(), children: z.array(Node), named: z.record(z.string(), Node) }));
+    const body = endpoint.post("/").body(z.object({
+      list: z.array(z.number()),
+      map: z.record(z.string(), z.string()),
+      loose: z.record(z.string(), z.any()),
+      blank: z.record(z.string(), z.unknown()),
+      anything: z.any(),
+      tree: Node,
+      address: z.object({ city: z.string().optional() }).optional(),
+    }));
+    typeOnly(() => {
+      const rules: FormRequestRules<typeof body> = {
+        "list.0": (value) => {
+          expectTypeOf(value).toEqualTypeOf<number>();
+          return undefined;
+        },
+        "map.k": (value) => {
+          expectTypeOf(value).toEqualTypeOf<string>();
+          return undefined;
+        },
+        "loose.k": (value) => {
+          expectTypeOf(value).toBeAny();
+          return undefined;
+        },
+        "blank.k": (value) => {
+          expectTypeOf(value).toBeUnknown();
+          return undefined;
+        },
+        anything: (value) => {
+          expectTypeOf(value).toBeAny();
+          return undefined;
+        },
+        "tree.name": (value) => {
+          expectTypeOf(value).toEqualTypeOf<string>();
+          return undefined;
+        },
+        "tree.children.0.name": (value) => {
+          expectTypeOf(value).toEqualTypeOf<string>();
+          return undefined;
+        },
+        "address.city": (value) => {
+          expectTypeOf(value).toEqualTypeOf<string>();
+          return undefined;
+        },
+      };
+      return rules;
+    });
+  });
+
   test("a subclass declares messages() and asyncRules(), never authorize() or rules()", () => {
     class Store extends FormRequest<typeof store> {
       messages(): FormRequestMessages<typeof store> {

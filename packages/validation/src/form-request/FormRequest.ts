@@ -40,16 +40,55 @@ type MemberPaths<T, Star extends string, D extends number> = T extends Leaf
         }[keyof T & string]
       : never;
 
-/** The member `K` of `T`; a union member without the key, an array without an index, adds nothing to the type. */
+/** Every member of `T`: an array's items, an object's fields. */
+type Members<T> = T extends Leaf
+  ? never
+  : T extends readonly (infer Item)[]
+    ? Item
+    : T extends object
+      ? T[keyof T & (string | number)]
+      : never;
+
+/** The members of `T` a number can name: an array's items, a string-keyed record's values, numeric keys. */
+type Numbered<T> = T extends Leaf
+  ? never
+  : T extends readonly (infer Item)[]
+    ? Item
+    : T extends object
+      ? T[(string extends keyof T ? keyof T : Extract<keyof T, number | `${number}`>) & (string | number)]
+      : never;
+
+/** Every value below `T`, at any depth; `unknown` past the depth limit. */
+type Below<T, D extends number = 6> = [T] extends [never]
+  ? never
+  : unknown extends T
+    ? unknown
+    : [D] extends [never]
+      ? unknown
+      : Members<T> extends infer M
+        ? M | Below<M, Depth[D]>
+        : never;
+
+/**
+ * The member `K` of `T`; a union member without the key, an array without an index, adds nothing to the type. A pattern
+ * key (`${string}`, `${number}`) stands for every path it matches, and `${string}` also matches the dots of a deeper
+ * path, so its type has every value below `T`.
+ */
 type Child<T, K extends string> = unknown extends T
   ? unknown
-  : T extends readonly (infer Item)[]
-    ? K extends `${number}`
-      ? Item
-      : never
-    : K extends keyof T
-      ? T[K]
-      : never;
+  : {} extends Record<K, 1>
+    ? `${number}` extends K
+      ? string extends K
+        ? Below<T>
+        : Numbered<T>
+      : Below<T>
+    : T extends readonly (infer Item)[]
+      ? K extends `${number}`
+        ? Item
+        : never
+      : K extends keyof T
+        ? T[K]
+        : never;
 
 /** The type of the value at a dot path of `T`. */
 type ValueAt<T, P extends string> = IsAny<T> extends true

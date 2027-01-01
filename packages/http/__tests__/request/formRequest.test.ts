@@ -814,3 +814,15 @@ describe("a class with neither messages() nor asyncRules()", () => {
     },
   );
 });
+
+describe("a rule on a path two union branches have", () => {
+  const schema = z.object({ x: z.union([z.array(z.number()), z.record(z.string(), z.string())]) });
+
+  it.each([["the array", { x: [42] }], ["the record", { x: { "0": "ab" } }]])("gets the value of %s", async (_, body) => {
+    const Narrowing = rules(() => ({
+      "x.0": (value: string | number) => (typeof value === "string" ? undefined : value > 0 ? undefined : "negative"),
+    }));
+    const response = await send(bootBody(schema, Narrowing), body);
+    expect(response.status).toBe(200);
+  });
+});
