@@ -4,7 +4,7 @@
 import 'reflect-metadata'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import jsonwebtoken from 'jsonwebtoken'
-import { BaseEntity, Brackets, DataSource, EntitySchema, type EntityMetadata } from 'typeorm'
+import { BaseEntity, Brackets, DataSource, EntitySchema, type EntityMetadata, type SelectQueryBuilder } from 'typeorm'
 import { Model } from '@laratype/database'
 import { Container, depsRegistry, Facade } from '@laratype/core'
 import { Hasher, ModelBindingRegistry } from '@laratype/support'
@@ -27,16 +27,18 @@ class ScopeTokenBase extends Model {
   declare last_used_at: Date
 }
 
+// TypeScript accepts an override of createQueryBuilder() only when it is generic and has no `this` parameter, so the
+// overrides below restate the builder's entity type
 /** A token model whose override uses the alias argument, as an app's scoped token model can. */
 class AliasTokenModel extends ScopeTokenBase {
-  static override createQueryBuilder(alias?: string) {
-    return super.createQueryBuilder(alias).where(`${alias}.revoked = 0`)
+  static override createQueryBuilder<T extends BaseEntity>(alias?: string) {
+    return super.createQueryBuilder(alias).where(`${alias}.revoked = 0`) as unknown as SelectQueryBuilder<T>
   }
 }
 
 class AliasTokenParent extends ScopeTokenBase {
-  static override createQueryBuilder(alias?: string) {
-    return super.createQueryBuilder(alias).where(`${alias}.revoked = 0`)
+  static override createQueryBuilder<T extends BaseEntity>(alias?: string) {
+    return super.createQueryBuilder(alias).where(`${alias}.revoked = 0`) as unknown as SelectQueryBuilder<T>
   }
 }
 
@@ -77,26 +79,26 @@ const makeScopedClass = (name: string, kind: ScopeKind, target: Target, Base: ty
 }
 
 class InheritedUserBase extends Model {
-  static override createQueryBuilder(alias?: string) {
-    return super.createQueryBuilder(alias).where('tenantId = :tenant', { tenant: 1 })
+  static override createQueryBuilder<T extends BaseEntity>(alias?: string) {
+    return super.createQueryBuilder(alias).where('tenantId = :tenant', { tenant: 1 }) as unknown as SelectQueryBuilder<T>
   }
 }
 
 class InheritedTokenBase extends ScopeTokenBase {
-  static override createQueryBuilder(alias?: string) {
-    return super.createQueryBuilder(alias).where('tenantId = :tenant', { tenant: 1 })
+  static override createQueryBuilder<T extends BaseEntity>(alias?: string) {
+    return super.createQueryBuilder(alias).where('tenantId = :tenant', { tenant: 1 }) as unknown as SelectQueryBuilder<T>
   }
 }
 
 class WithDeletedUser extends Model {
-  static override createQueryBuilder(alias?: string) {
-    return super.createQueryBuilder(alias).withDeleted().where('tenantId = :tenant', { tenant: 1 })
+  static override createQueryBuilder<T extends BaseEntity>(alias?: string) {
+    return super.createQueryBuilder(alias).withDeleted().where('tenantId = :tenant', { tenant: 1 }) as unknown as SelectQueryBuilder<T>
   }
 }
 
 class SelectUser extends Model {
-  static override createQueryBuilder(alias?: string) {
-    return super.createQueryBuilder(alias).select('user.id').where('tenantId = :tenant', { tenant: 1 })
+  static override createQueryBuilder<T extends BaseEntity>(alias?: string) {
+    return super.createQueryBuilder(alias).select('user.id').where('tenantId = :tenant', { tenant: 1 }) as unknown as SelectQueryBuilder<T>
   }
 }
 
@@ -117,7 +119,7 @@ interface Fixture {
 }
 
 const userSchema = (name: string, tableName: string, target: any, composite: boolean) =>
-  new EntitySchema({
+  new EntitySchema<Record<string, unknown>>({
     name,
     tableName,
     target,
@@ -135,7 +137,7 @@ const userSchema = (name: string, tableName: string, target: any, composite: boo
   })
 
 const tokenSchema = (name: string, tableName: string, target: any) =>
-  new EntitySchema({
+  new EntitySchema<Record<string, unknown>>({
     name,
     tableName,
     target,

@@ -17,6 +17,7 @@ import {
   OneToOne,
   PrimaryColumn,
   type EntityMetadata,
+  type SelectQueryBuilder,
 } from 'typeorm'
 import { Container, depsRegistry, Facade } from '@laratype/core'
 import { Model } from '@laratype/database'
@@ -81,13 +82,15 @@ class PlainAccount extends BaseEntity {
   declare password: string
 }
 
+// TypeScript accepts an override of createQueryBuilder() only when it is generic and has no `this` parameter, so the
+// overrides below restate the builder's entity type
 class OwnWhereUser extends Model {
   declare id: number
   declare email: string
   declare tenantId: number
   declare password: string
-  static override createQueryBuilder(alias?: string) {
-    return super.createQueryBuilder(alias).where('tenantId = :tenant', { tenant: 1 })
+  static override createQueryBuilder<T extends BaseEntity>(alias?: string) {
+    return super.createQueryBuilder(alias).where('tenantId = :tenant', { tenant: 1 }) as unknown as SelectQueryBuilder<T>
   }
 }
 

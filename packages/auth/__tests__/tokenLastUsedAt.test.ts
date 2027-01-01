@@ -3,7 +3,7 @@
 import 'reflect-metadata'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import jsonwebtoken from 'jsonwebtoken'
-import { DataSource, EntitySchema, type Logger } from 'typeorm'
+import { type BaseEntity, DataSource, EntitySchema, type Logger, type SelectQueryBuilder } from 'typeorm'
 import { Model } from '@laratype/database'
 import { Container, depsRegistry, Facade } from '@laratype/core'
 import { InternalException, ModelBindingRegistry } from '@laratype/support'
@@ -12,46 +12,64 @@ import { SqliteDatabase } from './fixtures/sqlite'
 
 const KEY = 'token-last-used-at-key'
 
-class User extends Model {}
+class User extends Model {
+  declare id: number
+}
 
+/** The columns of the token entity schemas below, as the repository writes of the cases name them. */
+class TokenRecord extends Model {
+  declare id: number
+  declare shard: number
+  declare token: string
+  declare expires_at: Date
+  declare verification_type: string
+  declare tokenable_type: string
+  declare tokenable_id: number
+  declare revoked: number
+  declare last_used_at: Date | null
+  declare updated_at: Date
+}
+
+// TypeScript accepts an override of createQueryBuilder() only when it is generic and has no `this` parameter, so the
+// overrides below restate the builder's entity type
 /** A token model whose own scope leaves revoked records out. */
-class Token extends Model {
-  static override createQueryBuilder(alias?: string) {
-    return super.createQueryBuilder(alias).where(`${alias}.revoked = 0`)
+class Token extends TokenRecord {
+  static override createQueryBuilder<T extends BaseEntity>(alias?: string) {
+    return super.createQueryBuilder(alias).where(`${alias}.revoked = 0`) as unknown as SelectQueryBuilder<T>
   }
 }
 
-class CompositeToken extends Model {}
+class CompositeToken extends TokenRecord {}
 
 /** A token model whose query does not select its primary key. */
-class UnkeyedToken extends Model {
-  static override createQueryBuilder(alias?: string) {
+class UnkeyedToken extends TokenRecord {
+  static override createQueryBuilder<T extends BaseEntity>(alias?: string) {
     return super.createQueryBuilder(alias).select([`${alias}.token`, `${alias}.verification_type`,
-      `${alias}.tokenable_type`, `${alias}.tokenable_id`])
+      `${alias}.tokenable_type`, `${alias}.tokenable_id`]) as unknown as SelectQueryBuilder<T>
   }
 }
 
 /** A composite token model whose query selects one part of its key. */
-class HalfKeyedToken extends Model {
-  static override createQueryBuilder(alias?: string) {
+class HalfKeyedToken extends TokenRecord {
+  static override createQueryBuilder<T extends BaseEntity>(alias?: string) {
     return super.createQueryBuilder(alias).select([`${alias}.shard`, `${alias}.token`, `${alias}.verification_type`,
-      `${alias}.tokenable_type`, `${alias}.tokenable_id`])
+      `${alias}.tokenable_type`, `${alias}.tokenable_id`]) as unknown as SelectQueryBuilder<T>
   }
 }
 
-class UnstampedToken extends Model {}
-class FrozenStampToken extends Model {}
-class EmbeddedStampToken extends Model {}
+class UnstampedToken extends TokenRecord {}
+class FrozenStampToken extends TokenRecord {}
+class EmbeddedStampToken extends TokenRecord {}
 
 /** The two models above, read without their primary key. */
-class UnkeyedFrozenStampToken extends Model {
-  static override createQueryBuilder(alias?: string) {
-    return UnkeyedToken.createQueryBuilder.call(this, alias)
+class UnkeyedFrozenStampToken extends TokenRecord {
+  static override createQueryBuilder<T extends BaseEntity>(alias?: string) {
+    return UnkeyedToken.createQueryBuilder.call(this, alias) as SelectQueryBuilder<T>
   }
 }
-class UnkeyedEmbeddedStampToken extends Model {
-  static override createQueryBuilder(alias?: string) {
-    return UnkeyedToken.createQueryBuilder.call(this, alias)
+class UnkeyedEmbeddedStampToken extends TokenRecord {
+  static override createQueryBuilder<T extends BaseEntity>(alias?: string) {
+    return UnkeyedToken.createQueryBuilder.call(this, alias) as SelectQueryBuilder<T>
   }
 }
 

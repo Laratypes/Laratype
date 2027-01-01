@@ -369,7 +369,7 @@ describe('PassportServiceProvider', () => {
     // A guard without a strategy is a TokenGuard: passport has nothing under its name
     expect(instance._strategy('api')).toBeUndefined()
     // The module-global stays empty: strategies no longer leak out of the app (A7 #338)
-    expect(Passport.passport._strategy('web')).toBeUndefined()
+    expect((Passport.passport as unknown as ReturnType<typeof passportOf>)._strategy('web')).toBeUndefined()
   })
 
   it('unregisters the strategies this boot added from its own instance in down()', async () => {
@@ -565,7 +565,7 @@ describe('passport middleware (A7 #338 round 2)', () => {
       const result = await (middleware as any)({} as any, next)
       return { result, nextCalls, handlerRan }
     },
-  ) as Promise<{ result: any, nextCalls: unknown[], handlerRan: boolean }>
+  ) as unknown as Promise<{ result: any, nextCalls: unknown[], handlerRan: boolean }> // ContextApi.run is typed void and returns the callback's value
 
   /** Fails after `ms` instead of hanging the suite when a request never settles. */
   const within = <T>(promise: Promise<T>, ms = 1000) => new Promise<T>((resolve, reject) => {
@@ -1307,7 +1307,7 @@ describe('auth flows of examples/basic', () => {
     // The default web guard rejects the token, and the admin guard accepts it
     expect((await me(app, token)).status).toBe(401)
     await ContextApi.run({ container } as any, async () => {
-      expect(await AuthVerification.guard<any>('admin').verify(token)).toMatchObject({ id: 7, email: 'root@example.com' })
+      expect(await AuthVerification.guard('admin').verify(token)).toMatchObject({ id: 7, email: 'root@example.com' })
     })
   })
 
