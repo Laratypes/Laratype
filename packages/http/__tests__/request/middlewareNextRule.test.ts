@@ -289,6 +289,16 @@ describe("next() takes", () => {
     expect(warnings()).toEqual([]);
   });
 
+  // The afterEach check of the unhandledRejection event is the assertion on the promise
+  it.each([
+    ["a rejected promise", () => Promise.reject(new Error(SECRET))],
+    ["a rejected promise of another realm", () => runInNewContext(`Promise.reject(new Error("${SECRET}"))`)],
+  ])("an interceptor ignores %s and marks it handled", async (_label, value) => {
+    const app = mount({ kind: "interceptor", name: "Probe", use: (next) => next(value()) });
+    expect(await send(app)).toEqual({ status: 200, text: JSON.stringify({ ok: true }) });
+    expect(warnings()).toEqual([]);
+  });
+
   it("a class middleware next(error) as the recorded error", async () => {
     const app = mount({ kind: "class", name: "Probe", use: (next) => next(new Error(SECRET)) });
     expect((await send(app)).status).toBe(500);
@@ -393,6 +403,27 @@ describe.each(kinds)("a refused next() of a %s that is not the outcome warns onc
     );
     expect((await send(app)).status).toBe(500);
     expect(errorLines(twice)).toBe(1);
+    expect(warnings()).toEqual([]);
+  });
+});
+
+describe("a then that a typed extension has only at the snapshot", () => {
+  it("is refused as a thenable", async () => {
+    let reads = 0;
+    let refusal: unknown;
+    const app = mount({
+      kind: "typed",
+      name: "Probe",
+      use: async (next) => {
+        await next({ get then() { return reads++ ? () => {} : 1; } }).catch((failure: unknown) => {
+          refusal = failure;
+          throw failure;
+        });
+      },
+    });
+    expect((await send(app)).status).toBe(500);
+    expect((refusal as TypeError).message).toBe(refusalOf("typed", "thenable"));
+    expect(handled).toBe(0);
     expect(warnings()).toEqual([]);
   });
 });

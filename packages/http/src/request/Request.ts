@@ -648,6 +648,12 @@ export default class Request extends AppServiceProvider {
                         // What reading it threw can carry a value of the request: the warning does not
                         return refuse(failure, `[@laratype/http] typed middleware ${name}: reading what it passed to next() threw`);
                       }
+                      // The snapshot reads `then` again: a getter can answer it with a function this time
+                      if(typeof (extension as { readonly then?: unknown }).then === "function") {
+                        throw new TypeError(
+                          `[@laratype/http] typed middleware ${name} passed a thenable to next(): pass an object of context keys, or call next()`,
+                        );
+                      }
                       this.checkExtension(extension, name, requestInstance, routeOption.endpoint !== undefined);
                       extensions.push(extension);
                     }
@@ -682,8 +688,9 @@ export default class Request extends AppServiceProvider {
                     const unreadable = unusable(value) === "an unreadable value";
                     const kind = unreadable ? "an unreadable value"
                       : isError(value) ? "an Error" : isResponse(value) ? "a Response" : undefined;
-                    if(kind === undefined) return run();
+                    // Ignored or refused, a rejected promise passed here does not end the process
                     markHandled(value);
+                    if(kind === undefined) return run();
                     const advice = kind === "an Error" ? "call next() without it, and throw an error"
                       : kind === "a Response" ? "return it instead" : "call next() without an argument";
                     return refuse(new TypeError(
