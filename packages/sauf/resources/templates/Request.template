@@ -1,14 +1,23 @@
-import { Request } from "@laratype/http";
-import * as z from "zod";
+import type { AnyEndpoint } from "@laratype/contract";
+import { FormRequest } from "@laratype/validation";
+import type { FormRequestMessages, FormRequestRules } from "@laratype/validation";
 
-export default class {{RequestName}} extends Request {
+// Replace `AnyEndpoint` with the endpoint this class belongs to, from its contract:
+//   import type users from "../../api/users";
+//   type Endpoint = typeof users.store;
+type Endpoint = AnyEndpoint;
 
-  // Define the validation rules for the request
-  public rules() {
-    return z.object({
-      email: z.string(),
-      password: z.string().min(8),
-      age: z.coerce.number<number>().int().min(1),
-    })
+// Mount it on that endpoint, where the handler stays as it is:
+//   r.contract(users, UserController, { endpoints: { store: (r) => r.request({{RequestName}}) } })
+export default class {{RequestName}} extends FormRequest<Endpoint> {
+
+  // Replaces the schema's messages: keys are dot paths of the body's input, `*` for an array index
+  messages(): FormRequestMessages<Endpoint> {
+    return {};
+  }
+
+  // Runs after the schemas passed: a rule returns a message, or undefined for a valid value
+  asyncRules(): FormRequestRules<Endpoint> {
+    return {};
   }
 }

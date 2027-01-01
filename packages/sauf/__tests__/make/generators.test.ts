@@ -447,6 +447,16 @@ describe("make generators", () => {
     expect(stub).not.toContain("AdminGate.ts\"`");
   });
 
+  it("make:request writes a FormRequest with the contract import to fill in", () => {
+    expectOk(runs.request);
+    const stub = readFileSync(join(project, "app/http/requests/DraftRequest.ts"), "utf8");
+    expect(stub).toContain('import { FormRequest } from "@laratype/validation";');
+    expect(stub).toContain("export default class DraftRequest extends FormRequest<Endpoint> {");
+    expect(stub).toContain('//   import type users from "../../api/users";');
+    expect(stub).toContain("r.request(DraftRequest)");
+    expect(stub).not.toContain("rules()");
+  });
+
   it("types:generate gives the nested folder its Prefix", () => {
     expectOk(runs.types);
     const types = join(project, ".laratype/types/app/api/reports/$types.d.ts");
