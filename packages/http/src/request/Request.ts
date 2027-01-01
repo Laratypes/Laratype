@@ -81,8 +81,57 @@ const snapshotExtension = (ext: object): object => {
   return Object.freeze(snapshot);
 };
 
-/** Refuses a call of next(): a rejection with `failure`, already marked handled. */
-type RefuseNext = (failure: unknown) => Promise<never>;
+/**
+ * Refuses a call of next(): a rejection with `failure`, already marked handled. `warning` is what is logged when the
+ * failure is not the outcome of the request: by default its message.
+ */
+type RefuseNext = (failure: unknown, warning?: string) => Promise<never>;
+
+/** The refused calls of next() of one request, each of them seen once. */
+interface RefusalLog {
+  add(failure: unknown, warning: string): void;
+  /** The request has its outcome: warns for each refusal that is not it, and from now on for each one as it comes. */
+  close(outcome: unknown): void;
+}
+
+const createRefusalLog = (): RefusalLog => {
+  let pending: Array<readonly [unknown, string]> | undefined = [];
+  return {
+    add(failure, warning) {
+      if (pending) pending.push([failure, warning]);
+      else console.warn(warning);
+    },
+    close(outcome) {
+      for (const [failure, warning] of pending ?? []) {
+        if (failure !== outcome) console.warn(warning);
+      }
+      pending = undefined;
+    },
+  };
+};
+
+/** The outcome of a request that no error ends: no refusal is it. */
+const NO_ERROR = Symbol();
+
+/** Why next() cannot take a value for what it is: a thenable, or one whose prototype or `then` cannot be read. */
+const unusable = (value: unknown): "a thenable" | "an unreadable value" | undefined => {
+  if ((typeof value !== "object" || value === null) && typeof value !== "function") return undefined;
+  try {
+    Object.getPrototypeOf(value);
+    return typeof (value as { readonly then?: unknown }).then === "function" ? "a thenable" : undefined;
+  } catch {
+    return "an unreadable value";
+  }
+};
+
+/** Marks a native promise handed to a refused next() as handled. Calls the `then` of no other thenable. */
+const markHandled = (value: unknown): void => {
+  try {
+    Promise.prototype.then.call(value, undefined, () => {});
+  } catch {
+    // Not a native promise
+  }
+};
 
 /** What one first next() of a pipeline run handed to its caller. */
 interface Continuation {
@@ -104,6 +153,8 @@ interface NextRun<Arg> {
   readonly hasError: () => boolean;
   /** One list per pipeline run, outermost first: a run that starts finds the calls it is nested in. */
   readonly continuations: Continuation[];
+  /** Where each refused call is noted. */
+  readonly refusals: RefusalLog;
   /** Sees the answer in the step that receives it, before the run settles. */
   readonly onAnswer?: (answer: unknown) => void;
 }
@@ -114,13 +165,14 @@ interface NextRun<Arg> {
  * returns undefined, unless an error is recorded. A refusal that leaves the run also rejects what the runs around it
  * got from next(): those promises are marked handled too, and no other one.
  */
-const runWithNext = async <Arg>({ caller, handle, proceed, onRefused, hasError, continuations, onAnswer }: NextRun<Arg>): Promise<unknown> => {
+const runWithNext = async <Arg>({ caller, handle, proceed, onRefused, hasError, continuations, refusals, onAnswer }: NextRun<Arg>): Promise<unknown> => {
   let called = false;
   let settled = false;
   const failures: unknown[] = [];
   const depth = continuations.length;
-  const refuse: RefuseNext = (failure) => {
+  const refuse: RefuseNext = (failure, warning = (failure as Error).message) => {
     failures.push(failure);
+    refusals.add(failure, warning);
     const rejected = Promise.reject(failure);
     rejected.catch(() => {});
     return rejected;
@@ -129,6 +181,7 @@ const runWithNext = async <Arg>({ caller, handle, proceed, onRefused, hasError, 
   const next = (arg: Arg): Promise<unknown> => {
     if (called || settled) {
       onRefused?.(arg);
+      markHandled(arg);
       const reason = called ? "more than once" : "after it returned";
       return refuse(new TypeError(`[@laratype/http] ${caller} called next() ${reason}`));
     }
@@ -455,6 +508,7 @@ export default class Request extends AppServiceProvider {
         // What typed middleware passed to next(ext), merged into the handler argument once the request step runs
         const extensions: object[] = [];
         const continuations: Continuation[] = [];
+        const refusals = createRefusalLog();
         const next = async (arg?: any): Promise<any> => {
           const currentPipeline = pipelines[index++];
           if(isError(arg)) {
@@ -570,13 +624,14 @@ export default class Request extends AppServiceProvider {
               // A second next() would run the controller a second time (H6 #117)
               return await runWithNext<unknown>({
                 caller: `typed middleware ${name}`,
+                refusals,
                 handle: (run) => middleware.handle(requestInstance, run),
                 hasError: () => error !== undefined,
                 proceed: (ext, refuse) => {
                   try {
                     if(ext !== undefined) {
                       // An error or a Response is no context: the middleware meant to end the request (H59 #507)
-                      const kind = isError(ext) ? "an Error" : isResponse(ext) ? "a Response" : undefined;
+                      const kind = unusable(ext) ?? (isError(ext) ? "an Error" : isResponse(ext) ? "a Response" : undefined);
                       if(kind !== undefined || !isObject(ext)) {
                         throw new TypeError(
                           `[@laratype/http] typed middleware ${name} passed ${kind ?? typeof ext} to next(): pass an object of context keys, or call next()`,
@@ -585,11 +640,19 @@ export default class Request extends AppServiceProvider {
                       }
                       // Snapshot before the rest of the pipeline runs: a middleware that mutates the extension after next()
                       // (or a Proxy that changes its ownKeys) must not change what the handler ctx gets (security review B)
-                      const extension = snapshotExtension(ext);
+                      let extension: object;
+                      try {
+                        extension = snapshotExtension(ext);
+                      } catch (failure) {
+                        markHandled(ext);
+                        // What reading it threw can carry a value of the request: the warning does not
+                        return refuse(failure, `[@laratype/http] typed middleware ${name}: reading what it passed to next() threw`);
+                      }
                       this.checkExtension(extension, name, requestInstance, routeOption.endpoint !== undefined);
                       extensions.push(extension);
                     }
                   } catch (failure) {
+                    markHandled(ext);
                     return refuse(failure);
                   }
                   return next(arg);
@@ -607,11 +670,27 @@ export default class Request extends AppServiceProvider {
                 const interceptor = chain[at++];
                 if(!interceptor) return await next(arg);
                 const handle = interceptor.handle as unknown as (ctx: unknown, next: () => Promise<unknown>) => unknown;
-                return await runWithNext<void>({
-                  caller: `interceptor ${interceptorName(interceptor)}`,
-                  handle: (proceed) => handle(handlerArg, () => proceed()),
+                const name = interceptorName(interceptor);
+                return await runWithNext<unknown>({
+                  caller: `interceptor ${name}`,
+                  refusals,
+                  handle: (proceed) => handle(handlerArg, proceed as () => Promise<unknown>),
                   hasError: () => error !== undefined,
-                  proceed: () => run(),
+                  // next() takes no argument. A value that says the interceptor meant to end the request is refused, as
+                  // typed middleware refuses it; any other one is ignored, so next stays a plain callback (H61 #514)
+                  proceed: (value, refuse) => {
+                    const unreadable = unusable(value) === "an unreadable value";
+                    const kind = unreadable ? "an unreadable value"
+                      : isError(value) ? "an Error" : isResponse(value) ? "a Response" : undefined;
+                    if(kind === undefined) return run();
+                    markHandled(value);
+                    const advice = kind === "an Error" ? "call next() without it, and throw an error"
+                      : kind === "a Response" ? "return it instead" : "call next() without an argument";
+                    return refuse(new TypeError(
+                      `[@laratype/http] interceptor ${name} passed ${kind} to next(): ${advice}`,
+                      kind === "an Error" ? { cause: value } : undefined,
+                    ));
+                  },
                   continuations,
                 });
               };
@@ -638,18 +717,20 @@ export default class Request extends AppServiceProvider {
                 // Read ctx.res lazily only here, for the 0.5 middleware: it gets the real context Response
                 const middlewareRes = typeof res === 'function' ? res() : res;
                 // A middleware may call next() once per run: a second call is a TypeError (H58 #502)
+                const name = currentPipeline.handler.name || "(anonymous)";
                 return await runWithNext<unknown>({
-                  caller: `middleware ${currentPipeline.handler.name || "(anonymous)"}`,
+                  caller: `middleware ${name}`,
+                  refusals,
                   handle: (run) => middleware.handle(requestInstance, middlewareRes, run),
                   hasError: () => error !== undefined,
                   proceed: (value, refuse) => {
-                    // A Response is an answer, never a value for the next step (H59 #507)
-                    if(isResponse(value)) {
-                      return refuse(new TypeError(
-                        `[@laratype/http] middleware ${currentPipeline.handler.name || "(anonymous)"} passed a Response to next(): return it instead`,
-                      ));
-                    }
-                    return next(value);
+                    // A Response is an answer, never a value for the next step (H59 #507), and a thenable is not yet one
+                    const kind = unusable(value) ?? (isResponse(value) ? "a Response" : undefined);
+                    if(kind === undefined) return next(value);
+                    markHandled(value);
+                    const advice = kind === "a Response" ? "return it instead"
+                      : kind === "a thenable" ? "await it first" : "pass a value that can be read";
+                    return refuse(new TypeError(`[@laratype/http] middleware ${name} passed ${kind} to next(): ${advice}`));
                   },
                   // An error handed to a refused next() is still recorded as the answer, as a first next(error) is
                   onRefused: (value) => {
@@ -664,9 +745,19 @@ export default class Request extends AppServiceProvider {
             }
           }
         };
-        const result = await next();
-
-        return error ?? result;
+        let ending: unknown = NO_ERROR;
+        try {
+          const result = await next();
+          const answer = error ?? result;
+          // An Error as the answer is thrown by handle()
+          if(isError(answer)) ending = answer;
+          return answer;
+        } catch (failure) {
+          ending = failure;
+          throw failure;
+        } finally {
+          refusals.close(ending);
+        }
       };
       return pipeline();
     }
