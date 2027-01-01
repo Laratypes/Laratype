@@ -20,7 +20,7 @@ type IsAny<T> = 0 extends 1 & T ? true : false;
 /** The levels a path goes down before any further text is accepted, so a recursive schema stays finite. */
 type Depth = [never, 0, 1, 2, 3, 4, 5];
 
-/** The dot paths of `T`'s fields; `Star` is `"*"` where an array index can be a wildcard, else `never`. */
+/** The dot paths of `T`'s fields, without a field whose name holds a dot; `Star` is `"*"` where an array index can be a wildcard, else `never`. */
 type FieldPaths<T, Star extends string, D extends number = 6> = IsAny<T> extends true
   ? string
   : unknown extends T
@@ -35,10 +35,19 @@ type MemberPaths<T, Star extends string, D extends number> = T extends Leaf
   : T extends readonly (infer Item)[]
     ? `${number}` | Star | `${`${number}` | Star}.${FieldPaths<Item, Star, Depth[D]>}`
     : T extends object
-      ? { [K in keyof T & string]-?: K | `${K}.${FieldPaths<T[K], Star, Depth[D]>}` }[keyof T & string]
+      ? {
+          [K in keyof T & string]-?: K extends `${string}.${string}` ? never : K | `${K}.${FieldPaths<T[K], Star, Depth[D]>}`;
+        }[keyof T & string]
       : never;
 
-type Child<T, K extends string> = T extends readonly (infer Item)[] ? Item : K extends keyof T ? T[K] : unknown;
+/** The member `K` of `T`; a union member without the key adds nothing to the type. */
+type Child<T, K extends string> = unknown extends T
+  ? unknown
+  : T extends readonly (infer Item)[]
+    ? Item
+    : K extends keyof T
+      ? T[K]
+      : never;
 
 /** The type of the value at a dot path of `T`. */
 type ValueAt<T, P extends string> = IsAny<T> extends true

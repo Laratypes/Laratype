@@ -92,6 +92,52 @@ describe("FormRequest types", () => {
     });
   });
 
+  test("a key that holds a dot is no path of either map", () => {
+    const dotted = endpoint.post("/").body(z.object({
+      "user.email": z.string(),
+      user: z.object({ name: z.string(), "first.name": z.string() }),
+    }));
+    typeOnly(() => {
+      const messages: FormRequestMessages<typeof dotted> = { "user.name": "a" };
+      const rules: FormRequestRules<typeof dotted> = { "user.name": () => undefined };
+      // @ts-expect-error a key with a dot cannot be told from a nested path
+      const message: FormRequestMessages<typeof dotted> = { "user.email": "a" };
+      // @ts-expect-error a key with a dot cannot be told from a nested path
+      const rule: FormRequestRules<typeof dotted> = { "user.email": () => undefined };
+      // @ts-expect-error nested too
+      const nested: FormRequestRules<typeof dotted> = { "user.first.name": () => undefined };
+      return { messages, rules, message, rule, nested };
+    });
+  });
+
+  test("a rule on a key of some union members gets the type of those members", () => {
+    const union = endpoint.post("/").body(z.union([
+      z.object({ kind: z.literal("mail"), email: z.string(), to: z.object({ id: z.number() }) }),
+      z.object({ kind: z.literal("sms"), phone: z.number() }),
+    ]));
+    typeOnly(() => {
+      const rules: FormRequestRules<typeof union> = {
+        kind: (value) => {
+          expectTypeOf(value).toEqualTypeOf<"mail" | "sms">();
+          return undefined;
+        },
+        email: (value) => {
+          expectTypeOf(value).toEqualTypeOf<string>();
+          return undefined;
+        },
+        phone: (value) => {
+          expectTypeOf(value).toEqualTypeOf<number>();
+          return undefined;
+        },
+        "to.id": (value) => {
+          expectTypeOf(value).toEqualTypeOf<number>();
+          return undefined;
+        },
+      };
+      return rules;
+    });
+  });
+
   test("a subclass declares messages() and asyncRules(), never authorize() or rules()", () => {
     class Store extends FormRequest<typeof store> {
       messages(): FormRequestMessages<typeof store> {

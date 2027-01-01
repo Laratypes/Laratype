@@ -86,6 +86,23 @@ describe("r.request()", () => {
     expect(mount((r) => r.request(RulesGetter))).toThrow(/RulesGetter declares rules\(\)/);
   });
 
+  it("refuses a static messages() or asyncRules(), an inherited one too", () => {
+    class Messages extends FormRequest {
+      static messages() { return {}; }
+    }
+    class Rules extends FormRequest {
+      static asyncRules() { return {}; }
+    }
+    class Child extends Rules {}
+    class Field extends FormRequest {
+      static asyncRules = undefined;
+    }
+    expect(mount((r) => r.request(Messages))).toThrow(/users\.store: Messages declares static messages\(\).*remove `static`/);
+    expect(mount((r) => r.request(Rules))).toThrow(/Rules declares static asyncRules\(\).*remove `static`/);
+    expect(mount((r) => r.request(Child))).toThrow(/Child declares static asyncRules\(\)/);
+    expect(mount((r) => r.request(Field))).toThrow(/Field declares static asyncRules\(\)/);
+  });
+
   it("creates no instance at boot", () => {
     class Counted extends FormRequest {
       static made = 0;

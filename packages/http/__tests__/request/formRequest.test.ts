@@ -632,3 +632,123 @@ describe("the class", () => {
     expect((await send(app, { email: "no" }, {}, "/old")).status).toBe(422);
   });
 });
+
+/** An app whose one endpoint has `body` as its body schema. */
+const bootBody = (body: z.ZodType, request: unknown) => {
+  const contract = defineContract()({ store: endpoint.post("/").body(body).response(z.unknown()) });
+  const api = defineApi({ users: { contract, path: "/api/users", scopes: [] } });
+  const container = new Container({ deps: depsRegistry });
+  const app = new Hono();
+  container.instance(HTTP_APP, app);
+  new RequestKernel(container).boot();
+  new ResponseKernel(container).boot();
+  Route.api(api, (r) => [r.contract(contract, UserController, { endpoints: { store: (e: any) => e.request(request) } })]).mount(app);
+  return app;
+};
+
+const failure = () => `${logged()?.message} | ${(logged()?.cause as Error | undefined)?.message}`;
+
+describe("a rule path next to a body key that holds a dot", () => {
+  const Dotted = z.object({
+    "user.email": z.string().optional(),
+    user: z.object({ email: z.string().optional() }).optional(),
+    a: z.record(z.string(), z.unknown()).optional(),
+  });
+
+  it.each([
+    ["the whole path", "user.email", { "user.email": "x" }],
+    ["the whole path beside an object without the field", "user.email", { "user.email": "x", user: {} }],
+    ["the last levels", "a.b.c", { a: { "b.c": 1 } }],
+    ["the first levels", "a.b.c", { "a.b": 1 }],
+  ])("is a 500, never a skip: %s", async (_, key, body) => {
+    const rule = vi.fn();
+    const schema = z.object({}).catchall(z.unknown());
+    const app = bootBody(schema, rules(() => ({ [key]: rule })));
+    expect((await send(app, body)).status).toBe(500);
+    expect(rule).not.toHaveBeenCalled();
+    expect(failure()).toContain(`FormRequest Mounted: the rule of "${key}" failed`);
+  });
+
+  it("runs the rule when the path has a value, and skips it when no key is joined", async () => {
+    const rule = vi.fn();
+    const app = bootBody(Dotted, rules(() => ({ "user.email": rule })));
+    expect((await send(app, { "user.email": "x", user: { email: "y" } })).status).toBe(200);
+    expect((await send(app, { user: {} })).status).toBe(200);
+    expect(rule.mock.calls.map(([value]) => value)).toEqual(["y"]);
+  });
+});
+
+describe("a rule path through a collection", () => {
+  it.each(["tags.00", "tags.length", "tags.-1", "items.01.qty", "tags.constructor"])(
+    "refuses %s, which is no array index",
+    async (key) => {
+      const rule = vi.fn();
+      const app = boot(rules(() => ({ [key]: rule })));
+      expect((await send(app, { ...ok, tags: ["ab", "cd"], items: [{ name: "x" }] })).status).toBe(500);
+      expect(rule).not.toHaveBeenCalled();
+      expect(failure()).toContain(`the rule of "${key}" failed`);
+    },
+  );
+
+  it("runs on a canonical index and skips one past the end", async () => {
+    const rule = vi.fn();
+    const app = boot(rules(() => ({ "tags.0": rule, "tags.12": rule })));
+    expect((await send(app, { ...ok, tags: ["ab"] })).status).toBe(200);
+    expect(rule.mock.calls.map(([value]) => value)).toEqual(["ab"]);
+  });
+
+  it.each([
+    ["a Map", () => new Map([["a", "x"]])],
+    ["a Set", () => new Set(["x"])],
+    ["a Map from another realm", () => runInNewContext("new Map()")],
+  ])("is a 500 through %s, and a rule on the value itself runs", async (_, make) => {
+    const schema = z.object({ picked: z.string().transform(() => make() as unknown) });
+    const through = vi.fn();
+    expect((await send(bootBody(schema, rules(() => ({ "picked.a": through }))), { picked: "x" })).status).toBe(500);
+    expect(through).not.toHaveBeenCalled();
+    const whole = vi.fn();
+    expect((await send(bootBody(schema, rules(() => ({ picked: whole }))), { picked: "x" })).status).toBe(200);
+    expect(whole).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the instance the container gives", () => {
+  const Store = rules(() => ({ email: () => "taken" }));
+  const bound = (make: () => unknown) =>
+    boot(Store, undefined, undefined, (container) => { container.bind(Store, make as never); });
+
+  it("may be a subclass of the mounted class", async () => {
+    class Child extends Store {}
+    expect((await send(bound(() => new Child()), ok)).body.errors).toEqual({ email: ["taken"] });
+  });
+
+  it.each([
+    ["another FormRequest", () => new (rules(() => ({})))()],
+    ["the bare base class", () => new FormRequest()],
+    ["a promise of the class", () => Promise.resolve(new Store())],
+    ["a rejecting promise", () => Promise.reject(new Error("late"))],
+    ["an object with the brand", () => ({ [Symbol.for("laratype.validation.formRequest")]: true })],
+    ["undefined", () => undefined],
+    ["null", () => null],
+  ])("is a 500 when it is %s", async (_, make) => {
+    expect((await send(bound(make), ok)).status).toBe(500);
+    expect(logged().message).toContain("the container gave no instance of Mounted");
+    // An unhandled rejection would fail the run after the response
+    await new Promise((r) => setTimeout(r, 10));
+  });
+});
+
+describe("messages() for several issues at one path", () => {
+  const Strong = z.string().min(8).regex(/^\d+$/);
+  const schema = z.object({ code: Strong, codes: z.array(Strong).optional(), other: Strong.optional() });
+
+  it("puts the message in the bag once, and keeps every message of a path without a key", async () => {
+    const app = bootBody(schema, messages(() => ({ code: "Bad code.", "codes.*": "Bad code." })));
+    const { status, body } = await send(app, { code: "ab", codes: ["ab", "cd"], other: "ab" });
+    expect(status).toBe(422);
+    expect(body.errors.code).toEqual(["Bad code."]);
+    expect(body.errors["codes.0"]).toEqual(["Bad code."]);
+    expect(body.errors["codes.1"]).toEqual(["Bad code."]);
+    expect(body.errors.other).toHaveLength(2);
+  });
+});

@@ -548,7 +548,7 @@ export interface RouteEntry extends ApiRoute {
    * (docs/v1/http.md › Default body limit › Per-route body limit).
    */
   readonly bodyLimit?: ResolvedBodyLimit;
-  /** The `FormRequest` class the endpoint's `r.request()` mounted (H10 #137). */
+  /** The `FormRequest` class the endpoint's `r.request()` mounted (H10 #137). @internal */
   readonly formRequest?: FormRequestClass;
   /** Hostname set with `.domain()`, or `undefined` for any host. */
   readonly domain: string | undefined;

@@ -67,6 +67,9 @@ export const checkFormRequestClass = (
   if (!hasBody) fail(`r.request(${name}) needs an endpoint with a body schema (.body())`);
   const refused = refusedMember(value.prototype, name);
   if (refused !== undefined) fail(refused);
+  for (const method of ["messages", "asyncRules"]) {
+    if (method in value) fail(`${name} declares static ${method}(), which is never called. Fix: remove \`static\`.`);
+  }
   return value;
 };
 
@@ -106,14 +109,54 @@ const ignore = (value: unknown): void => {
 /** The value at a rule's path in the validated body, own data properties only. */
 type Found = { readonly present: false } | { readonly present: true; readonly value: unknown };
 
+/** An array takes its indices only, written one way: `0`, `12`. */
+const ARRAY_INDEX = /^(0|[1-9]\d*)$/;
+
+// A brand check, so it holds for a collection of any realm and for a subclass
+const isCollection = (value: unknown): boolean =>
+  [Map.prototype, Set.prototype].some((prototype) => {
+    try {
+      Reflect.get(prototype, "size", value);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+
+/**
+ * A body key that holds a dot reads like a nested path. Called for an absent path: when a level it went through has a
+ * key made of two or more of the remaining segments, the rule cannot be skipped.
+ */
+const refuseDottedKey = (levels: readonly object[], segments: readonly string[]): void => {
+  for (const [depth, level] of levels.entries()) {
+    for (let end = depth + 2; end <= segments.length; end++) {
+      const key = segments.slice(depth, end).join(".");
+      if (Object.hasOwn(level, key)) {
+        throw new TypeError(`the body has the key ${JSON.stringify(key)}, which a rule path cannot tell from a nested path`);
+      }
+    }
+  }
+};
+
 /**
  * Walks `segments` through own data properties. A path that is not there is absent, and so is a member of
- * `Object.prototype`; a member only a getter or a prototype gives is an error, never a skipped rule.
+ * `Object.prototype`. A member only a getter or a prototype gives, a member of an array that is no index, a path
+ * through a `Map` or a `Set` and a dotted key in the way of an absent path are errors, never a skipped rule.
  */
 const readPath = (body: unknown, segments: readonly string[]): Found => {
+  const levels: object[] = [];
+  const absent = (): Found => {
+    refuseDottedKey(levels, segments);
+    return { present: false };
+  };
   let current = body;
   for (const segment of segments) {
-    if (current === null || (typeof current !== "object" && typeof current !== "function")) return { present: false };
+    if (current === null || (typeof current !== "object" && typeof current !== "function")) return absent();
+    if (isCollection(current)) throw new TypeError(`${JSON.stringify(segment)} is read from a Map or a Set`);
+    if (Array.isArray(current) && !ARRAY_INDEX.test(segment)) {
+      throw new TypeError(`${JSON.stringify(segment)} is not an index of an array`);
+    }
+    levels.push(current);
     const own = Object.getOwnPropertyDescriptor(current, segment);
     if (own === undefined) {
       for (let proto: object | null = Object.getPrototypeOf(current); proto !== null; proto = Object.getPrototypeOf(proto)) {
@@ -122,12 +165,12 @@ const readPath = (body: unknown, segments: readonly string[]): Found => {
           throw new TypeError(`${JSON.stringify(segment)} is reached through a prototype of the value`);
         }
       }
-      return { present: false };
+      return absent();
     }
     if (!("value" in own)) throw new TypeError(`${JSON.stringify(segment)} is a getter of the value`);
     current = own.value;
   }
-  return { present: true, value: current };
+  return current === undefined ? absent() : { present: true, value: current };
 };
 
 /** A `messages()` key, split once. */
@@ -174,8 +217,10 @@ export const openFormRequest = (formRequest: FormRequestClass, container: Contai
   };
 
   const instance = attempt("the constructor", () => container.make(formRequest)) as unknown as Record<string, unknown>;
-  if (!attempt("the constructor", () => (instance as { [FORM_REQUEST]?: unknown })[FORM_REQUEST] === true)) {
-    wrong(`the container gave no FormRequest for ${name}`);
+  // Another FormRequest, the base included, would leave out the mounted rules
+  if (!attempt("the constructor", () => Object.prototype.isPrototypeOf.call(formRequest.prototype, instance))) {
+    ignore(instance);
+    wrong(`the container gave no instance of ${name}`);
   }
   const refused = attempt("the constructor", () => refusedMember(instance, name));
   if (refused !== undefined) wrong(refused);
@@ -208,13 +253,19 @@ export const openFormRequest = (formRequest: FormRequestClass, container: Contai
       const found = entries<string>("messages", "string");
       if (found === undefined) return issues;
       const keys: MessageKey[] = found.list.map(([key, message]) => ({ segments: key.split("."), message }));
-      return issues.map((issue) => {
+      // A replaced message stands for every issue at its path: one entry of the bag
+      const replaced = new Set<string>();
+      return issues.flatMap((issue) => {
         const path = issuePath(issue);
         let best: MessageKey | undefined;
         for (const key of keys) {
           if (matches(key.segments, path) && (best === undefined || moreSpecific(key, best))) best = key;
         }
-        return best === undefined ? issue : { message: best.message, path };
+        if (best === undefined) return [issue];
+        const at = path.map(String).join(".");
+        if (replaced.has(at)) return [];
+        replaced.add(at);
+        return [{ message: best.message, path }];
       });
     },
 
@@ -230,7 +281,7 @@ export const openFormRequest = (formRequest: FormRequestClass, container: Contai
         const what = `the rule of ${JSON.stringify(key)}`;
         const segments = key.split(".");
         const target = attempt(what, () => readPath(body, segments));
-        if (!target.present || target.value === undefined) return [];
+        if (!target.present) return [];
         return [{ key, what, rule, segments, value: target.value, scrubbed: attempt(what, () => ruleScrub(segments, [raw, body])) }];
       });
       const failures: Array<{ path: string[]; message: string }> = [];
