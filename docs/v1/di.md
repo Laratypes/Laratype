@@ -333,7 +333,7 @@ Output snapshots: `packages/sauf/__tests__/di/` (`bun run test:di`). CI runs the
 
 ### Status
 merged @ 468c2ec (D4 [#99](https://github.com/Laratypes/Laratype/issues/99)).
-Boot errors of the built app: D15 [#516](https://github.com/Laratypes/Laratype/issues/516) @ 7a58cf47.
+Boot errors of the built app: D15 [#516](https://github.com/Laratypes/Laratype/issues/516) @ 8d1f3b8c.
 
 ### Public API
 [`ServiceProvider.ts` @ 468c2ec](https://github.com/Laratypes/Laratype/blob/468c2ec5b2ba51e92d52ebcd25c41128ea39067c/packages/support/src/ServiceProvider.ts#L1-L86) · [`serve.ts` @ 468c2ec](https://github.com/Laratypes/Laratype/blob/468c2ec5b2ba51e92d52ebcd25c41128ea39067c/packages/laratype/src/serve.ts)
@@ -381,7 +381,7 @@ export { bootProviders } from "@laratype/support";
 None of its own. Errors thrown in `register()` or `boot()` propagate and abort the boot.
 
 **Boot errors of the built app** (`dist/index.js`, and the providers a `dist/cli.js` command boots):
-- A boot that fails prints its error to stderr with its message and stack, as Node shows an error, and once the rollback has finished the process ends with code 1, after stdout and stderr are flushed. A stream that is closed or reports an error is not waited for. Config and env are not dumped.
+- A boot that fails prints its error to stderr with its message and stack, as Node shows an error, and once the rollback has finished the process ends with code 1, after stdout and stderr are flushed. It waits at most 2 seconds for both streams together, and not at all for a stream that is closed or reports an error. Config and env are not dumped. An error's own properties and its cause are printed, so do not put secrets on an error.
 - The error is printed before the providers' `down()` rollback, so a failure in the rollback does not hide it. The error of a nested `bootProviders()` is printed too, even when the provider that called it catches it and the boot goes on. Printing never throws: an error that cannot be inspected is printed as its name and message, or else as one fixed line.
 - An error nothing caught while the app boots (a promise no provider awaits) is printed once, the first one only. Whether the process then ends, and with which code, is decided by the `uncaughtException` listener when there is one, such as the log channel's; without one it ends with code 1.
 - A connection `DatabaseServiceProvider` cannot open is not a boot error: it is logged and the boot goes on.
