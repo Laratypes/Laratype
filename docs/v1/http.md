@@ -28,7 +28,7 @@ Decision record: S1 [#84](https://github.com/Laratypes/Laratype/issues/84), [DEC
 | [Node adapter: stream errors](#node-adapter-stream-errors) | proposed: PR [#454](https://github.com/Laratypes/Laratype/pull/454) @ b8427f90 (H25 [#276](https://github.com/Laratypes/Laratype/issues/276), H28 [#292](https://github.com/Laratypes/Laratype/issues/292)) |
 | [Native Response](#native-response) | proposed: [#481](https://github.com/Laratypes/Laratype/issues/481) (H51), [#485](https://github.com/Laratypes/Laratype/issues/485) (H53) @ 45f9587b |
 | [Exceptions](#exceptions) | proposed: PR [#404](https://github.com/Laratypes/Laratype/pull/404) @ 23875e4e (H29 [#295](https://github.com/Laratypes/Laratype/issues/295), X3 [#392](https://github.com/Laratypes/Laratype/issues/392), H32 [#312](https://github.com/Laratypes/Laratype/issues/312)); error handling merged (#267, #272, #275); contract errors PR #307 @ 1d24eb0 (#108) |
-| [Typed middleware](#typed-middleware) | merged @ 112ec823 (PR [#352](https://github.com/Laratypes/Laratype/pull/352)); one `next()` call proposed: [#502](https://github.com/Laratypes/Laratype/issues/502) (H58) @ [c0fed9ec](https://github.com/Laratypes/Laratype/commit/c0fed9ec7b1a332560e47911f590f7c68e4f8609); what `next()` takes proposed: [#507](https://github.com/Laratypes/Laratype/issues/507) (H59) @ [4f7ed864](https://github.com/Laratypes/Laratype/commit/4f7ed864958838d417ca3e31d07b63e57d692f02); one `next()` rule for every kind proposed: [#514](https://github.com/Laratypes/Laratype/issues/514) (H61) @ [6c7ae5ed](https://github.com/Laratypes/Laratype/commit/6c7ae5ed486e0dbf45ca42e1d1049a91d9d39a3b) |
+| [Typed middleware](#typed-middleware) | merged @ 112ec823 (PR [#352](https://github.com/Laratypes/Laratype/pull/352)); one `next()` call proposed: [#502](https://github.com/Laratypes/Laratype/issues/502) (H58) @ [c0fed9ec](https://github.com/Laratypes/Laratype/commit/c0fed9ec7b1a332560e47911f590f7c68e4f8609); what `next()` takes proposed: [#507](https://github.com/Laratypes/Laratype/issues/507) (H59) @ [4f7ed864](https://github.com/Laratypes/Laratype/commit/4f7ed864958838d417ca3e31d07b63e57d692f02); one `next()` rule for every kind proposed: [#514](https://github.com/Laratypes/Laratype/issues/514) (H61) @ [ef9d25aa](https://github.com/Laratypes/Laratype/commit/ef9d25aa29ee69c7bf64d0b050cba4d7417b2cd3) |
 | [Model binding](#model-binding) | proposed: PR [#420](https://github.com/Laratypes/Laratype/pull/420) @ 076be51a (H14 [#163](https://github.com/Laratypes/Laratype/issues/163), M2: implicit binding, `.withoutImplicitBinding()`, `.scopeBindings()`, generated `Register['models']`) over H7 [#118](https://github.com/Laratypes/Laratype/issues/118) (PR [#379](https://github.com/Laratypes/Laratype/pull/379) @ 1821cd59) |
 | [Policies on routes: .can()](#policies-on-routes-can) | superseded by [Authorization from the contract](#authorization-from-the-contract) (merged @ eef408a8, PR [#416](https://github.com/Laratypes/Laratype/pull/416), [#122](https://github.com/Laratypes/Laratype/issues/122)): the `authorize` capability + `{ policy }` |
 | [Authorization from the contract](#authorization-from-the-contract) | merged @ eef408a8 (PR [#416](https://github.com/Laratypes/Laratype/pull/416), H8 [#122](https://github.com/Laratypes/Laratype/issues/122)) |
@@ -957,7 +957,7 @@ H59 [#507](https://github.com/Laratypes/Laratype/issues/507), what `next()` take
 [4f7ed864](https://github.com/Laratypes/Laratype/commit/4f7ed864958838d417ca3e31d07b63e57d692f02).
 
 H61 [#514](https://github.com/Laratypes/Laratype/issues/514), one `next()` rule and diagnostic for middleware and interceptors: proposed @
-[6c7ae5ed](https://github.com/Laratypes/Laratype/commit/6c7ae5ed486e0dbf45ca42e1d1049a91d9d39a3b).
+[ef9d25aa](https://github.com/Laratypes/Laratype/commit/ef9d25aa29ee69c7bf64d0b050cba4d7417b2cd3).
 
 ### Public API
 [`packages/http/src/middleware/defineMiddleware.ts`](https://github.com/Laratypes/Laratype/blob/112ec823994208673974b071b1a57351042ae121/packages/http/src/middleware/defineMiddleware.ts) ·
@@ -1053,11 +1053,12 @@ interface EndpointRouteBuilder {                       // the r of an endpoints 
   whatever it passes. A second call is refused also when it is made without `await` beside the first one, after the
   middleware returned, or after `next(error)`. The promise a refused call returns raises no unhandled rejection when
   nobody awaits it, for an interceptor too; a promise derived from it (`next().then(...)`) is the caller's to handle.
-  An `Error` passed to a refused `next(error)` of a 0.5 class, in a call made before the pipeline completes, is the
+  An `Error` passed to a refused `next(error)` of a 0.5 class, in a call made before the pipeline completes, that is
+  neither a thenable nor an [unreadable value](#what-next-takes), is the
   answer of the request, as with a first `next(error)`, unless the `TypeError` leaves the middleware
   (`return next(error)` or `await next(error)`): that answers the generic 500; if a middleware around it catches that
   `TypeError`, the passed error is the answer. A 0.5 class that catches the `TypeError` can still return its own answer
-  when the refused call passed no `Error`; typed middleware records no error. In a `catch` around
+  when the refused call passed no such `Error`; typed middleware records no error. In a `catch` around
   `next()`, rethrow with `throw error` instead of calling `next(error)`. Put a retry inside the handler or around the
   outgoing call, not around `next()`.
 - **What `next()` takes:** return a `Response`, throw an error, pass neither to `next()`. One rule holds for a 0.5
@@ -1080,7 +1081,7 @@ interface EndpointRouteBuilder {                       // the r of an endpoints 
   `TypeError` (the generic 500, logged), unless reading the extension threw. An answer of its own is sent as it is,
   `null`, `false`, `0` and `""` included, and a recorded error wins over the refusal. A `handle` that has returned
   `undefined` before its callback calls `next()` has already answered: the late call runs nothing, but an `Error` that a
-  0.5 class passes in it is still the answer of the request if the call comes before the pipeline completes.
+  0.5 class passes in it, neither a thenable nor unreadable, is still the answer of the request if the call comes before the pipeline completes.
 - **`withoutMiddleware`:** drops every middleware of the arguments from what the builder accumulated, by identity (the
   0.5 semantics), and returns a new builder: `r.middleware(Audit).withoutMiddleware(Audit)`. A dropped typed
   middleware's extension leaves the proof with it. Two distinct middleware of structurally identical types (two
@@ -1106,14 +1107,14 @@ interface EndpointRouteBuilder {                       // the r of an endpoints 
 | --- | --- | --- | --- |
 | 0.5 `Middleware` class | any other value, as the previous result of the next middleware: a string, a plain object, `undefined`; an `Error`, which is recorded as the answer | a `Response`; a promise or another thenable; an unreadable value | `middleware <ClassName> passed a Response to next(): return it instead`<br>`middleware <ClassName> passed a thenable to next(): await it first`<br>`middleware <ClassName> passed an unreadable value to next(): pass a value that can be read` |
 | typed middleware | an object of context keys, or nothing | an `Error`, with it as the `cause`; a `Response`; a promise or another thenable; an unreadable value; any other value that is not an object | `typed middleware <name> passed <what> to next(): pass an object of context keys, or call next()`, where `<what>` is `an Error`, `a Response`, `a thenable`, `an unreadable value` or the `typeof` of the value |
-| interceptor | no argument; any other value is ignored, so `next` can be passed as a plain callback | an `Error`, with it as the `cause`; a `Response`; an unreadable value | `interceptor <name> passed an Error to next(): call next() without it, and throw an error`<br>`interceptor <name> passed a Response to next(): return it instead`<br>`interceptor <name> passed an unreadable value to next(): call next() without an argument` |
+| interceptor | no argument; any other value is ignored, so `next` can be passed as a plain callback | an `Error`, with it as the `cause`; a `Response`; a promise or another thenable; an unreadable value | `interceptor <name> passed an Error to next(): call next() without it, and throw an error`<br>`interceptor <name> passed a Response to next(): return it instead`<br>`interceptor <name> passed a thenable to next(): await it first`<br>`interceptor <name> passed an unreadable value to next(): call next() without an argument` |
 
 - An **unreadable value** is an object or a function whose prototype or `then` cannot be read (a revoked Proxy, a trap or
   a getter that throws).
 - A `Response` is a web `Response`, of any realm, or the one `response()` and `redirect()` build.
 - Every kind refuses a second call and a call after `handle` settled, with `called next() more than once` and
   `called next() after it returned`.
-- Nothing after a refused call runs. A native promise passed to a refused call, or ignored by an interceptor, is marked handled, and so are the
+- Nothing after a refused call runs. A native promise passed to a refused call is marked handled, and so are the
   promise the call returns and the promises of the runs around it that the refusal rejects.
 - **The warning:** a refused call whose failure is not the outcome of the request is logged once with `console.warn`,
   with the same text ([Invariants](#typed-middleware) above).
