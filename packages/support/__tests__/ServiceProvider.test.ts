@@ -144,12 +144,12 @@ describe('bootProviders rollback', () => {
         log.push(`${name}.boot`)
         if (opts.failBoot) throw new Error(`${name} boot failed`)
       }
-      // @ts-expect-error some providers break the contract: a synchronous down() that throws
+      // Some providers break the contract: a down() that throws synchronously or returns no promise
       down() {
         log.push(`${name}.down`)
         if (opts.syncDown) throw new Error(`${name} sync down failed`)
         if (opts.failDown) return Promise.reject(new Error(`${name} down failed`))
-        return undefined
+        return undefined as unknown as Promise<void>
       }
     }
   const run = (Providers: Array<typeof ServiceProvider>) => {
