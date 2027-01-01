@@ -83,23 +83,54 @@ const isNamespaceImportAlias = (ts: typeof TS, alias: TS.Symbol) =>
   (alias.declarations ?? []).some(
     (declaration) => ts.isImportEqualsDeclaration(declaration) && ts.isModuleBlock(declaration.parent));
 
+/** The first arguments of the `@Inject(...)` decorators on the constructor params of `sourceFile`, as written. */
+const injectTokens = (ts: typeof TS, sourceFile: TS.SourceFile) => {
+  const tokens: TS.Expression[] = [];
+  const visit = (node: TS.Node) => {
+    if (ts.isParameter(node)) {
+      for (const { expression } of ts.getDecorators(node) ?? []) {
+        if (!ts.isCallExpression(expression) || !expression.arguments.length) continue;
+        const callee = expression.expression;
+        const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
+        if (ts.isIdentifier(name) && name.text === "Inject") tokens.push(expression.arguments[0]!);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return tokens;
+};
+
 /**
- * Whether a slot body (`Dep`, `ns.Dep`), whose first name is `alias`, refers to a class. Every alias on the way is
- * followed, so an alias of an interface, a type alias or an enum does not count.
+ * Whether a slot body (`Dep`, `ns.Dep`), whose first name is `alias`, refers to something that exists at runtime: a
+ * class, a const, a namespace... Every alias on the way is followed, so an interface or a type alias does not count.
+ * An enum counts only as a token (`isToken`): as the type of a param it builds.
  */
-const refersToClass = (ts: typeof TS, checker: TS.TypeChecker, body: TS.Node, alias: TS.Symbol) => {
+const refersToRuntimeValue = (ts: typeof TS, checker: TS.TypeChecker, body: TS.Node, alias: TS.Symbol, isToken: boolean) => {
   const follow = (symbol: TS.Symbol) => (symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol);
-  const members: TS.__String[] = [];
-  for (let node = body; ts.isPropertyAccessExpression(node); node = node.expression) {
-    members.unshift(ts.escapeLeadingUnderscores(node.name.text));
-  }
-  let symbol: TS.Symbol | undefined = follow(alias);
+  const members: string[] = [];
+  for (let node = body; ts.isPropertyAccessExpression(node); node = node.expression) members.unshift(node.name.text);
+  let symbol = follow(alias);
   for (const member of members) {
-    const found: TS.Symbol | undefined = symbol.exports?.get(member);
-    if (!found) return false;
+    // `exports` of a module does not hold what its `export *` brings
+    const found = symbol.flags & ts.SymbolFlags.Module
+      ? checker.getExportsOfModule(symbol).find((exported) => exported.name === member)
+      : symbol.exports?.get(ts.escapeLeadingUnderscores(member));
+    // Not a declared export (a property of a const): it is there if what was reached so far is a value
+    if (!found) break;
     symbol = follow(found);
   }
-  return !!(symbol.flags & ts.SymbolFlags.Class);
+  if (!isToken && symbol.flags & (ts.SymbolFlags.Enum | ts.SymbolFlags.EnumMember)) return false;
+  return !!(symbol.flags & ts.SymbolFlags.Value);
+};
+
+/** The first name of `node` (`Dep` of `Dep.a.b`) with the symbol it has where it is written. */
+const rootSymbol = (ts: typeof TS, checker: TS.TypeChecker, node: TS.Node) => {
+  let root = node;
+  while (ts.isPropertyAccessExpression(root)) root = root.expression;
+  if (!ts.isIdentifier(root)) return undefined;
+  // The innermost declaration in scope: a local class of the same name is not an alias
+  return { root, symbol: checker.resolveName(root.text, root, ts.SymbolFlags.Value | ts.SymbolFlags.Alias, false) };
 };
 
 /** The slots of `sourceFile` that start at an import of the source. */
@@ -108,16 +139,15 @@ const importedSlots = (ts: typeof TS, checker: TS.TypeChecker, sourceFile: TS.So
   const imported = new Map<TS.Node, string>();
   /** The slots naming a `declare` of a `.ts` file: they must not make TypeScript keep the import. */
   const ambient: TS.Node[] = [];
+  const tokens = injectTokens(ts, sourceFile);
   for (const body of slotBodies(ts, sourceFile)) {
-    let root: TS.Node = body;
-    while (ts.isPropertyAccessExpression(root)) root = root.expression;
-    if (!ts.isIdentifier(root)) continue;
-    // The innermost declaration in scope: a local class of the same name is not an alias
-    const symbol = checker.resolveName(root.text, root, ts.SymbolFlags.Value | ts.SymbolFlags.Alias, false);
-    if (!symbol || !(symbol.flags & ts.SymbolFlags.Alias)) continue;
-    if (isNamespaceImportAlias(ts, symbol) && refersToClass(ts, checker, body, symbol)) {
+    const { root, symbol } = rootSymbol(ts, checker, body) ?? {};
+    if (!root || !symbol || !(symbol.flags & ts.SymbolFlags.Alias)) continue;
+    const isToken = () => tokens.some((token) =>
+      token.getText(sourceFile) === body.getText(sourceFile) && rootSymbol(ts, checker, token)?.symbol === symbol);
+    if (isNamespaceImportAlias(ts, symbol) && refersToRuntimeValue(ts, checker, body, symbol, isToken())) {
       throw new Error(
-        `sauf build: ${sourceFile.fileName}: a constructor parameter refers to \`${root.text}\`, an import alias inside a namespace. Fix: name the class itself, not the alias, as the type or in @Inject`,
+        `sauf build: ${sourceFile.fileName}: a constructor parameter refers to a class or another runtime value (a token, for example) by \`${root.text}\`, an import alias inside a namespace. Fix: name the class or value itself, not the alias, as the type or in @Inject`,
       );
     }
     imported.set(root, root.text);

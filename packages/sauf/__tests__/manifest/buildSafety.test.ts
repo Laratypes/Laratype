@@ -126,8 +126,9 @@ describe('sauf build: the manifest is written last', () => {
 
 describe('sauf build: an import alias inside a namespace', () => {
   const outer =
-    'namespace Outer {\n  export class Dep {}\n  export interface Shape { a: string }\n  export type Id = string;\n' +
-    '  export enum Color { Red }\n}\nclass Other {}\n';
+    'namespace Outer {\n  export class Dep { static TOKEN = Symbol() }\n  export interface Shape { a: string }\n  export type Id = string;\n' +
+    '  export enum Color { Red }\n  export const LOGGER = Symbol();\n  export const tokens = { db: Symbol() };\n' +
+    '  export const Anon = class {};\n  export interface Both { a: string }\n  export const Both = Symbol();\n}\nclass Other {}\n';
   const source = (alias: string, classes: string) =>
     `${outer}function Inject(_: unknown): any { return () => {}; }\nnamespace Inner {\n  ${alias}\n${classes}\n}\nexport default Inner;\n`;
 
@@ -136,16 +137,37 @@ describe('sauf build: an import alias inside a namespace', () => {
     ['a member of it', 'import ns = Outer;', 'readonly dep: ns.Dep', 'ns'],
     ['an alias made through another alias', 'import ns = Outer;\n  import Dep = ns.Dep;', 'readonly dep: Dep', 'Dep'],
     ['a token in @Inject', 'import A = Outer.Dep;', '@Inject(A) readonly dep: unknown', 'A'],
-  ])('fails the build when a constructor parameter refers to a class by %s', async (_, alias, param, name) => {
+    ['a symbol token', 'import T = Outer.LOGGER;', '@Inject(T) readonly dep: unknown', 'T'],
+    ['a member of a token object', 'import T = Outer.tokens;', '@Inject(T.db) readonly dep: unknown', 'T'],
+    ['a static member of a class', 'import A = Outer.Dep;', '@Inject(A.TOKEN) readonly dep: unknown', 'A'],
+    ['an enum as a token', 'import C = Outer.Color;', '@Inject(C) readonly dep: unknown', 'C'],
+    ['an enum member as a token', 'import C = Outer.Color;', '@Inject(C.Red) readonly dep: unknown', 'C'],
+    ['a class expression', 'import A = Outer.Anon;', '@Inject(A) readonly dep: unknown', 'A'],
+    ['an interface merged with a const', 'import B = Outer.Both;', 'readonly dep: B', 'B'],
+    ['a namespace as a token', 'import ns = Outer;', '@Inject(ns) readonly dep: unknown', 'ns'],
+  ])('fails the build when a constructor parameter refers to a runtime value by %s', async (_, alias, param, name) => {
     const dir = project({ 'app/services/Spaced.ts': source(alias, `  export class Spaced { constructor(${param}) {} }`) });
     runTsc(dir);
     await expect(runSaufBuild(dir)).rejects.toThrow(
       new RegExp(
-        `Spaced\\.ts: a constructor parameter refers to \`${name}\`, an import alias inside a namespace\\. ` +
-        'Fix: name the class itself, not the alias, as the type or in @Inject',
+        `Spaced\\.ts: a constructor parameter refers to a class or another runtime value \\(a token, for example\\) by \`${name}\`, ` +
+        'an import alias inside a namespace\\. ' +
+        'Fix: name the class or value itself, not the alias, as the type or in @Inject',
       ),
     );
     expect(existsSync(join(dir, 'dist/app.manifest.js'))).toBe(false);
+  });
+
+  it('fails the build for a class that an "export *" brings to a namespace alias', async () => {
+    const dir = project({
+      'app/services/Dep.ts': 'export class Dep {}\n',
+      'app/services/barrel.ts': 'export * from "./Dep";\n',
+      'app/services/Spaced.ts':
+        'import * as Mod from "./barrel";\nnamespace Inner {\n  import ns = Mod;\n' +
+        '  export class Spaced { constructor(readonly dep: ns.Dep) {} }\n}\nexport default Inner;\n',
+    });
+    runTsc(dir);
+    await expect(runSaufBuild(dir)).rejects.toThrow('by `ns`, an import alias inside a namespace');
   });
 
   it.each([
