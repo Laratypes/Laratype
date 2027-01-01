@@ -9,7 +9,7 @@ import { RollupPluginSwc } from '../../src/utils/plugin';
 import { warmupSwcOptions } from './support/pipeline';
 
 /**
- * T2 #102: `laratype:di` in the `sauf dev` chain (`warmup.ts`): DI transform -> SWC through Vite SSR,
+ * T2 #102: `laratype:di` in the `sauf dev` chain (`plugins.ts`): DI transform -> SWC through Vite SSR,
  * with `virtual:laratype/di` resolved to `@laratype/core`.
  */
 const appDir = fileURLToPath(new URL('./plugin-app', import.meta.url));
@@ -56,7 +56,7 @@ describe('laratype:di plugin through Vite SSR', () => {
       esbuild: false,
       optimizeDeps: { noDiscovery: true },
       server: { middlewareMode: true, hmr: false, watch: null },
-      // Same order as `warmup.ts`.
+      // Same order as `plugins.ts`.
       plugins: [laratypeDi(), RollupPluginSwc(warmupSwcOptions())],
     });
   });

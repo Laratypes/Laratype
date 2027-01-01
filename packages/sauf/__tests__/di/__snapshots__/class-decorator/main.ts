@@ -1,5 +1,4 @@
-import { __laratype_deps } from "virtual:laratype/di";
-import { Container, Injectable, hasOwnDeps, assertEqual } from 'virtual:laratype/di';
+import { __laratype_deps } from "virtual:laratype/di";import { Container, Injectable, hasOwnDeps, assertEqual } from 'virtual:laratype/di';
 import AnonDecorated from './anon.js';
 
 class Dep {}
@@ -13,14 +12,12 @@ function Replace<T extends new (...args: any[]) => any>(target: T) {
 @Injectable()
 export class Svc {
   constructor(public dep: Dep) {}
-}
-__laratype_deps(Svc, [() => Dep], { params: ["dep"] });
+};__laratype_deps(Svc, [() => Dep], { params: ["dep"] });
 
 @Replace
 export class Swapped {
   constructor(public dep: Dep) {}
-}
-__laratype_deps(Swapped, [() => Dep], { params: ["dep"] });
+};__laratype_deps(Swapped, [() => Dep], { params: ["dep"] });
 
 const c = new Container();
 assertEqual(c.resolve<Svc>(Svc).dep instanceof Dep, true, '@Injectable() class');

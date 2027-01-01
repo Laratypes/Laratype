@@ -124,7 +124,7 @@ describe('framework classes resolved by the container from dist/', () => {
 });
 
 // A framework base class carries its own entry in `dist/` too: `@laratype/http`'s `Controller` is registered with `[]`.
-// An app subclass with its own constructor and no metadata (`sauf build` runs no transform yet, B2 #126) must fail
+// An app subclass with its own constructor that no transform saw (no metadata) must fail
 // closed rather than be built with the base class's arguments. The result also pins the base entry, so the test cannot
 // pass just because a missing entry throws the same error.
 const refuseUnregisteredSubclass = (load: string) => `

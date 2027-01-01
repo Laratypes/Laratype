@@ -103,7 +103,7 @@ describe('untransformed subclass of a registered class (T4 #116)', () => {
     constructor() {}
   }
   __laratype_deps(Controller, [], { params: [] })
-  // `sauf build` runs no transform yet (B2 #126), so an app subclass can have an own constructor and no entry.
+  // A subclass the transform never saw (outside the app) can have an own constructor and no entry.
   class UserController extends Controller {
     constructor(public users: UserService) {
       super()

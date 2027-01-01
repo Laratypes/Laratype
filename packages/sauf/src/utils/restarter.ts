@@ -47,6 +47,14 @@ export class DevRestarter<T extends { down(): unknown }> {
     return this.running;
   }
 
+  /** Waits for a running restart, then takes the instance down. */
+  async stop(): Promise<void> {
+    await this.running;
+    const previous = this.instance;
+    this.instance = undefined;
+    await previous?.down();
+  }
+
   private async once() {
     const previous = this.instance;
     this.instance = undefined;

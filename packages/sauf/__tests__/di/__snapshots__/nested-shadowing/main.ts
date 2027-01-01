@@ -1,19 +1,16 @@
-import { __laratype_deps } from "virtual:laratype/di";
-import { Container, getDeps, assertEqual } from 'virtual:laratype/di';
+import { __laratype_deps } from "virtual:laratype/di";import { Container, getDeps, assertEqual } from 'virtual:laratype/di';
 
 export class Dep {}
 
 export class Box<Dep> {
   constructor(public value: Dep) {}
-}
-__laratype_deps(Box, [{ unresolved: "Dep", index: 0 }], { params: ["value"] });
+};__laratype_deps(Box, [{ unresolved: "Dep", index: 0 }], { params: ["value"] });
 
 export function makeService() {
   class Local {}
   class Inner {
     constructor(public local: Local, public dep: Dep) {}
-  }
-__laratype_deps(Inner, [() => Local, () => Dep], { params: ["local","dep"] });
+  };__laratype_deps(Inner, [() => Local, () => Dep], { params: ["local","dep"] });
   return { Inner, Local };
 }
 

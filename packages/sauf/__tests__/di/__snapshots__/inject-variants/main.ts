@@ -1,5 +1,4 @@
-import { __laratype_deps } from "virtual:laratype/di";
-import * as di from 'virtual:laratype/di';
+import { __laratype_deps } from "virtual:laratype/di";import * as di from 'virtual:laratype/di';
 import { Container, Inject, assertEqual } from 'virtual:laratype/di';
 
 const NAME = 'app.name';
@@ -17,8 +16,7 @@ export class Svc {
     @Use(NAME) public name: string,
     @Inject('missing') public optional?: Clock,
   ) {}
-}
-__laratype_deps(Svc, [() => TOKENS.clock, () => NAME, () => 'missing'], { params: ["clock","name","optional"], optional: [2] });
+};__laratype_deps(Svc, [() => TOKENS.clock, () => NAME, () => 'missing'], { params: ["clock","name","optional"], optional: [2] });
 
 const c = new Container().bind(TOKENS.clock, { now: () => 1 }).bind(NAME, 'laratype').bind('missing', undefined);
 const s = c.resolve<Svc>(Svc);

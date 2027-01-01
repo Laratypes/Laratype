@@ -1,13 +1,11 @@
-import { __laratype_deps } from "virtual:laratype/di";
-import { Container, getDeps, hasOwnDeps, isAbstract, assertEqual } from 'virtual:laratype/di';
+import { __laratype_deps } from "virtual:laratype/di";import { Container, getDeps, hasOwnDeps, isAbstract, assertEqual } from 'virtual:laratype/di';
 
 class A {}
 class B {}
 
 export class Parent {
   constructor(public a: A) {}
-}
-__laratype_deps(Parent, [() => A], { params: ["a"] });
+};__laratype_deps(Parent, [() => A], { params: ["a"] });
 export class ChildNoCtor extends Parent {
   extra = 1;
 }
@@ -16,8 +14,7 @@ export class ChildOwnCtor extends Parent {
   constructor(public b: B) {
     super(new A());
   }
-}
-__laratype_deps(ChildOwnCtor, [() => B], { params: ["b"] });
+};__laratype_deps(ChildOwnCtor, [() => B], { params: ["b"] });
 export class ChildRest extends Parent {
   constructor(...args: any[]) {
     super(...(args as [A]));
@@ -25,12 +22,10 @@ export class ChildRest extends Parent {
 }
 abstract class AbstractBase {
   constructor(public a: A) {}
-}
-__laratype_deps(AbstractBase, [() => A], { params: ["a"], abstract: true });
+};__laratype_deps(AbstractBase, [() => A], { params: ["a"], abstract: true });
 export class Concrete extends AbstractBase {}
 // An abstract class without its own constructor: flagged, but its subclass still gets Parent's deps.
-abstract class AbstractMid extends Parent {}
-__laratype_deps(AbstractMid, null, { params: [], abstract: true });
+abstract class AbstractMid extends Parent {};__laratype_deps(AbstractMid, null, { params: [], abstract: true });
 export class Leaf extends AbstractMid {}
 
 assertEqual(hasOwnDeps(ChildNoCtor), false, 'no own constructor -> no own entry');

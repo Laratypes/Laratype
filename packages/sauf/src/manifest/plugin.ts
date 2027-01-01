@@ -59,8 +59,9 @@ const manifestCode = (projectDir: string): string => {
 /**
  * Internal (not part of the package API): hands `scan`, the plain scan `sauf` registered the commands from, to `plugin`
  * for its first manifest load (appStart). The load uses it without scanning only while the scanned folders still list
- * the same entries, and discards it after that first load (or on a manifest file add/delete). The check compares names
- * and entry types: a changed target of a symlink or junction is not noticed.
+ * the same entries and every folder and followed symlink still resolves inside the project, and discards it after that
+ * first load (or on a manifest file add/delete). The check compares names and entry types: a link pointed elsewhere
+ * inside the project, at the same names, is not noticed.
  */
 export function primeManifest(plugin: Plugin, scan: ManifestScan): void {
   const state = states.get(plugin);

@@ -1,5 +1,4 @@
-import { __laratype_deps } from "virtual:laratype/di";
-import { Container, Inject, Inject as Use, assertEqual } from 'virtual:laratype/di';
+import { __laratype_deps } from "virtual:laratype/di";import { Container, Inject, Inject as Use, assertEqual } from 'virtual:laratype/di';
 import type { Mailer } from './tokens.js';
 import { MAILER, APP_NAME } from './tokens.js';
 
@@ -14,8 +13,7 @@ export class Notifier {
   notify() {
     return this.mailer.send(this.appName);
   }
-}
-__laratype_deps(Notifier, [() => MAILER, () => APP_NAME, () => Clock], { params: ["mailer","appName","clock"] });
+};__laratype_deps(Notifier, [() => MAILER, () => APP_NAME, () => Clock], { params: ["mailer","appName","clock"] });
 
 const c = new Container()
   .bind(MAILER, { send: (to: string) => `sent:${to}` })

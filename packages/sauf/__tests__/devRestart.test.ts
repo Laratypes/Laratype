@@ -155,3 +155,25 @@ describe('shouldRestart', () => {
     expect(shouldRestart('add', '/p/app/api/x.ts', undefined)).toBe(false);
   });
 });
+
+describe('DevRestarter.stop', () => {
+  it('waits for a running restart, then takes the instance down once', async () => {
+    const log: string[] = [];
+    let release!: () => void;
+    let n = 0;
+    const restarter = new DevRestarter(async () => {
+      const i = n++;
+      if (i === 1) await new Promise<void>((r) => (release = r));
+      return instance(String(i), log);
+    }, () => {});
+    await restarter.start();
+    void restarter.restart();
+    await new Promise((r) => setTimeout(r, 5));
+    const stopped = restarter.stop();
+    release();
+    await stopped;
+    await restarter.stop();
+    expect(log).toEqual(['down 0', 'down 1']);
+    expect(restarter.current).toBeUndefined();
+  });
+});
