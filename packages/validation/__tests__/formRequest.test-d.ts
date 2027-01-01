@@ -255,6 +255,34 @@ describe("FormRequest types", () => {
       });
     });
 
+    test("records of objects and arrays of objects, one level deeper, with null and undefined members", () => {
+      const body = endpoint.post("/").body(z.object({
+        y: z.object({
+          x: z.record(z.string(), z.object({ a: z.number() }).nullable()).nullable().optional(),
+          list: z.union([z.array(z.object({ a: z.number() }).optional()), Strings, z.null(), z.undefined()]),
+        }),
+      }));
+      typeOnly(() => {
+        const rules: FormRequestRules<typeof body> = {
+          "y.x.k": (value) => {
+            expectTypeOf(value).toEqualTypeOf<number | { a: number } | null>();
+            return undefined;
+          },
+          "y.x.k.a": (value) => {
+            expectTypeOf(value).toEqualTypeOf<number | { a: number } | null>();
+            return undefined;
+          },
+          "y.list.0.a": (value) => {
+            expectTypeOf(value).toEqualTypeOf<string | number | { a: number }>();
+            return undefined;
+          },
+        };
+        // @ts-expect-error the record branch and the deeper paths are part of the type
+        const narrow: FormRequestRules<typeof body> = { "y.list.0": (v: string) => undefined };
+        return { rules, narrow };
+      });
+    });
+
     test("a record or an array as the whole body", () => {
       const body = endpoint.post("/").body(z.union([z.array(z.number()), Strings]));
       typeOnly(() => {
