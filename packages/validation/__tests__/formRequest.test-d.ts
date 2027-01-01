@@ -138,6 +138,25 @@ describe("FormRequest types", () => {
     });
   });
 
+  test("an array member of a union gives a value at an index only", () => {
+    const mixed = endpoint.post("/").body(z.object({
+      x: z.union([z.array(z.number()), z.object({ name: z.string() })]),
+    }));
+    typeOnly(() => {
+      const rules: FormRequestRules<typeof mixed> = {
+        "x.name": (value) => {
+          expectTypeOf(value).toEqualTypeOf<string>();
+          return undefined;
+        },
+        "x.0": (value) => {
+          expectTypeOf(value).toEqualTypeOf<number>();
+          return undefined;
+        },
+      };
+      return rules;
+    });
+  });
+
   test("a subclass declares messages() and asyncRules(), never authorize() or rules()", () => {
     class Store extends FormRequest<typeof store> {
       messages(): FormRequestMessages<typeof store> {

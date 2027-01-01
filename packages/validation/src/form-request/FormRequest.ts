@@ -40,11 +40,13 @@ type MemberPaths<T, Star extends string, D extends number> = T extends Leaf
         }[keyof T & string]
       : never;
 
-/** The member `K` of `T`; a union member without the key adds nothing to the type. */
+/** The member `K` of `T`; a union member without the key, an array without an index, adds nothing to the type. */
 type Child<T, K extends string> = unknown extends T
   ? unknown
   : T extends readonly (infer Item)[]
-    ? Item
+    ? K extends `${number}`
+      ? Item
+      : never
     : K extends keyof T
       ? T[K]
       : never;

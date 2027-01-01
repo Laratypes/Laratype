@@ -679,8 +679,8 @@ describe("a rule path next to a body key that holds a dot", () => {
 });
 
 describe("a rule path through a collection", () => {
-  it.each(["tags.00", "tags.length", "tags.-1", "items.01.qty", "tags.constructor"])(
-    "refuses %s, which is no array index",
+  it.each(["tags.00", "tags.-1", "tags.-0", "tags.1e3", "items.01.qty", "items.0x.qty"])(
+    "refuses %s, a number that is no array index",
     async (key) => {
       const rule = vi.fn();
       const app = boot(rules(() => ({ [key]: rule })));
@@ -689,6 +689,25 @@ describe("a rule path through a collection", () => {
       expect(failure()).toContain(`the rule of "${key}" failed`);
     },
   );
+
+  it.each(["tags.length", "tags.constructor", "tags.map", "tags.__proto__", "tags.name", "tags.-a", "items.length.qty"])(
+    "finds nothing at %s, as at any other name on an array",
+    async (key) => {
+      const rule = vi.fn();
+      const app = boot(rules(() => ({ [key]: rule })));
+      expect((await send(app, { ...ok, tags: ["ab", "cd"], items: [{ name: "x" }] })).status).toBe(200);
+      expect(rule).not.toHaveBeenCalled();
+    },
+  );
+
+  it("skips a member rule of a union when the body holds the array", async () => {
+    const schema = z.object({ x: z.union([z.array(z.string()), z.object({ name: z.string() })]) });
+    const rule = vi.fn();
+    const app = bootBody(schema, rules(() => ({ "x.name": rule })));
+    expect((await send(app, { x: ["a"] })).status).toBe(200);
+    expect((await send(app, { x: { name: "b" } })).status).toBe(200);
+    expect(rule.mock.calls.map(([value]) => value)).toEqual(["b"]);
+  });
 
   it("runs on a canonical index and skips one past the end", async () => {
     const rule = vi.fn();

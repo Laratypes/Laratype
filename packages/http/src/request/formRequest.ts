@@ -67,6 +67,8 @@ export const checkFormRequestClass = (
   if (!hasBody) fail(`r.request(${name}) needs an endpoint with a body schema (.body())`);
   const refused = refusedMember(value.prototype, name);
   if (refused !== undefined) fail(refused);
+  const refusedStatic = refusedMember(value, name);
+  if (refusedStatic !== undefined) fail(refusedStatic);
   for (const method of ["messages", "asyncRules"]) {
     if (method in value) fail(`${name} declares static ${method}(), which is never called. Fix: remove \`static\`.`);
   }
@@ -109,8 +111,11 @@ const ignore = (value: unknown): void => {
 /** The value at a rule's path in the validated body, own data properties only. */
 type Found = { readonly present: false } | { readonly present: true; readonly value: unknown };
 
-/** An array takes its indices only, written one way: `0`, `12`. */
+/** An array index, written one way: `0`, `12`. */
 const ARRAY_INDEX = /^(0|[1-9]\d*)$/;
+
+/** A segment that reads as a number, so on an array it is meant as an index. */
+const NUMERIC = /^-?\d/;
 
 // A brand check, so it holds for a collection of any realm and for a subclass
 const isCollection = (value: unknown): boolean =>
@@ -140,7 +145,8 @@ const refuseDottedKey = (levels: readonly object[], segments: readonly string[])
 
 /**
  * Walks `segments` through own data properties. A path that is not there is absent, and so is a member of
- * `Object.prototype`. A member only a getter or a prototype gives, a member of an array that is no index, a path
+ * `Object.prototype` or a name on an array. A member only a getter or a prototype gives, a number on an array that is
+ * no index, a path
  * through a `Map` or a `Set` and a dotted key in the way of an absent path are errors, never a skipped rule.
  */
 const readPath = (body: unknown, segments: readonly string[]): Found => {
@@ -153,10 +159,12 @@ const readPath = (body: unknown, segments: readonly string[]): Found => {
   for (const segment of segments) {
     if (current === null || (typeof current !== "object" && typeof current !== "function")) return absent();
     if (isCollection(current)) throw new TypeError(`${JSON.stringify(segment)} is read from a Map or a Set`);
-    if (Array.isArray(current) && !ARRAY_INDEX.test(segment)) {
-      throw new TypeError(`${JSON.stringify(segment)} is not an index of an array`);
-    }
     levels.push(current);
+    // An array has fields at its indices only: any other name is absent, as on a union member without the key
+    if (Array.isArray(current) && !ARRAY_INDEX.test(segment)) {
+      if (NUMERIC.test(segment)) throw new TypeError(`${JSON.stringify(segment)} is not an index of an array`);
+      return absent();
+    }
     const own = Object.getOwnPropertyDescriptor(current, segment);
     if (own === undefined) {
       for (let proto: object | null = Object.getPrototypeOf(current); proto !== null; proto = Object.getPrototypeOf(proto)) {

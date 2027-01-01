@@ -103,6 +103,19 @@ describe("r.request()", () => {
     expect(mount((r) => r.request(Field))).toThrow(/Field declares static asyncRules\(\)/);
   });
 
+  it("refuses a static authorize() or rules(), an inherited one too", () => {
+    class Authorize extends FormRequest {
+      static authorize() { return true; }
+    }
+    class Rules extends FormRequest {
+      static get rules(): never { throw new Error("not read at boot"); }
+    }
+    class Child extends Authorize {}
+    expect(mount((r) => r.request(Authorize))).toThrow(/users\.store: Authorize declares authorize\(\).*\.authorize\(\)/);
+    expect(mount((r) => r.request(Rules))).toThrow(/Rules declares rules\(\).*asyncRules\(\)/);
+    expect(mount((r) => r.request(Child))).toThrow(/Child declares authorize\(\)/);
+  });
+
   it("creates no instance at boot", () => {
     class Counted extends FormRequest {
       static made = 0;
