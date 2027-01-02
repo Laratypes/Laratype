@@ -661,13 +661,11 @@ describe('route paths that are accepted keep serving', () => {
   it('proves every ordinary regex from docs/v1, examples and tests on both routers', async () => {
     for (const makeRouter of [() => new Hono(), () => new Hono({ router: new TrieRouter() })]) {
       const app = makeRouter()
-      const adHoc = ordinary.map(([pattern], index) =>
-        Route.api(pingTree, (r) => [
-          r.contract(ping, PingController as never),
-          r.get(`/n${index}/:p{${pattern}}`, (_req, params) => ({ route: 'v', params })),
-        ]).mount(app),
-      )
-      expect(adHoc.length).toBe(ordinary.length)
+      const mounted = Route.api(pingTree, (r) => [
+        r.contract(ping, PingController as never),
+        ...ordinary.map(([pattern], index) => r.get(`/n${index}/:p{${pattern}}`, (_req, params) => ({ route: 'v', params }))),
+      ]).mount(app)
+      expect(mounted.length).toBe(ordinary.length + 1)
       for (let index = 0; index < ordinary.length; index++) {
         const [pattern, sample] = ordinary[index]!
         const res = await app.request(`/n${index}/${sample}`)
