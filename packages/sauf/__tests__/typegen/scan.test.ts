@@ -200,7 +200,7 @@ describe('emit', () => {
 });
 
 describe('scopeWarnings', () => {
-  const warning = (file: string) => `"${file}": this scope file has no contract below it and is not part of the generated tree`;
+  const warning = (file: string) => `"${file}": this scope file has no contract below it, so it applies to none`;
 
   it('names every scope file without a contract in its folder or below it', () => {
     const files = ['_scope.ts', 'admin/_scope.ts', 'users/[user]/_scope.ts', 'users/[user]/likes/_scope.ts', 'users/index.ts'];

@@ -936,8 +936,30 @@ describe("laratype:api refresh and coalescing", () => {
       writeFileSync(join(dir, "app/api/things.ts"), "export default {}\n");
       await api.rescan();
       expect(warn.mock.calls).toEqual([
-        ['[laratype:api] "admin/_scope.ts": this scope file has no contract below it and is not part of the generated tree'],
+        ['[laratype:api] "admin/_scope.ts": this scope file has no contract below it, so it applies to none'],
       ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("reports the scope file of each root, although both have the same path under their root", async () => {
+    const dir = project("orphan-scope-roots");
+    for (const root of ["app/api", "app/api2"]) {
+      mkdirSync(join(dir, root, "admin"), { recursive: true });
+      writeFileSync(join(dir, root, "admin/_scope.ts"), "export default {}\n");
+    }
+    let root = "app/api";
+    const warn = vi.spyOn(Console, "warn").mockImplementation(() => {});
+    try {
+      const { api } = await opened(dir, { config: () => ({ api: { root } }) });
+      await api.rescan();
+      expect(warn).toHaveBeenCalledTimes(1);
+      root = "app/api2";
+      await api.rescan();
+      await api.rescan();
+      const message = '[laratype:api] "admin/_scope.ts": this scope file has no contract below it, so it applies to none';
+      expect(warn.mock.calls).toEqual([[message], [message]]);
     } finally {
       warn.mockRestore();
     }

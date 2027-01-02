@@ -219,16 +219,17 @@ export function scanFiles(files: readonly string[], base: string): ContractTree 
   return { contracts: contracts.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)), folders };
 }
 
-/**
- * One line for each `_scope.ts` with no contract in its folder or below it: nothing in the generated tree uses it.
- * `sauf types:generate` and the dev scan print them.
- */
-export const scopeWarnings = (tree: ContractTree): string[] => {
+/** Each `_scope.ts` (root-relative) with no contract in its folder or below it, so it applies to none. */
+export const unusedScopes = (tree: ContractTree): string[] => {
   const used = new Set(tree.contracts.flatMap((contract) => contract.scopes));
-  return tree.folders.flatMap(({ scope }) =>
-    scope === undefined || used.has(scope) ? [] : [`${quote(scope)}: this scope file has no contract below it and is not part of the generated tree`],
-  );
+  return tree.folders.flatMap(({ scope }) => (scope === undefined || used.has(scope) ? [] : [scope]));
 };
+
+/** The warning for one unused scope file. */
+export const scopeWarning = (file: string): string => `${quote(file)}: this scope file has no contract below it, so it applies to none`;
+
+/** One warning for each unused scope file: `sauf types:generate` and the dev scan print them. */
+export const scopeWarnings = (tree: ContractTree): string[] => unusedScopes(tree).map(scopeWarning);
 
 /**
  * Lists the files under `rootDir` (root-relative, `/` separators). Private folders (`_x`, `$x`), `node_modules` and

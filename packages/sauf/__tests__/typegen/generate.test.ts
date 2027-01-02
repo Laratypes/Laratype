@@ -374,7 +374,7 @@ describe('sauf types:generate with a scope file that has no contract below it', 
       const generated = await runTypesGenerate(dir, {});
       expect(generated.files.map((f) => f.path)).toContain('.laratype/api/index.gen.ts');
       expect(warn.mock.calls.map(([message]) => message).filter((message) => String(message).includes('_scope'))).toEqual([
-        '[sauf types:generate] "admin/_scope.ts": this scope file has no contract below it and is not part of the generated tree',
+        '[sauf types:generate] "admin/_scope.ts": this scope file has no contract below it, so it applies to none',
       ]);
     } finally {
       warn.mockRestore();

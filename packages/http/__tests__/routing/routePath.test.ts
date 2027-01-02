@@ -1024,11 +1024,12 @@ const concreteProbesFor = (path: string, rng: () => number): Set<string> => {
 }
 
 const plainSegment = /^[A-Za-z0-9._~!,;=&'@-]+$/
+const maxProbesPerForm = 8
 
 /**
  * The probes an accepted route has to answer, decided from the written path alone, never from what Hono answers: a
  * probe that keeps every literal segment as written, where each param takes a sample its own regex matches as a whole
- * (`new RegExp("^(?:" + regex + ")$")`). The last param of a path ending with "?" may also be left out. Nothing is
+ * (`new RegExp("^(?:" + regex + ")$")`), in up to `maxProbesPerForm` combinations. The last param of a path ending with "?" may also be left out. Nothing is
  * claimed for a path with a wildcard, another optional param, an empty segment before the end, or a literal segment a
  * URL would rewrite, nor where one of the two conditions below holds. Those are only checked for unexpected matches.
  */
@@ -1043,34 +1044,59 @@ const mustMatchProbesFor = (path: string): Set<string> => {
   if (emptySegmentDroppedByExpansion) return probes
   const forms = optional ? [segments, segments.slice(0, -1)] : [segments]
   for (const form of forms) {
-    for (const sample of probeSamples) {
-      const parts: string[] = []
-      const accepted = form.every((segment, index) => {
-        if (segment.startsWith(':')) {
-          if (segment.endsWith('?')) return false
-          const brace = segment.indexOf('{')
-          parts.push(sample)
-          return brace === -1 || new RegExp(`^(?:${segment.slice(brace + 1, -1)})$`).test(sample)
-        }
-        parts.push(segment)
-        if (segment === '') return index === form.length - 1
-        return segment !== '.' && segment !== '..' && plainSegment.test(segment)
+    const plain = form.every((segment, index) => {
+      if (segment.startsWith(':')) return !segment.endsWith('?')
+      if (segment === '') return index === form.length - 1
+      return segment !== '.' && segment !== '..' && plainSegment.test(segment)
+    })
+    if (!plain) continue
+    // the samples each param's own regex matches as a whole, in segment order
+    const choices = form.filter((segment) => segment.startsWith(':')).map((segment) => {
+      const brace = segment.indexOf('{')
+      if (brace === -1) return probeSamples
+      const whole = new RegExp(`^(?:${segment.slice(brace + 1, -1)})$`)
+      return probeSamples.filter((sample) => whole.test(sample))
+    })
+    const total = choices.reduce((count, samples) => Math.min(count * samples.length, maxProbesPerForm), 1)
+    // probe "n" takes the digits of n as its sample indexes, the first param changing fastest
+    for (let n = 0; n < total; n++) {
+      let rest = n
+      let param = 0
+      const parts = form.map((segment) => {
+        if (!segment.startsWith(':')) return segment
+        const samples = choices[param++]!
+        const sample = samples[rest % samples.length]!
+        rest = Math.floor(rest / samples.length)
+        return sample
       })
       // A param's regex that can take "/" may swallow the segments after it, and TrieRouter does not give them back:
       // "/:a{[0*-y9]+}/:b" does not serve "/a/a" there ("*-y" is a range that holds "/")
-      const earlierRegexTakesFollowingSegments = accepted && form.some((segment, index) => {
+      const earlierRegexTakesFollowingSegments = form.some((segment, index) => {
         const brace = segment.indexOf('{')
         if (!segment.startsWith(':') || brace === -1) return false
         const taken = new RegExp(`^(?:${segment.slice(brace + 1, -1)})(?=/|$)`).exec(parts.slice(index).join('/'))
-        return taken !== null && taken[0].length > sample.length
+        return taken !== null && taken[0].length > parts[index]!.length
       })
-      if (accepted && !earlierRegexTakesFollowingSegments && parts.length > 0) probes.add('/' + parts.join('/'))
+      if (!earlierRegexTakesFollowingSegments && parts.length > 0) probes.add('/' + parts.join('/'))
     }
   }
   return probes
 }
 
 describe('seeded raw route path property (both routers)', () => {
+  it('requires an answer on a path whose params accept no common sample', async () => {
+    const path = '/api/:a{[0-9]+}/:b{[a-z]+}'
+    const probes = [...mustMatchProbesFor(path)]
+    expect(probes.length).toBeGreaterThan(0)
+    const app = new Hono()
+    Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get(path, () => ({ route: 'candidate' }))]).mount(app)
+    for (const probe of probes) {
+      const res = await app.request(probe)
+      expect(res.status, probe).toBe(200)
+      expect(await res.json(), probe).toEqual({ route: 'candidate' })
+    }
+  })
+
   // its own tree, away from "/api": a candidate under "/api" is not refused for overlapping these routes
   const otherTree = defineApi({ ping: { contract: ping, path: '/zz/ping', scopes: [] } })
   for (const [routerName, makeApp] of [

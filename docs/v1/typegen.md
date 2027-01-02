@@ -117,7 +117,7 @@ Errors are printed by the command, which exits with code 1, prefixed `[sauf type
 - `"app/models/__proto__.ts": a model file cannot be named `__proto__`: every object reads it as its prototype, so the binding would be dropped` (H14)
 - A manifest scan error in the models folder (one name in both layouts) **fails** `sauf types:generate` (and the dev scan) with that diagnostic: it is not treated as "no models", so the last good `.laratype/types/models.d.ts` and its `index.gen.ts` import stay in place until the duplicate is fixed (H14 #420 CR).
 - `sauf types:generate needs the typescript package (>=5): add it to the project's devDependencies`
-- Warning, the run goes on: `"<dir>/_scope.ts": this scope file has no contract below it and is not part of the generated tree` (prefixed `[sauf types:generate] `; the dev scan prints it once for each file, prefixed `[laratype:api] `)
+- Warning, the run goes on: `"<dir>/_scope.ts": this scope file has no contract below it, so it applies to none` (prefixed `[sauf types:generate] `; the dev scan prints it once for each file, prefixed `[laratype:api] `)
 
 ### Example
 [`packages/sauf/__tests__/typegen/`](../../packages/sauf/__tests__/typegen/):
