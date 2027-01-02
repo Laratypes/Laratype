@@ -28,7 +28,7 @@ Decision record: S1 [#84](https://github.com/Laratypes/Laratype/issues/84), [DEC
 | [Node adapter: stream errors](#node-adapter-stream-errors) | proposed: PR [#454](https://github.com/Laratypes/Laratype/pull/454) @ b8427f90 (H25 [#276](https://github.com/Laratypes/Laratype/issues/276), H28 [#292](https://github.com/Laratypes/Laratype/issues/292)) |
 | [Native Response](#native-response) | proposed: [#481](https://github.com/Laratypes/Laratype/issues/481) (H51), [#485](https://github.com/Laratypes/Laratype/issues/485) (H53) @ 45f9587b |
 | [Exceptions](#exceptions) | proposed: PR [#404](https://github.com/Laratypes/Laratype/pull/404) @ 23875e4e (H29 [#295](https://github.com/Laratypes/Laratype/issues/295), X3 [#392](https://github.com/Laratypes/Laratype/issues/392), H32 [#312](https://github.com/Laratypes/Laratype/issues/312)); error handling merged (#267, #272, #275); contract errors PR #307 @ 1d24eb0 (#108) |
-| [Typed middleware](#typed-middleware) | merged @ 112ec823 (PR [#352](https://github.com/Laratypes/Laratype/pull/352)); one `next()` call proposed: [#502](https://github.com/Laratypes/Laratype/issues/502) (H58) @ [c0fed9ec](https://github.com/Laratypes/Laratype/commit/c0fed9ec7b1a332560e47911f590f7c68e4f8609); what `next()` takes proposed: [#507](https://github.com/Laratypes/Laratype/issues/507) (H59) @ [4f7ed864](https://github.com/Laratypes/Laratype/commit/4f7ed864958838d417ca3e31d07b63e57d692f02) |
+| [Typed middleware](#typed-middleware) | merged @ 112ec823 (PR [#352](https://github.com/Laratypes/Laratype/pull/352)); one `next()` call proposed: [#502](https://github.com/Laratypes/Laratype/issues/502) (H58) @ [c0fed9ec](https://github.com/Laratypes/Laratype/commit/c0fed9ec7b1a332560e47911f590f7c68e4f8609); what `next()` takes proposed: [#507](https://github.com/Laratypes/Laratype/issues/507) (H59) @ [4f7ed864](https://github.com/Laratypes/Laratype/commit/4f7ed864958838d417ca3e31d07b63e57d692f02); one `next()` rule for every kind proposed: [#514](https://github.com/Laratypes/Laratype/issues/514) (H61) @ [ef9d25aa](https://github.com/Laratypes/Laratype/commit/ef9d25aa29ee69c7bf64d0b050cba4d7417b2cd3) |
 | [Model binding](#model-binding) | proposed: PR [#420](https://github.com/Laratypes/Laratype/pull/420) @ 076be51a (H14 [#163](https://github.com/Laratypes/Laratype/issues/163), M2: implicit binding, `.withoutImplicitBinding()`, `.scopeBindings()`, generated `Register['models']`) over H7 [#118](https://github.com/Laratypes/Laratype/issues/118) (PR [#379](https://github.com/Laratypes/Laratype/pull/379) @ 1821cd59) |
 | [Policies on routes: .can()](#policies-on-routes-can) | superseded by [Authorization from the contract](#authorization-from-the-contract) (merged @ eef408a8, PR [#416](https://github.com/Laratypes/Laratype/pull/416), [#122](https://github.com/Laratypes/Laratype/issues/122)): the `authorize` capability + `{ policy }` |
 | [Authorization from the contract](#authorization-from-the-contract) | merged @ eef408a8 (PR [#416](https://github.com/Laratypes/Laratype/pull/416), H8 [#122](https://github.com/Laratypes/Laratype/issues/122)) |
@@ -956,6 +956,9 @@ H58 [#502](https://github.com/Laratypes/Laratype/issues/502), one `next()` call 
 H59 [#507](https://github.com/Laratypes/Laratype/issues/507), what `next()` takes and until when: proposed @
 [4f7ed864](https://github.com/Laratypes/Laratype/commit/4f7ed864958838d417ca3e31d07b63e57d692f02).
 
+H61 [#514](https://github.com/Laratypes/Laratype/issues/514), one `next()` rule and diagnostic for middleware and interceptors: proposed @
+[ef9d25aa](https://github.com/Laratypes/Laratype/commit/ef9d25aa29ee69c7bf64d0b050cba4d7417b2cd3).
+
 ### Public API
 [`packages/http/src/middleware/defineMiddleware.ts`](https://github.com/Laratypes/Laratype/blob/112ec823994208673974b071b1a57351042ae121/packages/http/src/middleware/defineMiddleware.ts) ·
 [`routing/api/types.ts`](https://github.com/Laratypes/Laratype/blob/112ec823994208673974b071b1a57351042ae121/packages/http/src/routing/api/types.ts)
@@ -1050,29 +1053,35 @@ interface EndpointRouteBuilder {                       // the r of an endpoints 
   whatever it passes. A second call is refused also when it is made without `await` beside the first one, after the
   middleware returned, or after `next(error)`. The promise a refused call returns raises no unhandled rejection when
   nobody awaits it, for an interceptor too; a promise derived from it (`next().then(...)`) is the caller's to handle.
-  An `Error` passed to a refused `next(error)` of a 0.5 class, in a call made before the pipeline completes, is the
+  An `Error` passed to a refused `next(error)` of a 0.5 class, in a call made before the pipeline completes, that is
+  neither a thenable nor an [unreadable value](#what-next-takes), is the
   answer of the request, as with a first `next(error)`, unless the `TypeError` leaves the middleware
   (`return next(error)` or `await next(error)`): that answers the generic 500; if a middleware around it catches that
   `TypeError`, the passed error is the answer. A 0.5 class that catches the `TypeError` can still return its own answer
-  when the refused call passed no `Error`; typed middleware records no error. In a `catch` around
+  when the refused call passed no such `Error`; typed middleware records no error. In a `catch` around
   `next()`, rethrow with `throw error` instead of calling `next(error)`. Put a retry inside the handler or around the
   outgoing call, not around `next()`.
-- **What `next()` takes:** return a `Response`, throw an error, pass neither to `next()`. A `Response` (a web `Response`,
-  or the one `response()` and `redirect()` build) passed to `next()` is a `TypeError`, in a 0.5 class and in typed
-  middleware. An `Error` passed to `next()` ends the request: a 0.5 class records it as the answer, and typed middleware,
-  whose `next()` takes context keys only, refuses it with a `TypeError` that has the error as its `cause`. Nothing after
-  a refused call runs. Any other value a 0.5 class passes is the previous result of the next middleware, so in a `catch`
-  always `throw error`, for the first call too.
+- **What `next()` takes:** return a `Response`, throw an error, pass neither to `next()`. One rule holds for a 0.5
+  class, typed middleware and an interceptor; the table under [What next() takes](#what-next-takes) states it with its
+  diagnostics.
 - **Until `handle` settles:** `next()` can be called until the `handle` of the middleware or interceptor has returned or
   thrown or, when it returns a promise, until the pipeline sees that the promise has settled. A later call is a
   `TypeError` and runs nothing. A `handle` that calls `next()` from a callback returns a promise that resolves after that
   call.
+- **A refused call is seen once:** its failure is the outcome of the request, or there is one `console.warn` with the
+  text of its `TypeError`. The warning is for every refused call of a 0.5 class, a typed middleware or an interceptor whose
+  failure does not end the request: a call after the middleware returned its answer, a refusal the middleware or an outer
+  one drops by answering, one that a middleware replaces with its own error, and each further refused call beside the one
+  that is the outcome. It is written when the request has its outcome, and at once for a call made later; a request that
+  never gets its outcome writes none. It names the
+  middleware or interceptor and the reason, and carries no value of the request. When reading what a typed middleware
+  passed threw, the warning is `typed middleware <name>: reading what it passed to next() threw`.
 - **A refused call and no answer:** when a call of `next()` was refused and the middleware (0.5 class or typed) or
   interceptor then returns `undefined`, the request answers what refused the call, as it answers a thrown error: a
   `TypeError` (the generic 500, logged), unless reading the extension threw. An answer of its own is sent as it is,
   `null`, `false`, `0` and `""` included, and a recorded error wins over the refusal. A `handle` that has returned
   `undefined` before its callback calls `next()` has already answered: the late call runs nothing, but an `Error` that a
-  0.5 class passes in it is still the answer of the request if the call comes before the pipeline completes.
+  0.5 class passes in it, neither a thenable nor unreadable, is still the answer of the request if the call comes before the pipeline completes.
 - **`withoutMiddleware`:** drops every middleware of the arguments from what the builder accumulated, by identity (the
   0.5 semantics), and returns a new builder: `r.middleware(Audit).withoutMiddleware(Audit)`. A dropped typed
   middleware's extension leaves the proof with it. Two distinct middleware of structurally identical types (two
@@ -1091,6 +1100,25 @@ interface EndpointRouteBuilder {                       // the r of an endpoints 
   are enforced by `mount()` too ([Rate limiting](#rate-limiting)).
 - **Ad-hoc routes:** `r.middleware(traced).get('/health', handler)` merges the extension into the 0.5 request the ad-hoc
   handler gets ([Ad-hoc routes](#ad-hoc-routes)); a 0.5 route's own options take no typed middleware.
+
+### What next() takes
+
+| Kind | `next()` takes | Refused with a `TypeError` | Text, after `[@laratype/http] ` |
+| --- | --- | --- | --- |
+| 0.5 `Middleware` class | any other value, as the previous result of the next middleware: a string, a plain object, `undefined`; an `Error`, which is recorded as the answer | a `Response`; a promise or another thenable; an unreadable value | `middleware <ClassName> passed a Response to next(): return it instead`<br>`middleware <ClassName> passed a thenable to next(): await it first`<br>`middleware <ClassName> passed an unreadable value to next(): pass a value that can be read` |
+| typed middleware | an object of context keys, or nothing | an `Error`, with it as the `cause`; a `Response`; a promise or another thenable; an unreadable value; any other value that is not an object | `typed middleware <name> passed <what> to next(): pass an object of context keys, or call next()`, where `<what>` is `an Error`, `a Response`, `a thenable`, `an unreadable value` or the `typeof` of the value |
+| interceptor | no argument; any other value is ignored, so `next` can be passed as a plain callback | an `Error`, with it as the `cause`; a `Response`; a promise or another thenable; an unreadable value | `interceptor <name> passed an Error to next(): call next() without it, and throw an error`<br>`interceptor <name> passed a Response to next(): return it instead`<br>`interceptor <name> passed a thenable to next(): await it first`<br>`interceptor <name> passed an unreadable value to next(): call next() without an argument` |
+
+- An **unreadable value** is an object or a function whose prototype or `then` cannot be read (a revoked Proxy, a trap or
+  a getter that throws).
+- A `Response` is a web `Response`, of any realm, or the one `response()` and `redirect()` build.
+- Every kind refuses a second call and a call after `handle` settled, with `called next() more than once` and
+  `called next() after it returned`.
+- Nothing after a refused call runs. A native promise passed to a refused call is marked handled, and so are the
+  promise the call returns and the promises of the runs around it that the refusal rejects.
+- **The warning:** a refused call whose failure is not the outcome of the request is logged once with `console.warn`,
+  with the same text ([Invariants](#typed-middleware) above).
+- In a `catch` of a 0.5 class, use `throw error`: `next(error)` is for the first call only.
 
 ### Diagnostics
 Runtime `Error`s, prefixed `[@laratype/http] `:
@@ -1111,6 +1139,7 @@ Runtime `Error`s, prefixed `[@laratype/http] `:
   its `cause` is the error)
 - `typed middleware <name> passed a Response to next(): pass an object of context keys, or call next()` (a `TypeError`)
 - `middleware <ClassName> passed a Response to next(): return it instead` (a `TypeError`)
+- the `thenable` and `unreadable value` texts of [What next() takes](#what-next-takes) (a `TypeError`)
 - `middleware <ClassName> called next() after it returned`, and the same with `typed middleware <name>` (a `TypeError`)
 - `defineMiddleware(): expected a function (request, next), got <typeof>` (a `TypeError`)
 
@@ -1154,6 +1183,8 @@ and nested, an `undefined`-only key, a self-referencing extension type, the rese
 covers the one `next()` call of a 0.5 class on 0.5 and contract routes,
 [`middlewareNextError.test.ts`](../../packages/http/__tests__/request/middlewareNextError.test.ts) what `next()` takes,
 the refused call without an answer and the late call.
+[`middlewareNextRule.test.ts`](../../packages/http/__tests__/request/middlewareNextRule.test.ts) covers the table of
+[What next() takes](#what-next-takes) and the warning for the three kinds.
 
 ### Non-goals
 - **No typed middleware in `endpoints` callbacks yet** (0.5 classes only). TypeScript checks the controller parameter of
@@ -1986,8 +2017,8 @@ const trim = defineInterceptor<typeof posts.show>(async (ctx, next) => {     // 
   inner), then the contract's, then the endpoint's.
 - **Around the handler.** `next()` resolves to the handler's value (or the next interceptor's return), or rejects with
   what the handler or a later interceptor threw. Not calling `next()` skips the handler: that is the cache short-circuit.
-  A second or concurrent `next()` is a `TypeError`. `next()` of an interceptor takes no argument and ignores one: an
-  interceptor throws its error. The interceptor gets the same ctx object the handler gets
+  A second or concurrent `next()` is a `TypeError`. `next()` of an interceptor takes no argument: an interceptor
+  throws its error, and [What next() takes](#what-next-takes) says which arguments are refused; any other is ignored. The interceptor gets the same ctx object the handler gets
   (`Ctx<E, Requires>`): the validated `query` and `body`, `params` with bound models, middleware extensions, and the
   read-only `endpoint`.
 - **The final value.** The interceptor's return takes the handler's place and goes through the existing
@@ -2023,6 +2054,7 @@ Runtime `Error`s and `TypeError`s, prefixed `[@laratype/http]`:
 - `Route.api: r.<method>('<path>'): interceptors need a contract route (there is no endpoint response type to check)`
 - `interceptor <name> called next() more than once` (a `TypeError`; `<name>` is the handle's function name, or
   `interceptor`)
+- `interceptor <name> passed <what> to next(): <advice>` (a `TypeError`; [What next() takes](#what-next-takes))
 - `interceptor <name> called next() after it returned` (a `TypeError`;
   [Typed middleware](#typed-middleware) › Until `handle` settles)
 - The response check's existing messages (`the handler's value does not match the endpoint's response schema (...)`,
