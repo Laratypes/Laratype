@@ -91,6 +91,8 @@ export async function bootProviders(app: Container, Providers: Array<typeof Serv
       await provider.boot();
     }
   } catch (error) {
+    // Set by sauf's built entries only, which print the boot error before a rollback that may fail too
+    globalThis.__laratype_report_boot_error?.(error);
     for (const provider of [...started].reverse()) {
       // A down() may throw synchronously or return no promise
       try {
