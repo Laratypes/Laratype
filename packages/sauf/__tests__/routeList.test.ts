@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { runInNewContext } from 'node:vm';
 import { Hono } from 'hono';
 import { Container, Facade } from '@laratype/core';
 import { RouteRegistry } from '@laratype/support';
@@ -167,12 +168,31 @@ describe('sauf route:list', () => {
     expect([...mountWarning.mock.calls, ...warn.mock.calls]).toEqual([
       ['Headers schema validation is not enforced yet, so the routes with a "Not enforced" value skip those checks.'],
     ]);
-    // Any other command keeps the mount warning; only `true` under the key silences it
-    const store = globalThis as { [key: symbol]: unknown };
-    store[Symbol.for('laratype.routeList')] = 'yes';
+    // Any other command keeps the mount warning
     tracedRoutes.mount(new Hono());
-    delete store[Symbol.for('laratype.routeList')];
     expect(mountWarning.mock.calls).toEqual([[expect.stringContaining('so these routes skip those checks: traced.index (validation)')]]);
+
+    // Only `true` under the key silences it
+    const store = globalThis as { [key: symbol]: unknown };
+    const key = Symbol.for('laratype.routeList');
+    const printed = Symbol.for('laratype.http.unenforcedWarned');
+    const values = [undefined, null, false, 0, 1, '', 'true', {}, '__proto__', 'constructor', runInNewContext('new Boolean(true)')];
+    try {
+      for (const value of values) {
+        delete store[printed];
+        mountWarning.mockClear();
+        store[key] = value;
+        tracedRoutes.mount(new Hono());
+        expect(mountWarning, String(typeof value)).toHaveBeenCalledTimes(1);
+      }
+      // A getter that throws fails mount() before it registers a route
+      const app = new Hono();
+      Object.defineProperty(globalThis, key, { configurable: true, get: () => { throw new Error('boom'); } });
+      expect(() => tracedRoutes.mount(app)).toThrow('boom');
+      expect(app.routes).toEqual([]);
+    } finally {
+      delete store[key];
+    }
   });
 
   it('warns when nothing is registered', async () => {

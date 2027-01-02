@@ -64,6 +64,7 @@ describe.each(Object.entries(routers))('two Route.api() groups on one app (%s)',
     ['/files/:name/raw', '/files/*', '/files/a/raw'],
     ['/files/:name', '/files/:path{.+}', '/files/a'],
     ['/users/me/posts', '/users/:user/posts', '/users/me/posts'],
+    ['/posts/latest', '/posts/:id?', '/posts/latest'],
   ])('refuses %s mounted after %s, and accepts the other order', async (first, second, request) => {
     const refused = app()
     contractGroup(second).mount(refused)
