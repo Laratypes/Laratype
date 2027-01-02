@@ -1,6 +1,7 @@
 // The 0.5 response kernel reads controller metadata until H4 #107
 import 'reflect-metadata'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { runInNewContext } from 'node:vm'
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 import { TrieRouter } from 'hono/router/trie-router'
@@ -8,7 +9,10 @@ import { Facade } from '@laratype/core'
 import { ModelBindingRegistry } from '@laratype/support'
 import { defineApi, defineContract, defineScope, endpoint } from '@laratype/contract'
 import type { ContractPrefix } from '@laratype/contract'
-import { Controller, Middleware, Route, UNENFORCED_NOTICE, contractAuth, contractPolicies, defineMiddleware, registerContractAuth, registerContractPolicies } from '../../src/index'
+import { Controller, Middleware, Route, defineMiddleware, registerContractAuth, registerContractPolicies } from '../../src/index'
+import { UNENFORCED_NOTICE } from '../../src/routing/api/types'
+import { contractAuth } from '../../src/routing/api/contractAuth'
+import { contractPolicies } from '../../src/routing/api/contractPolicies'
 import type { ApiRoutes, ContractPolicyChecks } from '../../src/index'
 
 // A2 #120 / H8 #122: Route.api enforces a route's resolved auth and authorize. These tests exercise routing, not the
@@ -440,6 +444,21 @@ describe('Route.api runtime checks', () => {
   it('a contract that is not in the tree', () => {
     const other = defineContract()({ index: endpoint.get('/') })
     expect(api((r) => [r.contract(other, UserController)])).toThrow('a mounted contract is not in the API tree')
+  })
+
+  it('refuses any other value as not in the API tree, without reading it', () => {
+    const boom = (): never => {
+      throw new Error('read')
+    }
+    const values: unknown[] = [
+      undefined, null, 0, Number.NaN, '', 'users', true, Symbol.for('users'), {}, Object.create(null),
+      '__proto__', 'constructor', Object.prototype, runInNewContext('({})'),
+      { get index() { return boom() } },
+      new Proxy({}, { get: boom, has: boom, ownKeys: boom, getPrototypeOf: boom }),
+    ]
+    for (const value of values) {
+      expect(api((r) => [r.contract(value, UserController)])).toThrow('a mounted contract is not in the API tree')
+    }
   })
 
   it('refuses a Hono cors() as route middleware: no route-level CORS runs before the 429 (#319)', () => {

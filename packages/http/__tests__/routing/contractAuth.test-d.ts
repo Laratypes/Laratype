@@ -5,7 +5,8 @@
 import { describe, expectTypeOf, test } from "vitest";
 import { defineApi, defineContract, defineScope, endpoint } from "@laratype/contract";
 import type { GuardUser } from "@laratype/contract";
-import { Controller, Route, contractAuth, defineMiddleware } from "../../src/index";
+import { Controller, Route, defineMiddleware } from "../../src/index";
+import { contractAuth } from "../../src/routing/api/contractAuth";
 import type { AnyTypedMiddleware, ContractAuthFactory, Ctx, RouteProof } from "../../src/index";
 
 const defaultAuth = defineContract()({ index: endpoint.get("/") }, { auth: true });

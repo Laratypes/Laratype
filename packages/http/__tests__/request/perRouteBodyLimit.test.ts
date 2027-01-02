@@ -10,7 +10,8 @@ import { HTTP_APP, UnauthorizedException } from "@laratype/support";
 import { defineApi, defineContract, endpoint } from "@laratype/contract";
 import { BODY_LIMIT_DEFAULTS, enforceBodyLimit, formDataEstimate } from "../../src/request/bodyLimit";
 import { bodyCacheOf } from "../../src/request/bodyCache";
-import { Controller, Middleware, RequestKernel, ResponseKernel, Route, contractAuth, defineMiddleware } from "../../src/index";
+import { Controller, Middleware, RequestKernel, ResponseKernel, Route, defineMiddleware } from "../../src/index";
+import { contractAuth } from "../../src/routing/api/contractAuth";
 import type { ApiRoutes, Ctx, EndpointRouteBuilder, Request as RequestSupport } from "../../src/index";
 
 const events = vi.hoisted(() => ({ order: [] as string[] }));

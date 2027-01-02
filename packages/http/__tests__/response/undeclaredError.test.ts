@@ -8,7 +8,9 @@ import { Container, depsRegistry } from '@laratype/core'
 import { HTTP_APP, UnauthorizedException } from '@laratype/support'
 import { defineApi, defineContract, defineError, defineScope, endpoint, errors } from '@laratype/contract'
 import type { ContractPrefix } from '@laratype/contract'
-import { Controller, JsonResource, Middleware, RequestKernel, ResponseKernel, Route, contractAuth, contractPolicies, defineMiddleware, registerContractAuth, registerContractPolicies } from '../../src/index'
+import { Controller, JsonResource, Middleware, RequestKernel, ResponseKernel, Route, defineMiddleware, registerContractAuth, registerContractPolicies } from '../../src/index'
+import { contractAuth } from '../../src/routing/api/contractAuth'
+import { contractPolicies } from '../../src/routing/api/contractPolicies'
 import type { ContractPolicyChecks, MiddlewareClass } from '../../src/index'
 
 // A2 #120 / H8 #122: mounting a route with a resolved auth or authorize needs @laratype/auth's registered slots. These
