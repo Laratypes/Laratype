@@ -432,8 +432,8 @@ describe('a custom password column end to end', () => {
   it('hashes the declared column on save() and logs in through attempt()', async () => {
     const { Account, rows } = account()
     await Account.save({ email: 'ada@example.com', pass: 'secret' })
-    expect(Hash.isHashed(rows[0]!.pass)).toBe(true)
-    expect(Hash.check('secret', rows[0]!.pass)).toBe(true)
+    expect(Hash.isHashed(rows[0]!.pass as string)).toBe(true)
+    expect(Hash.check('secret', rows[0]!.pass as string)).toBe(true)
 
     expect(await attempt(Account, { email: 'ada@example.com', pass: 'secret' }, { passwordField: 'pass' })).toEqual({
       id: 1,

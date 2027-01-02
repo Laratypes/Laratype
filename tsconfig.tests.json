@@ -1,0 +1,91 @@
+{
+  // `bun run check:types-tests` (B18 #254): tsc checks every test file with the strictness of the packages
+  "extends": "./tsconfig.app.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "composite": false,
+    "declaration": false,
+    // Test files may be .tsx; `jsxImportSource` comes from tsconfig.app.json
+    "jsx": "react-jsx"
+  },
+  "include": [
+    // The ambient declarations of the package sources
+    "packages/global.d.ts",
+    "packages/*/src/**/*.d.ts",
+    "packages/*/__tests__/**/*.ts",
+    "packages/*/__tests__/**/*.tsx"
+  ],
+  // An excluded file that a checked file imports is still checked
+  "exclude": [
+    "node_modules",
+    // Checked by the vitest `types` project (tsconfig.typecheck.json). Their `declare module` registrations would change
+    // the types that the runtime tests see
+    "packages/*/__tests__/**/*.test-d.ts",
+    // Compiled by typecheck.test.ts on its own: these type tests assert registries that no file of the program augments
+    "packages/contract/__tests__/types",
+    // Compiled by typedRegister.test.ts on its own: this program holds the registered auth types
+    "packages/auth/__tests__/fixtures/typed-register",
+    // Compiled by fe.test.ts with an FE tsconfig, where `$api` resolves to the generated module
+    "packages/client/__tests__/fixtures/fe",
+    // Compiled by typecheck.test.ts as a contract-only app and as an FE app, each with its own types
+    "packages/contract/__tests__/fixtures/contract-only",
+    "packages/contract/__tests__/fixtures/fe",
+    // Inputs and expected outputs of the DI transform, run by the DI tests: they import a virtual module
+    "packages/sauf/__tests__/di/fixtures",
+    "packages/sauf/__tests__/di/__snapshots__",
+    // Projects that a DI test builds
+    "packages/sauf/__tests__/di/build-fixtures",
+    // Apps that the typegen tests copy and compile with their generated types, and the generated files
+    "packages/sauf/__tests__/typegen/fixtures",
+    "packages/sauf/__tests__/typegen/__snapshots__",
+    // B18 #254: test files of http and database that have type errors. Take a file out when its errors are fixed
+    "packages/database/__tests__/Model.columnTypes.sql.test.ts",
+    "packages/database/__tests__/Model.findOneBy.sql.test.ts",
+    "packages/database/__tests__/Model.findOneBy.test.ts",
+    "packages/database/__tests__/Model.finders.sql.test.ts",
+    "packages/database/__tests__/Model.idLookups.sql.test.ts",
+    "packages/database/__tests__/Model.routeKeyColumn.sql.test.ts",
+    "packages/database/__tests__/Model.statics.test.ts",
+    "packages/database/__tests__/Model.test.ts",
+    "packages/database/__tests__/Model.writeCriteria.sql.test.ts",
+    "packages/database/__tests__/ModelQueryBuilder.test.ts",
+    "packages/database/__tests__/scopedSql.test.ts",
+    "packages/http/__tests__/Request.test.ts",
+    "packages/http/__tests__/middleware/cors.test.ts",
+    "packages/http/__tests__/preStart.ts",
+    "packages/http/__tests__/request/cachedBody.test.ts",
+    "packages/http/__tests__/request/containerResolution.test.ts",
+    "packages/http/__tests__/request/formMediaType.test.ts",
+    "packages/http/__tests__/request/formRequest.test.ts",
+    "packages/http/__tests__/request/legacyBodyLimit.test.ts",
+    "packages/http/__tests__/request/middlewareNextError.test.ts",
+    "packages/http/__tests__/request/middlewareNextOnce.test.ts",
+    "packages/http/__tests__/request/perRouteBodyLimit.test.ts",
+    "packages/http/__tests__/request/pipeline.test.ts",
+    "packages/http/__tests__/request/previousResult.test.ts",
+    "packages/http/__tests__/request/protoBody.test.ts",
+    "packages/http/__tests__/response/bodyless.test.ts",
+    "packages/http/__tests__/response/contractResponse.test.ts",
+    "packages/http/__tests__/response/exceptionFilter.test.ts",
+    "packages/http/__tests__/response/jsonDetection.test.ts",
+    "packages/http/__tests__/response/nativeResponseFinal.test.ts",
+    "packages/http/__tests__/response/plainText.test.ts",
+    "packages/http/__tests__/routing/ApiRouter.test.ts",
+    "packages/http/__tests__/routing/adHocRoutes.test.ts",
+    "packages/http/__tests__/routing/contractAuth.test.ts",
+    "packages/http/__tests__/routing/contractAuthorization.test.ts",
+    "packages/http/__tests__/routing/contractPolicies.test.ts",
+    "packages/http/__tests__/routing/controllerResolution.test.ts",
+    "packages/http/__tests__/routing/fallbackContainer.test.ts",
+    "packages/http/__tests__/routing/formRequest.test.ts",
+    "packages/http/__tests__/routing/implicitBinding.test.ts",
+    "packages/http/__tests__/routing/interceptors.test.ts",
+    "packages/http/__tests__/routing/modelBinding.test.ts",
+    "packages/http/__tests__/routing/requestScope.test.ts",
+    "packages/http/__tests__/routing/route.test.ts",
+    "packages/http/__tests__/routing/routeKeyColumn.test.ts",
+    "packages/http/__tests__/routing/routePath.test.ts",
+    "packages/http/__tests__/routing/typedMiddleware.test.ts",
+    "packages/http/__tests__/support/Request.test.ts"
+  ]
+}

@@ -14,8 +14,9 @@ import { failingFetch, fakeFetch } from "./support/fetch";
 const User = { id: 1, name: "Ada", email: "ada@example.com" };
 
 /** One context as TanStack hands it to a `queryFn`; only `queryKey` and `signal` are read. */
-const context = (queryKey: readonly unknown[], signal?: AbortSignal) => ({
-  queryKey,
+// The key type follows the `queryFn` it is passed to: the queryFn under test reads the signal only
+const context = <Key extends readonly unknown[]>(queryKey: readonly unknown[], signal?: AbortSignal) => ({
+  queryKey: queryKey as Key,
   signal: signal ?? new AbortController().signal,
 });
 

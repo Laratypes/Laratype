@@ -65,7 +65,7 @@ describe("createQueryApi in Vue", () => {
     const UserName = {
       setup() {
         const user = useQuery(q.users.show.queryOptions({ params: { user: 1 } }));
-        return () => h("div", user.isError.value ? user.error.value?.code : "pending");
+        return () => h("div", user.isError.value && user.error.value ? String("code" in user.error.value ? user.error.value.code : user.error.value) : "pending");
       },
     };
 

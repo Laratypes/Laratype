@@ -72,7 +72,7 @@ describe('writeDistManifest', () => {
     delete config.compilerOptions.rootDir;
     write(dir, 'tsconfig.build.json', JSON.stringify(config));
     write(dir, 'dist/config/config.js', 'export default { name: "stale" };\n');   // the 5.x layout: never picked
-    const { file, appDir } = writeDistManifest({ ...ts, versionMajorMinor: '6.0' } as typeof ts, dir);
+    const { file, appDir } = writeDistManifest({ ...ts, versionMajorMinor: '6.0' } as unknown as typeof ts, dir);
     expect(appDir).toBe('app');
     expect(readFileSync(file, 'utf8')).toContain("path: 'app/config/config.ts', load: () => import('./app/config/config.js')");
     expect((await (await load(file)).configs[0]!.load()).default).toEqual({ name: 'demo' });
@@ -80,7 +80,7 @@ describe('writeDistManifest', () => {
 
   it('TypeScript 6 with an explicit rootDir keeps it: "rootDir": "app" is dist/x.js, appDir ""', async () => {
     const dir = project('ts6-rootdir', { rootDir: 'app' });
-    const { file, appDir } = writeDistManifest({ ...ts, versionMajorMinor: '6.0' } as typeof ts, dir);
+    const { file, appDir } = writeDistManifest({ ...ts, versionMajorMinor: '6.0' } as unknown as typeof ts, dir);
     expect(appDir).toBe('');
     expect(readFileSync(file, 'utf8')).toContain("load: () => import('./config/config.js')");
   });

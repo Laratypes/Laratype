@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import { Container, depsRegistry, Facade } from "@laratype/core";
 import { HTTP_APP, ModelBindingRegistry } from "@laratype/support";
-import { Model } from "@laratype/database";
+import { Model, type ModelClass } from "@laratype/database";
+import type { BaseEntity, FindOptionsWhere, Repository } from "typeorm";
 import { defineApi, defineContract, defineScope, endpoint } from "@laratype/contract";
 import { Controller, RequestKernel, ResponseKernel, Route, defineInterceptor, defineMiddleware, response } from "@laratype/http";
 import type { ApiRouteBuilder } from "@laratype/http";
@@ -92,8 +93,9 @@ const boundContract = defineContract()({ show: endpoint.get("/:user").auth().res
 const boundApi = defineApi({ bound: { contract: boundContract, path: "/api/bound", scopes: [] } });
 
 class BoundController extends Controller {
-  show(ctx: { user: User; params: { user: BoundUser } }) {
-    return { current: ctx.user.email, param: ctx.params.user.id };
+  show(ctx: { user: Model; params: { user: BoundUser } }) {
+    // No `Register['user']` here, so the guard's user type is `Model`
+    return { current: (ctx.user as Model & { email: string }).email, param: ctx.params.user.id };
   }
 }
 
@@ -121,18 +123,19 @@ const boundApp = () => {
 };
 
 class UserController extends Controller {
-  me(ctx: { user: User }) {
+  me(ctx: { user: Model }) {
     const authenticated = Auth.user();
     return { user: ctx.user, current: authenticated?.getUser() ?? null };
   }
-  async admin(ctx: { user: Admin }) {
+  async admin(ctx: { user: Model }) {
     const authenticated = Auth.user();
     if (!authenticated) throw new Error("the auth middleware did not set a user");
     // Auth.login() binds the authenticating guard too (A6 #335)
     const relogged = Auth.login(ctx.user);
     return { user: ctx.user, token: await relogged.generateToken({ name: "t", abilities: "*" }) };
   }
-  open(ctx: { user?: User }) {
+  // A public route adds no `user`; `params` keeps this from being a type with optional keys only, which refuses every ctx
+  open(ctx: { params: object; user?: Model }) {
     return { user: ctx.user ?? null };
   }
   store() {
@@ -254,7 +257,7 @@ describe("authentication from the contract", () => {
     const scope = defineScope()({ auth: "api" });
     const scopedApi = defineApi({ scoped: { contract: scoped, path: "/scoped", scopes: [{ scope, dir: "" }] } });
     class ScopedController extends Controller {
-      index(ctx: { user: User }) {
+      index(ctx: { user: Model }) {
         return { user: ctx.user };
       }
     }
@@ -303,11 +306,12 @@ describe("authentication from the contract", () => {
     class TokenUser extends Model {
       declare id: number;
       declare email: string;
-      static getRepository() {
-        return { metadata: { primaryColumns: [{ propertyName: "id" }] } };
+      static override getRepository<T extends BaseEntity>() {
+        return { metadata: { primaryColumns: [{ propertyName: "id" }] } } as unknown as Repository<T>;
       }
-      static async findOneBy(fields: { id?: number }) {
-        return fields.id === 7 ? Object.assign(new TokenUser(), { id: 7, email: "token@example.test" }) : null;
+      static override async findOneBy<T extends BaseEntity>(this: ModelClass<T>, where: FindOptionsWhere<T>) {
+        const { id } = where as FindOptionsWhere<BaseEntity> & { id?: number };
+        return id === 7 ? Object.assign(new this(), { id: 7, email: "token@example.test" }) : null;
       }
     }
     const globals = globalThis as { __laratype_config?: unknown };
@@ -387,7 +391,7 @@ describe("Route.api order", () => {
     expect(() =>
       Route.api(boundApi, (r) => {
         // The untyped builder, as H7's own refusal tests: the key is refused at runtime, before any proof
-        const bound = r.bind({ ["__proto__"]: BoundUser } as never) as unknown as typeof r;
+        const bound = r.bind({ ["__proto__"]: BoundUser } as never) as unknown as ReturnType<typeof r.bind<{ user: typeof BoundUser }>>;
         return [bound.contract(boundContract, BoundController)];
       }),
     ).toThrow(

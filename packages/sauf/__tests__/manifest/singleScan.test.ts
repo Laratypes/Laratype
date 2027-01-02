@@ -194,7 +194,7 @@ describe('sauf dev start path', () => {
     const originalClose = Transpile.prototype.close;
     let cleanupDone!: () => void;
     const closed = new Promise<void>((resolveClosed) => { cleanupDone = resolveClosed; });
-    const close = vi.spyOn(Transpile.prototype, 'close').mockImplementation(async function (this: Transpile) {
+    const close = vi.spyOn(Transpile.prototype, 'close').mockImplementation(async function (this: InstanceType<typeof Transpile>) {
       await originalClose.call(this);
       cleanupDone();
     });

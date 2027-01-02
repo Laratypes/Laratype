@@ -306,7 +306,9 @@ describe('defineApi', () => {
     const forged = { [API_NODE]: { name: 'x' }, show: users.show }
     expect(() => apiPaths(forged as never)).toThrow(new TypeError('[@laratype/contract] apiPaths: expected the appApi from defineApi, an API node or a contract'))
     // a node's routes share one frozen scope list, taken from its { scope, dir } chain
-    const [index, store] = apiRoutes(appApi.users.posts)
+    // apiRoutes() and apiPaths() are typed for the root and a contract; the runtime takes a node too
+    const postsNode = appApi.users.posts as unknown as typeof appApi
+    const [index, store] = apiRoutes(postsNode)
     expect(index!.scopes).toEqual([usersUser])
     expect(Object.isFrozen(index!.scopes)).toBe(true)
     expect(store!.scopes).toBe(index!.scopes)
@@ -381,11 +383,11 @@ describe('apiRoutes', () => {
 
   it('is apiPaths() plus the resolved capabilities: same names, methods and paths', () => {
     expect(routes.map((r) => [r.name, r.method, r.path])).toEqual(apiPaths(appApi).map((p) => [p.name, p.method, p.path]))
-    expect(apiPaths(appApi.users.posts)[0]).toMatchObject({ path: '/api/users/:user/posts', contract: posts, scopes: [usersUser] })
+    expect(apiPaths(appApi.users.posts as unknown as typeof appApi)[0]).toMatchObject({ path: '/api/users/:user/posts', contract: posts, scopes: [usersUser] })
   })
 
   it('takes an API node (full names) or a single contract (endpoint keys, its own paths)', () => {
-    expect(apiRoutes(appApi.users.posts).map((r) => r.name)).toEqual(['users.posts.index', 'users.posts.store', 'users.posts.search'])
+    expect(apiRoutes(appApi.users.posts as unknown as typeof appApi).map((r) => r.name)).toEqual(['users.posts.index', 'users.posts.store', 'users.posts.search'])
     const own = apiRoutes(users)
     expect(own.map((r) => [r.name, r.method, r.path])).toEqual([
       ['index', 'get', '/'],

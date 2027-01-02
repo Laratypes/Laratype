@@ -99,7 +99,7 @@ describe('config() (K1 #152)', () => {
 
   it('treats a path that is not a string as a miss, without running app code on it', () => {
     const toString = vi.fn(() => { throw new Error('converted') })
-    const paths = [undefined, null, 1, Number.NaN, {}, { length: 1e9 }, { toString }, Promise.resolve('app')]
+    const paths: unknown[] = [undefined, null, 1, Number.NaN, {}, { length: 1e9 }, { toString }, Promise.resolve('app')]
     // Before the configs load too: the type check comes before the loaded check
     for (const path of paths) expect(config(path as never)).toBeUndefined()
     setConfigs({ app: {} })

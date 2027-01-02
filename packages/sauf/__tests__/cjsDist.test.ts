@@ -25,7 +25,7 @@ const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const nodePath = path.join(repoRoot, "node_modules");
 
 /** @type {string | undefined} */
-let temp;
+let temp: string | undefined;
 
 afterAll(() => {
   if (temp) rmSync(temp, { recursive: true, force: true });
