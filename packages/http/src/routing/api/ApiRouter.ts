@@ -1080,13 +1080,10 @@ const statusMetadata = (controller: ControllerClass, key: string): number | unde
 const WARNED = Symbol.for("laratype.http.unenforcedWarned");
 const WARNED_MAX = 32;
 
-/** Set by `sauf route:list`, which prints its own warning for these routes (sauf does not import this package). */
-const ROUTE_LIST = Symbol.for("laratype.routeList");
-
 /** One warning per process and route set: until #105 / #121 such a route skips those checks. */
 const warnUnenforced = (routes: readonly RouteEntry[]) => {
   const list = routes.filter((route) => route.unenforced.length).map((route) => `${route.name} (${route.unenforced.join(", ")})`);
-  if (list.length === 0 || (globalThis as { [ROUTE_LIST]?: unknown })[ROUTE_LIST] === true) return;
+  if (list.length === 0) return;
   const store = globalThis as { [WARNED]?: Set<string> };
   const warned = (store[WARNED] ??= new Set());
   const key = list.join(", ");
@@ -1319,15 +1316,26 @@ const MOUNTED = new WeakMap<Hono, { readonly groups: WeakSet<object>; readonly r
 /**
  * Two groups on one app behave as one group, or the later one is refused (docs/v1/http.md › Router v2): Hono answers with
  * the route registered first, so a contract route may not overlap an earlier one that the sort of one group would
- * register after it. A repeat, and any overlap with an ad-hoc route, is refused as inside one group. Routes on two
- * different domains never answer the same request.
+ * register after it. A repeat, and any overlap with an ad-hoc route, is refused as inside one group. A route with a
+ * domain mounted before one without is accepted (every other host falls through to the later one); the other order is
+ * refused on any overlap, as the route without a domain answers on that host too. Routes on two different domains never
+ * answer the same request.
  */
 const checkAcrossGroups = (mounted: readonly MountedPath[], added: readonly MountedPath[]): void => {
   for (const later of added) {
     for (const earlier of mounted) {
       if (later.method !== earlier.method) continue;
+      if (later.domain === undefined && earlier.domain !== undefined) continue;
       if (later.domain !== undefined && earlier.domain !== undefined && later.domain !== earlier.domain) continue;
-      if (later.registrations.some((shape) => earlier.registrations.includes(shape))) {
+      const repeats = later.registrations.some((shape) => earlier.registrations.includes(shape));
+      if (later.domain !== undefined && earlier.domain === undefined) {
+        if (!repeats && !pathsOverlap(later.path, later.shapes, earlier.path, earlier.shapes)) continue;
+        fail(
+          `${later.label} on ${later.domain} can match the same requests as ${earlier.label}, which another group without ` +
+            `a domain mounted first: mount the group with .domain() first`,
+        );
+      }
+      if (repeats) {
         fail(`${later.label} is the same route as ${earlier.label}, which another group already mounted: keep one of them`);
       }
       const adHoc = later.adHoc || earlier.adHoc;

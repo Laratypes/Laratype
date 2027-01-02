@@ -11,21 +11,21 @@ const emptyTree = defineApi({})
 
 type Method = 'get' | 'post'
 
-/** A group of one contract route at `path` (name `<name>.index`), answering `{ group: <path> }`. */
-const contractGroup = (path: string, method: Method = 'get', name = 'g') => {
+/** A group of one contract route at `path` (name `<name>.index`), answering `{ group: <tag> }`, the path by default. */
+const contractGroup = (path: string, method: Method = 'get', tag = path, name = 'g') => {
   const contract = defineContract()({ index: endpoint[method]('/').response(anything) })
   const tree = defineApi({ [name]: { contract, path: path as `/${string}`, scopes: [] } })
   class GroupController extends Controller {
     index() {
-      return { group: path }
+      return { group: tag }
     }
   }
   return Route.api(tree, (r) => [r.contract(contract as never, GroupController as never)] as never)
 }
 
-/** A group of ad-hoc routes, each answering `{ group: <path> }`. */
-const adHocGroup = (path: string, method: Method = 'get') =>
-  Route.api(emptyTree, (r) => [r[method](path as `/${string}`, () => ({ group: path }))])
+/** A group of one ad-hoc route, answering `{ group: <tag> }`, the path by default. */
+const adHocGroup = (path: string, method: Method = 'get', tag = path) =>
+  Route.api(emptyTree, (r) => [r[method](path as `/${string}`, () => ({ group: tag }))])
 
 const label = (path: string, method: Method = 'get') => `g.index (${method.toUpperCase()} ${path})`
 
@@ -52,6 +52,10 @@ const shadowed = (later: string, earlier: string) =>
 
 const repeated = (later: string, earlier: string) =>
   `[@laratype/http] Route.api: ${later} is the same route as ${earlier}, which another group already mounted: keep one of them`
+
+const plainFirst = (later: string, domain: string, earlier: string) =>
+  `[@laratype/http] Route.api: ${later} on ${domain} can match the same requests as ${earlier}, which another group without a domain ` +
+  `mounted first: mount the group with .domain() first`
 
 const overlapping = (later: string, earlier: string) =>
   `[@laratype/http] Route.api: ${later} can match the same requests as ${earlier}, which another group already mounted: change one of the paths`
@@ -141,14 +145,69 @@ describe.each(Object.entries(routers))('two Route.api() groups on one app (%s)',
     expectRefused(target, contractGroup('/users/me').domain('A.Example.com'), shadowed(label('/users/me'), label('/users/:user')))
   })
 
-  it('clashes a route without a domain with one that has a domain', () => {
-    const hosted = app()
-    contractGroup('/users/:user').domain('a.example.com').mount(hosted)
-    expectRefused(hosted, contractGroup('/users/me'), shadowed(label('/users/me'), label('/users/:user')))
+  const kinds = { contract: contractGroup, 'ad-hoc': adHocGroup }
+  const names = { contract: label, 'ad-hoc': (path: string) => `r.get('${path}')` }
+  // [path of the route with a domain, path of the route without one, a request both answer]
+  const pairs = [
+    ['/users/me', '/users/me', '/users/me'],
+    ['/users/:user', '/users/me', '/users/me'],
+    ['/users/me', '/users/:user', '/users/me'],
+    ['/files/*', '/files/:name', '/files/a'],
+    ['/posts/:id?', '/posts', '/posts'],
+  ] as const
+  const cases = (['contract', 'ad-hoc'] as const).flatMap((hosted) =>
+    (['contract', 'ad-hoc'] as const).flatMap((plain) => pairs.map((pair) => [hosted, plain, ...pair] as const)),
+  )
 
-    const plain = app()
-    contractGroup('/users/:user').mount(plain)
-    expectRefused(plain, contractGroup('/users/me').domain('a.example.com'), shadowed(label('/users/me'), label('/users/:user')))
+  it.each(cases)(
+    'accepts a %s route with a domain then a %s route without one (%s, %s), and answers each host',
+    async (hostedKind, plainKind, hostedPath, plainPath, request) => {
+      const target = app()
+      kinds[hostedKind](hostedPath, 'get', 'hosted').domain('A.Example.com').mount(target)
+      kinds[plainKind](plainPath, 'get', 'plain').mount(target)
+      for (const host of ['a.example.com', 'a.EXAMPLE.com:3000']) {
+        expect(await answer(target, request, { headers: { host } })).toBe('hosted')
+      }
+      expect(await answer(target, request, { headers: { host: 'b.example.com' } })).toBe('plain')
+    },
+  )
+
+  it.each(cases)(
+    'refuses a %s route with a domain after a %s route without one (%s, %s)',
+    (hostedKind, plainKind, hostedPath, plainPath) => {
+      const target = app()
+      kinds[plainKind](plainPath).mount(target)
+      expectRefused(
+        target,
+        kinds[hostedKind](hostedPath).domain('A.Example.com'),
+        plainFirst(names[hostedKind](hostedPath), 'a.example.com', names[plainKind](plainPath)),
+      )
+    },
+  )
+
+  it('accepts a route with a domain after one without that answers none of its requests', () => {
+    const target = app()
+    contractGroup('/posts').mount(target)
+    contractGroup('/users/me', 'post').mount(target)
+    contractGroup('/users/me').domain('a.example.com').mount(target)
+  })
+
+  it('judges each earlier route by its own domain', async () => {
+    const target = app()
+    contractGroup('/users/:user', 'get', 'a').domain('a.example.com').mount(target)
+    contractGroup('/users/me', 'get', 'b').domain('b.example.com').mount(target)
+    contractGroup('/users/:user', 'get', 'plain').mount(target)
+    // against the route of its own domain, mounted first of all, the present rule answers
+    expectRefused(target, contractGroup('/users/me').domain('a.example.com'), shadowed(label('/users/me'), label('/users/:user')))
+    // a domain of its own still follows the route without a domain
+    expectRefused(
+      target,
+      contractGroup('/users/me').domain('d.example.com'),
+      plainFirst(label('/users/me'), 'd.example.com', label('/users/:user')),
+    )
+    for (const [host, group] of [['a.example.com', 'a'], ['b.example.com', 'b'], ['c.example.com', 'plain']] as const) {
+      expect(await answer(target, '/users/me', { headers: { host } })).toBe(group)
+    }
   })
 
   it('keeps two apps of one process apart', () => {
