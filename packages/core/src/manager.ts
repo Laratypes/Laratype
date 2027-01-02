@@ -22,7 +22,8 @@ export abstract class Manager<
   /** Drivers built so far, by name: the per-name instance cache. */
   private readonly instances = new Map<keyof Drivers & string, Drivers[keyof Drivers]>()
   /** Factories added by `extend()`, by name; they win over `createDriver()`. */
-  private readonly factories = new Map<keyof Drivers & string, (manager: this) => Drivers[keyof Drivers]>()
+  // The parameter is not `this`, which would make a subclass not assignable to its base; `extend()` types the factory
+  private readonly factories = new Map<keyof Drivers & string, (manager: any) => Drivers[keyof Drivers]>()
 
   /** The name `driver()` resolves when called without one: the `default` key of the service's config file. */
   protected abstract get defaultDriver(): Default

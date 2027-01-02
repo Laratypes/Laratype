@@ -1,12 +1,13 @@
 // Type tests: compiled by ../typecheck.test.ts with tsc, so a broken expectation fails `vitest run`.
 import { expectTypeOf } from 'vitest'
 import * as z from 'zod'
-import { API_ROOT, apiEndpoint, apiRoutes, defineApi, defineContract, defineScope, endpoint, isApiNode, isApiRoot, isContract } from '@laratype/contract'
+import { API_ROOT, apiEndpoint, apiPaths, apiRoutes, defineApi, defineContract, defineScope, endpoint, isApiNode, isApiRoot, isContract } from '@laratype/contract'
 import type {
   AnyApiNode,
   AnyContract,
   Api,
   ApiEndpoint,
+  ApiPath,
   ApiRoute,
   ApiRouteName,
   ApiShape,
@@ -71,11 +72,73 @@ apiEndpoint(appApi, 'users.nope')
 // @ts-expect-error a node is not a route
 apiEndpoint(appApi, 'users.posts')
 expectTypeOf(apiRoutes(appApi)[0]!).toEqualTypeOf<ApiRoute<ApiRouteName<AppApi>>>()
+expectTypeOf(apiPaths(appApi)[0]!).toEqualTypeOf<ApiPath<ApiRouteName<AppApi>>>()
+
+// --- apiPaths()/apiRoutes() of a node: the full route names under it
+type UserNames =
+  | 'users.index' | 'users.show' | 'users.store' | 'users.destroy' | 'users.stats'
+  | 'users.posts.index' | 'users.posts.store' | 'users.posts.search'
+expectTypeOf(apiPaths(appApi.users)).toEqualTypeOf<Array<ApiPath<UserNames>>>()
+expectTypeOf(apiRoutes(appApi.users)).toEqualTypeOf<Array<ApiRoute<UserNames>>>()
+expectTypeOf(apiPaths(appApi.users.posts)[0]!.name).toEqualTypeOf<'users.posts.index' | 'users.posts.store' | 'users.posts.search'>()
+expectTypeOf(apiRoutes(appApi.users.posts)[0]!.name).toEqualTypeOf<'users.posts.index' | 'users.posts.store' | 'users.posts.search'>()
+// a node narrowed by isApiNode has no known names
+declare const anyNode: AnyApiNode
+expectTypeOf(apiPaths(anyNode)).toEqualTypeOf<ApiPath[]>()
+expectTypeOf(apiRoutes(anyNode)).toEqualTypeOf<ApiRoute[]>()
+
+// a union of nodes has the names of every member, not the names they share
+const ping = endpoint.get('/').response(z.object({}))
+const shop = defineApi({
+  books: { contract: defineContract()({ list: ping, buy: ping }), path: '/api/books', scopes: [] },
+  films: { contract: defineContract()({ list: ping, rent: ping }), path: '/api/films', scopes: [] },
+})
+declare const pick: boolean
+type ShopNames = 'books.list' | 'books.buy' | 'films.list' | 'films.rent'
+expectTypeOf(apiPaths(pick ? shop.books : shop.films)[0]!.name).toEqualTypeOf<ShopNames>()
+expectTypeOf(apiRoutes(pick ? shop.books : shop.films)[0]!.name).toEqualTypeOf<ShopNames>()
+// what is not a root, a contract or a node stays refused
+declare const proto: { readonly __proto__: unknown }
+// @ts-expect-error an endpoint
+apiPaths(appApi.users.show)
+// @ts-expect-error an endpoint
+apiRoutes(appApi.users.show)
+// @ts-expect-error undefined
+apiPaths(undefined)
+// @ts-expect-error undefined
+apiRoutes(undefined)
+// @ts-expect-error null
+apiPaths(null)
+// @ts-expect-error null
+apiRoutes(null)
+// @ts-expect-error a number
+apiPaths(1)
+// @ts-expect-error a string
+apiRoutes('users')
+// @ts-expect-error a boolean
+apiPaths(true)
+// @ts-expect-error an empty object
+apiPaths({})
+// @ts-expect-error an empty object
+apiRoutes({})
+// @ts-expect-error a hand-made object of nodes carries no brand
+apiRoutes({ users: appApi.users })
+// @ts-expect-error inherited names are no brand
+apiPaths({ constructor: Object })
+// @ts-expect-error inherited names are no brand
+apiRoutes(proto)
+// @ts-expect-error a function
+apiPaths(() => appApi.users)
 
 // pure folder nodes (`v1` in `v1.health`) and inline contracts
 const health = defineContract()({ check: endpoint.get('/').response(z.object({ ok: z.boolean() })) })
 const v1 = defineApi({ 'v1.health': { contract: health, path: '/api/v1/health', scopes: [] } })
 expectTypeOf<ApiRouteName<typeof v1>>().toEqualTypeOf<'v1.health.check'>()
+// a folder node, and a union with a node of no known names
+expectTypeOf(apiPaths(v1.v1)[0]!.name).toEqualTypeOf<'v1.health.check'>()
+expectTypeOf(apiRoutes(v1.v1)[0]!.name).toEqualTypeOf<'v1.health.check'>()
+declare const either: typeof shop.books | AnyApiNode
+expectTypeOf(apiPaths(either)[0]!.name).toEqualTypeOf<string>()
 expectTypeOf<ApiTypes<typeof v1>['v1']['health']['check']['path']>().toEqualTypeOf<'/api/v1/health'>()
 
 // --- defineApi diagnostics

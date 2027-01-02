@@ -21,7 +21,7 @@ The application services: the driver `Manager`, console commands, events, cache,
 | Section | Status |
 |---|---|
 | [Shared service rules](#shared-service-rules) | planned → #160, #115, #158, #165 |
-| [Driver Manager](#driver-manager) | merged @ 2aacd07; PR [#355](https://github.com/Laratypes/Laratype/pull/355) |
+| [Driver Manager](#driver-manager) | merged @ 2aacd07; PR [#355](https://github.com/Laratypes/Laratype/pull/355); subclass assignability proposed: [#524](https://github.com/Laratypes/Laratype/issues/524) (H64) @ [6626323d](https://github.com/Laratypes/Laratype/commit/6626323d4982021477676f9956fde911e6bf1e07) |
 | [Console commands](#console-commands) | merged @ b7167f9; PR [#357](https://github.com/Laratypes/Laratype/pull/357) (F2 [#161](https://github.com/Laratypes/Laratype/issues/161)); variadic check proposed: PR [#366](https://github.com/Laratypes/Laratype/pull/366) @ 52bbf95 (E2 [#134](https://github.com/Laratypes/Laratype/issues/134)) |
 | [Events and listeners](#events-and-listeners) | planned → #165 |
 | [Cache](#cache) | planned → #166 |

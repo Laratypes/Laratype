@@ -323,6 +323,21 @@ type SecondIssues<N extends string, Rest extends unknown[], Raw> = Rest["length"
 /** An endpoint without a response schema answers no body: `return;` or `return null` (the runtime sends nothing for both). */
 type NoBody<E extends AnyEndpoint> = T<E>["response"] extends undefined ? null : never;
 
+/** The keys of every member of `T`: `keyof` of a union has only the shared ones. */
+type KeysOfUnion<T> = T extends unknown ? keyof T : never;
+
+/**
+ * Whether the all-optional ctx type `Rq` takes `Pv`: only the provided keys that some member of `Rq` names are
+ * compared, since TypeScript refuses a value that shares no key with an all-optional type. The keys are those of the
+ * whole union, so a key with another type is not passed by a member that does not name it.
+ */
+type TakesOptional<Pv, Rq> = {} extends Rq
+  ? [Pv extends unknown ? Pick<Pv, Extract<keyof Pv, KeysOfUnion<Rq>>> : never] extends [Rq] ? true : false
+  : false;
+
+/** Whether a handler typed with ctx `Rq` takes what the route provides, `Pv`. */
+type Takes<Pv, Rq> = [Pv] extends [Rq] ? true : TakesOptional<Pv, Rq>;
+
 /**
  * Conditional types, not function assignability: methods compare bivariantly, so `{ show(ctx: Provided): any }`
  * would accept a handler that needs more than the route provides. `[Provided] extends [Param]` is one-directional.
@@ -334,7 +349,7 @@ type HandlerIssues<N extends string, E extends AnyEndpoint, H, Pv, Raw, X extend
   ? {}
   : keyof ConflictIssues<N, X> extends never
     ? H extends (ctx: infer Rq, ...rest: infer Rest) => infer R
-      ? [Pv] extends [Rq]
+      ? Takes<Pv, Rq> extends true
         ? [Awaited<R>] extends [Result<E> | NoBody<E> | ResponseEscape]
           ? SecondIssues<N, Rest, Raw>
           : { [_ in `${N}: return type does not match the response schema`]: ReturnMismatch<Result<E>, Awaited<R>> }
