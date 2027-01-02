@@ -204,8 +204,11 @@ export type ApiRouteName<A> = {
   [K in keyof A & string]: A[K] extends AnyEndpoint ? `${NodeName<A>}.${K}` : ApiRouteName<A[K]>;
 }[keyof A & string];
 
-/** The route names under a node; `string` for a node whose routes the type does not list (`AnyApiNode`). */
-type NodeRouteName<N> = [ApiRouteName<N>] extends [never] ? string : ApiRouteName<N>;
+/**
+ * The route names under a node; `string` for a node whose routes the type does not list (`AnyApiNode`). Taken per
+ * member of a union of nodes, since `keyof` of the union has only the names they share.
+ */
+type NodeRouteName<N> = N extends unknown ? [ApiRouteName<N>] extends [never] ? string : ApiRouteName<N> : never;
 
 /** The endpoint behind a route name: `ApiEndpoint<AppApi, "users.posts.update">`. */
 export type ApiEndpoint<A, Name extends string> = Name extends keyof A

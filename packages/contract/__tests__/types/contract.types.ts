@@ -87,6 +87,16 @@ declare const anyNode: AnyApiNode
 expectTypeOf(apiPaths(anyNode)).toEqualTypeOf<ApiPath[]>()
 expectTypeOf(apiRoutes(anyNode)).toEqualTypeOf<ApiRoute[]>()
 
+// a union of nodes has the names of every member, not the names they share
+const ping = endpoint.get('/').response(z.object({}))
+const shop = defineApi({
+  books: { contract: defineContract()({ list: ping, buy: ping }), path: '/api/books', scopes: [] },
+  films: { contract: defineContract()({ list: ping, rent: ping }), path: '/api/films', scopes: [] },
+})
+declare const pick: boolean
+type ShopNames = 'books.list' | 'books.buy' | 'films.list' | 'films.rent'
+expectTypeOf(apiPaths(pick ? shop.books : shop.films)[0]!.name).toEqualTypeOf<ShopNames>()
+expectTypeOf(apiRoutes(pick ? shop.books : shop.films)[0]!.name).toEqualTypeOf<ShopNames>()
 // what is not a root, a contract or a node stays refused
 declare const proto: { readonly __proto__: unknown }
 // @ts-expect-error an endpoint
@@ -124,6 +134,11 @@ apiPaths(() => appApi.users)
 const health = defineContract()({ check: endpoint.get('/').response(z.object({ ok: z.boolean() })) })
 const v1 = defineApi({ 'v1.health': { contract: health, path: '/api/v1/health', scopes: [] } })
 expectTypeOf<ApiRouteName<typeof v1>>().toEqualTypeOf<'v1.health.check'>()
+// a folder node, and a union with a node of no known names
+expectTypeOf(apiPaths(v1.v1)[0]!.name).toEqualTypeOf<'v1.health.check'>()
+expectTypeOf(apiRoutes(v1.v1)[0]!.name).toEqualTypeOf<'v1.health.check'>()
+declare const either: typeof shop.books | AnyApiNode
+expectTypeOf(apiPaths(either)[0]!.name).toEqualTypeOf<string>()
 expectTypeOf<ApiTypes<typeof v1>['v1']['health']['check']['path']>().toEqualTypeOf<'/api/v1/health'>()
 
 // --- defineApi diagnostics

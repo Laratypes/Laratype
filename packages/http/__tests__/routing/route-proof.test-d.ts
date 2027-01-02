@@ -372,6 +372,28 @@ describe('a handler ctx with optional keys only (H64 #524)', () => {
     expectTypeOf<Open<Handler<Record<string, never>>>>().not.toEqualTypeOf<unknown>()
   })
 
+  test('compares the keys of the whole ctx union', () => {
+    type X = { trace: string }
+    // a wrong-typed optional key is not passed by a member that does not name it
+    expectTypeOf<Open<Handler<{ trace?: number } | { other?: string }>, X>>().not.toEqualTypeOf<unknown>()
+    expectTypeOf<Open<Handler<{ other?: string } | { trace?: number }>, X>>().not.toEqualTypeOf<unknown>()
+    expectTypeOf<Open<Handler<{ trace?: number } | { other?: string } | undefined>, X>>().not.toEqualTypeOf<unknown>()
+    // wrong-typed alone, and next to a right one
+    expectTypeOf<Open<Handler<{ trace?: number }>, X>>().not.toEqualTypeOf<unknown>()
+    expectTypeOf<Open<Handler<{ trace?: number; extra?: string }>, X & { extra: string }>>().not.toEqualTypeOf<unknown>()
+    expectTypeOf<Open<Handler<{ trace?: number } | { other?: string }>, X & { other: string }>>().toEqualTypeOf<unknown>()
+    expectTypeOf<Open<Handler<{ a?: string } | { b?: string }>, X>>().toEqualTypeOf<unknown>()
+    expectTypeOf<Open<Handler<{ trace?: string } | { other?: string }>, X>>().toEqualTypeOf<unknown>()
+    expectTypeOf<Open<Handler<{ other?: string }>, X>>().toEqualTypeOf<unknown>()
+    expectTypeOf<Open<Handler<any>, X>>().toEqualTypeOf<unknown>()
+    expectTypeOf<Open<Handler<unknown>, X>>().toEqualTypeOf<unknown>()
+    expectTypeOf<Open<{ show(): Post }, X>>().toEqualTypeOf<unknown>()
+    expectTypeOf<Open<Handler<{ need: string }>, X>>().toHaveProperty(
+      'open.show: handler requires `need`, route does not provide it (add middleware / .bind())',
+    )
+    expectTypeOf<Open<Handler<never>, X>>().not.toEqualTypeOf<unknown>()
+  })
+
   test('reads inherited names as the runtime object has them', () => {
     // every object has a constructor, which is a function
     expectTypeOf<Open<Handler<{ constructor?: string }>>>().not.toEqualTypeOf<unknown>()
