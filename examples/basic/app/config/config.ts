@@ -1,6 +1,7 @@
+import { defineConfig } from "@laratype/core";
 import { type LaratypeConfig as ConfigContract, Env } from "@laratype/support";
 
-export default {
+export default defineConfig({
   locale: "vi",
   fallback_locale: "en",
   key: Env.get("APP_KEY", ""),
@@ -42,4 +43,4 @@ export default {
       }
     }
   }
-} satisfies ConfigContract.AppConfig
+} satisfies ConfigContract.AppConfig)

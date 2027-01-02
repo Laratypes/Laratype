@@ -15,7 +15,7 @@ export type GoogleStubAction =
   | { readonly kind: "redirect"; readonly url: string; readonly status?: 301 | 302 | 303 | 307 | 308 };
 
 export interface GoogleStub {
-  /** Changes what the next request's `api` strategy does. */
+  /** Changes what the next request's `google` strategy does. */
   readonly install: (action: GoogleStubAction) => void;
 }
 
@@ -26,7 +26,7 @@ export interface GoogleStub {
 export const installGoogleStub = (container: Container): GoogleStub => {
   let action: GoogleStubAction = { kind: "fail" };
   const strategy = {
-    name: "api",
+    name: "google",
     authenticate(this: PassportCallbacks) {
       switch (action.kind) {
         case "success":
@@ -45,6 +45,6 @@ export const installGoogleStub = (container: Container): GoogleStub => {
     },
   };
   const passport = container.make(PASSPORT) as unknown as { use(name: string, strategy: unknown): void };
-  passport.use("api", strategy);
+  passport.use("google", strategy);
   return { install: (next) => { action = next; } };
 };

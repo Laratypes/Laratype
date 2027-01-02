@@ -4,9 +4,10 @@ import { z } from "zod";
 export const UserProfile = z.object({
   id: z.number(),
   email: z.string(),
-  firstName: z.string(),
-  lastName: z.string(),
-  age: z.number(),
+  // Null for an account Google created without them
+  firstName: z.string().nullable(),
+  lastName: z.string().nullable(),
+  age: z.number().nullable(),
   isActive: z.boolean(),
 });
 

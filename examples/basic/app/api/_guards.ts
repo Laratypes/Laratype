@@ -4,7 +4,6 @@
 declare module "@laratype/contract" {
   interface GuardRegistry {
     web: true;
-    api: true;
     admin: true;
   }
 }

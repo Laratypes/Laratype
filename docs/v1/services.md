@@ -216,7 +216,6 @@ export default class SendMail extends Command<typeof SendMail.signature> {
 
 ```ts
 export default [
-  PublishCommand,
   command("hello:user {user} {--shout}", ({ user, shout }) => {
     console.log(shout ? `HELLO ${user.toUpperCase()}` : `Hello ${user}`);  // user: string, shout: boolean | undefined
   }),

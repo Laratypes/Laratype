@@ -8,13 +8,15 @@ import { bootExample, type BootedExample } from "./support/boot";
 import { installGoogleStub, type GoogleStub, type GoogleStubAction } from "./support/googleCallback";
 
 // E3 #135: GoogleAuthentication used to pass a callback that discarded Passport's result, so success never reached
-// handleGoogleCallback, failure answered no 401, and a strategy error was swallowed. The tests use a stub `api`
-// strategy on the app's passport instance: no network, no real Google credentials.
+// handleGoogleCallback, failure answered no 401, and a strategy error was swallowed. The tests use a stub `google`
+// strategy on the app's passport instance: no network, no real Google credentials. The sign-in flow with the real
+// strategy is google-login.test.ts.
 
 const stubCredentials = () => {
   vi.stubGlobal("__PROD__", false);
   vi.stubEnv("AUTH_GOOGLE_CLIENT_ID", "stub-client-id");
   vi.stubEnv("AUTH_GOOGLE_CLIENT_SECRET", "stub-client-secret");
+  vi.stubEnv("AUTH_GOOGLE_CALLBACK_URL", "https://app.example.test/api/google/callback");
 };
 
 const within = <T>(promise: Promise<T>, ms = 2_000): Promise<T> => new Promise<T>((resolve, reject) => {
@@ -25,13 +27,19 @@ const within = <T>(promise: Promise<T>, ms = 2_000): Promise<T> => new Promise<T
   );
 });
 
-const fakeRequest = () => ({
-  method: () => "GET",
-  headers: () => ({}),
-  query: () => ({}),
-  all: () => ({}),
-  protocol: () => "http:",
-});
+const CALLBACK = "/api/google/callback?code=c&state=s";
+
+const fakeRequest = () => {
+  const query: Record<string, string> = { code: "c", state: "s" };
+  return {
+    method: () => "GET",
+    headers: () => ({}),
+    url: () => `http://localhost${CALLBACK}`,
+    query: (key?: string) => (key === undefined ? query : query[key]),
+    all: () => ({}),
+    protocol: () => "http:",
+  };
+};
 
 let example: BootedExample;
 let google: GoogleStub;
@@ -52,14 +60,17 @@ afterAll(async () => {
   vi.unstubAllGlobals();
 });
 
+type HandledRequest = Parameters<GoogleAuthentication["handle"]>[0];
+
 const runMiddleware = async (action: GoogleStubAction, nextResult: () => unknown = () => ({ reached: true })) => {
   google.install(action);
   const nextCalls: unknown[] = [];
   let seenUser: unknown;
   const request = fakeRequest();
+  const store = { request, user: undefined, modelBindings: {}, container: example.container };
   const result = await (ContextApi.run(
-    { request, user: undefined, modelBindings: {}, container: example.container } as any,
-    async () => new GoogleAuthentication().handle(request as any, {} as any, async (value) => {
+    store as unknown as Parameters<typeof ContextApi.run>[0],
+    async () => new GoogleAuthentication().handle(request as unknown as HandledRequest, new Response(), async (value) => {
       nextCalls.push(value);
       seenUser = ContextApi.getUser();
       // The pipeline's next(): an Error is the error path and comes back as the pipeline result
@@ -116,6 +127,7 @@ describe("GoogleAuthentication middleware", () => {
     const instance = Object.assign(new (class Result {})(), { challenge: "class", status: 302 });
     const protoKey = JSON.parse('{"__proto__":{"challenge":true,"status":302}}');
     const values = [
+      { challenge: "from the handler", status: 401 },
       undefined, null, 0, 42, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY,
       "x".repeat(10_000), "\uD800\u0007", { length: 1e9 }, [], Object.create(null),
       nonEnumerable, inherited, instance, protoKey,
@@ -142,12 +154,17 @@ describe("GET /api/google/callback through the chain", () => {
   it("runs handleGoogleCallback exactly once with the authenticated user and returns its response", async () => {
     const user = { id: 11, email: "callback-user@example.com" };
     google.install({ kind: "success", user });
-    const { spy, seen } = spyOnHandler("handleGoogleCallback");
+    const seen: unknown[] = [];
+    const spy = vi.spyOn(LoginController.prototype, "handleGoogleCallback").mockImplementation(async () => {
+      // The strategy's name is the recorded guard, which is no guard of the app: the web guard reads the user
+      seen.push(Auth.guard("web").user()?.getUser());
+      return { user: { ...user, firstName: null, lastName: null, age: null, isActive: true }, token: "stub" };
+    });
 
-    const response = await example.app.request("/api/google/callback");
+    const response = await example.app.request(CALLBACK);
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ callback: true });
+    expect(await response.json()).toMatchObject({ token: "stub" });
     expect(spy).toHaveBeenCalledTimes(1);
     expect(seen).toEqual([user]);
   });
@@ -156,7 +173,7 @@ describe("GET /api/google/callback through the chain", () => {
     google.install({ kind: "fail", challenge: { message: "No user" } });
     const { spy } = spyOnHandler("handleGoogleCallback");
 
-    const response = await example.app.request("/api/google/callback");
+    const response = await example.app.request(CALLBACK);
 
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ code: "UNAUTHORIZED", message: "Unauthenticated." });
@@ -169,7 +186,7 @@ describe("GET /api/google/callback through the chain", () => {
     google.install({ kind: "error", error });
     const { spy } = spyOnHandler("handleGoogleCallback");
 
-    const response = await within(example.app.request("/api/google/callback"));
+    const response = await within(example.app.request(CALLBACK));
 
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ message: "Server Error" });
@@ -178,13 +195,13 @@ describe("GET /api/google/callback through the chain", () => {
   });
 });
 
-describe("GET /api/callback (the first login step)", () => {
+describe("GET /api/google/login (the first login step)", () => {
   it("passes the strategy redirect through as a 302", async () => {
     const url = "https://accounts.google.com/o/oauth2/v2/auth?state=stub-state";
     google.install({ kind: "redirect", url, status: 302 });
     const { spy } = spyOnHandler("handleGoogleLogin");
 
-    const response = await example.app.request("/api/callback");
+    const response = await example.app.request("/api/google/login");
 
     expect(response.status).toBe(302);
     expect(response.headers.get("location")).toBe(url);
