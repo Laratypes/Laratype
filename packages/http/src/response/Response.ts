@@ -9,7 +9,8 @@ import { ControllerMethodHttpStatusCode } from "../request/Request";
 import { BODY_HEADERS, REDIRECT_HEADERS, isBodyHeader, isRedirectHeader } from "./bodyHeaders";
 import { isBodylessResponse } from "./bodyless";
 import {
-  cancelResponseBody, isBodyStreamPassedOn, isNativeResponse, isResponseBodyUsed, isStreamSendable, markBodyStreamPassedOn, nativeResponseStatus, nativeResponseUrl,
+  cancelResponseBody, cancelStream, isBodyStreamPassedOn, isNativeResponse, isResponseBodyUsed, isStreamSendable, markBodyStreamPassedOn, nativeResponseStatus,
+  nativeResponseStatusText, nativeResponseUrl,
   readResponseCache,
 } from "./nativeResponse";
 import { quietLog } from "./undeclaredError";
@@ -312,10 +313,8 @@ const resolveNativeResponse = (ctx: Context, response: globalThis.Response, rout
     statusText: response.statusText,
     headers,
   });
-  // A statusText in a lightweight Response's init is not in its cache, and reading it would materialize the Response:
-  // a put-back drops it (the Node adapter never writes one)
   if (status >= 500) {
-    returnedAnswers.set(ctx, { status, statusText: cache ? undefined : response.statusText, headers: new Headers(headers), body });
+    returnedAnswers.set(ctx, { status, statusText: nativeResponseStatusText(response, cache) ?? "", headers: new Headers(headers), body });
   }
   return sent;
 };
@@ -326,7 +325,7 @@ const errorResponses = new WeakMap<Context, globalThis.Response>();
 /** A returned native 5xx, for the outermost scrub: what puts it back when a middleware replaces it */
 interface ReturnedAnswer {
   readonly status: number;
-  readonly statusText: string | undefined;
+  readonly statusText: string;
   readonly headers: Headers;
   /** The body as it was handed on, never cloned or teed: a stream has one reader */
   readonly body: unknown;
@@ -348,11 +347,31 @@ const keepErrorAnswer = (c: Context, response: globalThis.Response) => {
 };
 
 /**
- * The outermost scrub of a returned native 5xx: a middleware's non-error answer is replaced by the 5xx, and the header
- * rules run over what is sent. A stream that a middleware locked or read cannot be sent: the 5xx then has no body
+ * The answer in `c.res` without its body and without the headers that describe it, for one that was read or locked.
+ * It keeps its own statusText; the returned 5xx's stands in only for one of the same status that cannot be read
  */
-const finishReturnedAnswer = (c: Context, { status, statusText, headers, body }: ReturnedAnswer) => {
-  if (!isFailureStatus(c.res.status)) {
+const dropUnsendableBody = (c: Context, returned: ReturnedAnswer) => {
+  const current = c.res;
+  const headers = copyResponseHeaders(current.headers);
+  for (const name of BODY_HEADERS) {
+    headers.delete(name);
+  }
+  const { status } = current;
+  const statusText = nativeResponseStatusText(current) ?? (status === returned.status ? returned.statusText : "");
+  c.res = undefined;
+  c.res = new globalThis.Response(null, { status, statusText, headers });
+};
+
+/**
+ * The outermost scrub of a returned native 5xx: a middleware's non-error answer is replaced by the 5xx, and the header
+ * rules run over what is sent. A body that a middleware locked or read cannot be sent: the answer then has no body
+ */
+const finishReturnedAnswer = (c: Context, returned: ReturnedAnswer) => {
+  const { status, statusText, headers, body } = returned;
+  if (isFailureStatus(c.res.status)) {
+    if (isResponseBodyUsed(c.res)) dropUnsendableBody(c, returned);
+  }
+  else {
     const replaced = c.res;
     const sendable = isStreamSendable(body);
     // The merge Hono's `res` setter would make: the replacing answer's headers but its Content-Type, and both cookies
@@ -374,11 +393,24 @@ const finishReturnedAnswer = (c: Context, { status, statusText, headers, body }:
       if (value === null) merged.delete(name);
       else merged.set(name, value);
     }
+    const build = (sent: BodyInit | null) => new globalThis.Response(sent, { status, statusText, headers: merged });
+    let answer: globalThis.Response;
+    try {
+      answer = build(sendable ? body as BodyInit | null : null);
+    }
+    catch {
+      // Bun refuses a stream that was read, even once its reader is released and it shows neither locked nor disturbed
+      for (const name of BODY_HEADERS) merged.delete(name);
+      // The 5xx's own stream: no other returned Response was handed it
+      cancelStream(body);
+      answer = build(null);
+    }
     // Cleared first: over an existing response the setter rebuilds the new one as a real Response, and a stream that
     // fails at once must stay on the lightweight one to reach the client as a failed transfer
     c.res = undefined;
-    c.res = new globalThis.Response(sendable ? body as BodyInit | null : null, { status, statusText, headers: merged });
-    if (replaced.body !== body) cancelBody(replaced.body);
+    c.res = answer;
+    // A stream already passed on, this 5xx's own included, is left to the response that sends it
+    cancelResponseBody(replaced);
   }
   scrubErrorHeaders(c.res.headers, NATIVE_ERROR_HEADERS);
 };
@@ -423,7 +455,7 @@ const installErrorScrub = (app: Hono) => {
           for (const cookie of cookies) {
             if (!c.res.headers.getSetCookie().includes(cookie)) c.res.headers.append("Set-Cookie", cookie);
           }
-          cancelBody(replaced.body);
+          cancelResponseBody(replaced);
         }
         else {
           cancelBody(answer?.body);

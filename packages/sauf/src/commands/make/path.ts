@@ -1,3 +1,5 @@
+import { RESERVED_PARAM_NAMES, RESERVED_PARAM_RULE } from "../../typegen/scan";
+
 /** The destination folder of each make generator, named in its diagnostic (docs/v1/cli.md › make:* generators). */
 export const GENERATOR_FOLDERS = {
   command: "app/console/commands",
@@ -59,6 +61,10 @@ export function generatorPath(name: string, generator: Generator, options: Gener
     (options.params === true && index < segments.length - 1 && PARAM_FOLDER.test(segment)),
   );
   if (!valid) throw new Error(invalidNameMessage(name, generator, options.params === true));
+  // Only a `[param]` folder is bracketed here: a plain folder of the same name adds no param
+  if (segments.slice(0, -1).some((segment) => segment.startsWith("[") && RESERVED_PARAM_NAMES.has(segment.slice(1, -1)))) {
+    throw new Error(`Invalid ${generator} name ${JSON.stringify(name)}: ${RESERVED_PARAM_RULE}.`);
+  }
   const file = segments.pop() ?? "";
   if (options.identifier === true && (!IDENTIFIER.test(file) || RESERVED_WORDS.has(file))) {
     throw new Error(invalidIdentifierMessage(name, generator));

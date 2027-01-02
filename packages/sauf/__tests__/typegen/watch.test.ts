@@ -7,6 +7,7 @@ import ts from "typescript";
 import { createServer } from "vite";
 import type { ViteDevServer } from "vite";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { Console } from "@laratype/console";
 import { laratypeApi, syncContractTree } from "../../src/typegen";
 import type { ApiPluginApi } from "../../src/typegen";
 import { coalesce } from "../../src/typegen/plugin";
@@ -922,6 +923,46 @@ describe("laratype:api refresh and coalescing", () => {
     writeFileSync(join(dir, "app/api/things.ts"), "export default {}\n");
     await api.refresh();
     expect(indexOf(dir)).toContain("'things':");
+  });
+
+  it("warns once for each scope file without a contract below it, across rescans", async () => {
+    const dir = project("orphan-scope");
+    mkdirSync(join(dir, "app/api/admin"), { recursive: true });
+    writeFileSync(join(dir, "app/api/admin/_scope.ts"), "export default {}\n");
+    const warn = vi.spyOn(Console, "warn").mockImplementation(() => {});
+    try {
+      const { api } = await opened(dir);
+      await api.rescan();
+      writeFileSync(join(dir, "app/api/things.ts"), "export default {}\n");
+      await api.rescan();
+      expect(warn.mock.calls).toEqual([
+        ['[laratype:api] "admin/_scope.ts": this scope file has no contract below it, so it applies to none'],
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("reports the scope file of each root, although both have the same path under their root", async () => {
+    const dir = project("orphan-scope-roots");
+    for (const root of ["app/api", "app/api2"]) {
+      mkdirSync(join(dir, root, "admin"), { recursive: true });
+      writeFileSync(join(dir, root, "admin/_scope.ts"), "export default {}\n");
+    }
+    let root = "app/api";
+    const warn = vi.spyOn(Console, "warn").mockImplementation(() => {});
+    try {
+      const { api } = await opened(dir, { config: () => ({ api: { root } }) });
+      await api.rescan();
+      expect(warn).toHaveBeenCalledTimes(1);
+      root = "app/api2";
+      await api.rescan();
+      await api.rescan();
+      const message = '[laratype:api] "admin/_scope.ts": this scope file has no contract below it, so it applies to none';
+      expect(warn.mock.calls).toEqual([[message], [message]]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("serializes overlapping rescans: calls during a scan coalesce into exactly one follow-up", async () => {

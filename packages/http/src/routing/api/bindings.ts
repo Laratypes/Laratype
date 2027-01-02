@@ -20,8 +20,8 @@ const isModelClass = (binder: Binder): binder is BindableModelClass => typeof (b
 /**
  * Refuses the one binding key an object cannot carry: `__proto__` names the prototype of every object, and Hono drops a
  * `:__proto__` path param from `param()` (it assigns the decoded key), so the handler would read `undefined` where its
- * types say the model. `constructor` and `prototype` are ordinary keys: a bound one is an own property of the ctx
- * params. The literal form, `{ __proto__: User }`, sets the prototype of the map instead of a key: `checkBindingMap`.
+ * types say the model. No route path can declare a param of that name, nor `constructor` or `prototype`
+ * (`routePathIssue`). The literal form, `{ __proto__: User }`, sets the prototype of the map instead of a key: `checkBindingMap`.
  */
 const checkBindingKey = (key: string): void => {
   if (key === "__proto__") {

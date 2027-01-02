@@ -6,7 +6,7 @@ import { ScanError } from "./scan";
 import { resolveTreePaths, slash, writeGenerated, writeTree } from "./sync";
 import type { GenerateOptions, GenerateResult } from "./sync";
 
-export { ScanError, isTreeFile, listTreeFiles, scanFiles, scanTree } from "./scan";
+export { ScanError, isTreeFile, listTreeFiles, scanFiles, scanTree, scopeWarnings } from "./scan";
 export type { ContractTree, ScannedContract, ScannedFolder } from "./scan";
 export { emitApiIndex, emitTree, emitTypesFile } from "./emit";
 export type { EmitOptions, GeneratedFile } from "./emit";

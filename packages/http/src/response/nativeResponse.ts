@@ -109,6 +109,19 @@ export const nativeResponseStatus = (response: Response, cache = readResponseCac
   cache ? cache[0] : response.status;
 
 /**
+ * The statusText of a native or lightweight Response, or `undefined` when it cannot be read. A cached lightweight
+ * Response keeps it in its private init, so it is read through a bodyless copy: reading it on the Response itself would
+ * materialize it.
+ */
+export const nativeResponseStatusText = (response: Response, cache = readResponseCache(response)): string | undefined => {
+  try {
+    return (cache ? new globalThis.Response(null, response) : response).statusText;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
  * The URL of a fetch Response, or an empty string for a locally built one. A cached lightweight Response has no URL and
  * its getter would materialize it, so it counts as locally built.
  */
@@ -174,6 +187,21 @@ export const isResponseBodyUsed = (response: Response, cache = readResponseCache
   }
 };
 
+/** Cancels a value with a `cancel()` method, a stream; a failed cancel, a locked stream's included, is ignored */
+export const cancelStream = (body: unknown): void => {
+  try {
+    if (typeof body !== "object" || body === null) return;
+    const cancel = (body as { cancel?: unknown }).cancel;
+    if (typeof cancel !== "function") return;
+    const result = cancel.call(body) as PromiseLike<unknown> | undefined;
+    if (result && typeof result.then === "function") {
+      result.then(undefined, () => {});
+    }
+  } catch {
+    // The refusal or the answer stands
+  }
+};
+
 /**
  * Releases the body of a Response that is not sent (refused, or a bodyless status): a stream or upstream fetch is
  * cancelled. A stream another response is sending is left alone. Nothing here throws: a body that cannot be read or
@@ -183,13 +211,7 @@ export const cancelResponseBody = (response: Response): void => {
   try {
     const cache = readResponseCache(response);
     const body: unknown = cache ? cache[1] : response.body;
-    if (typeof body !== "object" || body === null || isBodyStreamPassedOn(body)) return;
-    const cancel = (body as { cancel?: unknown }).cancel;
-    if (typeof cancel !== "function") return;
-    const result = cancel.call(body) as PromiseLike<unknown> | undefined;
-    if (result && typeof result.then === "function") {
-      result.then(undefined, () => {});
-    }
+    if (!isBodyStreamPassedOn(body)) cancelStream(body);
   } catch {
     // The refusal or the answer stands
   }

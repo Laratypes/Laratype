@@ -386,24 +386,24 @@ describe("the contract policy chain", () => {
     ]);
   });
 
-  // H8 #416 (CodeRabbit): the endpoint policy's arguments read own keys only. A path param named `constructor`,
+  // H8 #416 (CodeRabbit): the endpoint policy's arguments read own keys only. A path param named `valueOf`,
   // `toString` or `hasOwnProperty` passes undefined when it is not bound, never an Object.prototype member.
   it("passes undefined for an unbound endpoint param named after an Object.prototype member", async () => {
     const inherited = defineContract()({
-      show: endpoint.get("/:constructor/:toString/:hasOwnProperty").response(anything),
+      show: endpoint.get("/:valueOf/:toString/:hasOwnProperty").response(anything),
     });
     const inheritedApi = defineApi({ inherited: { contract: inherited, path: "/api/inherited", scopes: [{ scope: root, dir: "" }] } });
     class InheritedController extends Controller {
       show() { return { ok: true }; }
     }
     class InheritedPolicy {
-      show(_user: unknown, _constructor: unknown, _toString: unknown, _hasOwnProperty: unknown) { return true; }
+      show(_user: unknown, _valueOf: unknown, _toString: unknown, _hasOwnProperty: unknown) { return true; }
     }
     const mountInherited = (withBindings: boolean) => {
       const routes = Route.api(inheritedApi, (r) => [
         r.bind({}).scope("", { policy: RootPolicy }),
         withBindings
-          ? r.bind({ constructor: BoundPost, toString: BoundPost, hasOwnProperty: BoundPost }).contract(inherited, InheritedController, { policy: InheritedPolicy })
+          ? r.bind({ valueOf: BoundPost, toString: BoundPost, hasOwnProperty: BoundPost }).contract(inherited, InheritedController, { policy: InheritedPolicy })
           : r.bind({}).contract(inherited, InheritedController, { policy: InheritedPolicy }),
       ]);
       const container = new Container({ deps: depsRegistry });

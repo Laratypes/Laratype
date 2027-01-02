@@ -1,7 +1,7 @@
 import process, { cwd } from "node:process";
 import { Command, Console } from "@laratype/console";
 import { green } from "kolorist";
-import { DEFAULT_OUT, ScanError, generateTypes, resolveApiTree } from "../../typegen";
+import { DEFAULT_OUT, ScanError, generateTypes, resolveApiTree, scopeWarnings } from "../../typegen";
 import { readApiTreeConfigOrDefaults } from "../../typegen/config";
 import type { ApiTreeConfig } from "../../typegen";
 
@@ -74,5 +74,7 @@ export async function runTypesGenerate(projectDir: string, flags: TypesGenerateF
   // Both flags given: the config is not needed, so it is not imported (it may need env or providers)
   const config = flags.root !== undefined && flags.base !== undefined ? {} : await readConfigOrDefaults(projectDir, load);
   const tree = resolveApiTree({ root: flags.root, base: flags.base }, config);
-  return generateTypes({ projectDir, ...tree, outDir: flags.out, apiOut: flags.apiOut, tsconfig: flags.tsconfig });
+  const result = await generateTypes({ projectDir, ...tree, outDir: flags.out, apiOut: flags.apiOut, tsconfig: flags.tsconfig });
+  for (const warning of scopeWarnings(result.tree)) Console.warn(`[sauf types:generate] ${warning}`);
+  return result;
 }

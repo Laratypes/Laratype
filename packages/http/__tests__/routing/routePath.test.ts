@@ -65,7 +65,7 @@ describe('route path refusal', () => {
     const contract = defineContract()({ show: endpoint.get('/a|b').response(anything) })
     const tree = defineApi({ users: { contract, path: '/api/:base', scopes: [] } })
     expect(() => Route.api(tree, (r) => [r.contract(contract, ShowController as never)])).toThrow(
-      `[@laratype/http] Route.api: users.show (GET /api/:base/a|b): ${literalRefused('a|b', '|')}`,
+      `[@laratype/contract] users.show (GET /api/:base/a|b): ${literalRefused('a|b', '|')}`,
     )
   })
 
@@ -116,6 +116,76 @@ describe('route path refusal', () => {
     ).toThrow(`[@laratype/http] route GET "/api/a|b/users/:id": ${literalRefused('a|b', '|')}`)
   })
 
+  it('refuses a reserved param name at Route.api and 0.5 registration', () => {
+    for (const name of ['__proto__', 'constructor', 'prototype']) {
+      const path = `/api/p/:${name}`
+      const detail = `param "${name}": a param must not be named "__proto__", "constructor" or "prototype"`
+      expect(() =>
+        Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get(path as never, () => 'bad')]),
+      ).toThrow(`[@laratype/http] Route.api: r.get('${path}'): ${detail}`)
+      expect(() =>
+        defineRouteGroup('', { path, method: 'get', controller: [LegacyController, 'show'] } as never, {
+          apps: new Hono(),
+        } as never),
+      ).toThrow(`[@laratype/http] route GET "${path}": ${detail}`)
+    }
+  })
+
+  it('refuses "|" in a plain ad-hoc path at Route.api', () => {
+    for (const path of ['/a|b', '/x/a|b', '/a|', '/|', '/a|b:publish', '/a|b?']) {
+      expect(() =>
+        Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get(path as never, () => 'bad')]),
+      ).toThrow(`[@laratype/http] Route.api: r.get('${path}'): the path contains "|"; a path must not contain "|", register one route for each alternative`)
+    }
+    // a "|" in the regex of a param is an alternation, not path text
+    expect(() =>
+      Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get('/x/:p{a|b}', () => 'ok')]),
+    ).not.toThrow()
+  })
+
+  it('refuses each of these spellings at boot, next to a contract route of its method', () => {
+    const contract = defineContract()({ show: endpoint.delete('/:id').response(anything) })
+    const tree = defineApi({ admin: { contract, path: '/admin', scopes: [] } })
+    for (const [spelling, detail] of [
+      ['/a|/:id', 'the segment "a|" contains "|"'],
+      ['/:id{[0-9]+}|/:x', 'the segment ":id{[0-9]+}|" is not a complete param'],
+      ['/admi/?n/:id', 'the segment "?n" contains "?"'],
+      ['/a:x{.+}/:id', 'the segment "a:x{.+}" contains ":"'],
+      ['/ad*n/:id', 'the segment "ad*n" contains "*"'],
+      ['/adm@0in/*', 'the segment "adm@0in" contains "@0"'],
+      ['/@0/:id', 'the segment "@0" contains "@0"'],
+      ['/:id{a)|(?:b}/:x', 'param "id": the regex "a)|(?:b" is not a valid regular expression by itself'],
+    ] as const) {
+      expect(
+        () => Route.api(tree, (r) => [r.contract(contract, ShowController as never), r.delete(spelling as never, () => 'bad')]),
+        spelling,
+      ).toThrow(`[@laratype/http] Route.api: r.delete('${spelling}'): ${detail}`)
+    }
+  })
+
+  it('adds no route of a 0.5 group when one of its routes is refused', () => {
+    const good = { path: '/ok', method: 'get', controller: [LegacyController, 'show'] }
+    const bad = { path: '/a|b/:id', method: 'get', controller: [LegacyController, 'show'] }
+    for (const group of [
+      [good, bad],
+      [good, { path: '/nested', children: [good, bad] }],
+      { path: '', children: [good, bad] },
+      { ...good, children: [bad] },
+    ]) {
+      const app = new Hono()
+      expect(() => defineRouteGroup('/api', group as never, { apps: app } as never)).toThrow(literalRefused('a|b', '|'))
+      expect(app.routes, JSON.stringify(group)).toEqual([])
+    }
+  })
+
+  it('adds every route of an accepted 0.5 group, parents before children', () => {
+    const route = (path: string) => ({ path, method: 'get', controller: [LegacyController, 'show'] })
+    const app = new Hono()
+    const routes = defineRouteGroup('/api', [{ ...route('/a'), children: [route('/b')] }, route('/c')] as never, { apps: app } as never)
+    expect(routes.map((r) => r.path)).toEqual(['/api/a', '/api/a/b', '/api/c'])
+    expect([...new Set(app.routes.map((r) => r.path))]).toEqual(['/api/a', '/api/a/b', '/api/c'])
+  })
+
   it('refuses the named paths at Route.api ad-hoc, Route.api contract full path and 0.5 registration', () => {
     const paths: Array<[path: string, detail: string]> = [
       [String.raw`/api/p/:a{[\.$'*$]}`, `param "a": ${dollarRefused(String.raw`[\.$'*$]`)}`],
@@ -155,12 +225,12 @@ describe('route path refusal', () => {
     const contract = defineContract()({ show: endpoint.get('/a|b').response(anything) })
     const tree = defineApi({ users: { contract, path: '/api/:base{[0-9]+}', scopes: [] } })
     expect(() => Route.api(tree, (r) => [r.contract(contract, ShowController as never)])).toThrow(
-      `[@laratype/http] Route.api: users.show (GET /api/:base{[0-9]+}/a|b): ${literalRefused('a|b', '|')}`,
+      `[@laratype/contract] users.show (GET /api/:base{[0-9]+}/a|b): ${literalRefused('a|b', '|')}`,
     )
     const colonContract = defineContract()({ show: endpoint.get('/posts:publish').response(anything) })
     const colonTree = defineApi({ posts: { contract: colonContract, path: '/api/:base', scopes: [] } })
     expect(() => Route.api(colonTree, (r) => [r.contract(colonContract, ShowController as never)])).toThrow(
-      `[@laratype/http] Route.api: posts.show (GET /api/:base/posts:publish): ${literalRefused('posts:publish', ':')}`,
+      `[@laratype/contract] posts.show (GET /api/:base/posts:publish): ${literalRefused('posts:publish', ':')}`,
     )
   })
 
@@ -267,7 +337,7 @@ describe('route path refusal', () => {
   it('does not check a path without a param or a wildcard', () => {
     expect(() => endpoint.get('/a|b')).not.toThrow()
     expect(() =>
-      Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get('/a|b', () => 'ok')]),
+      Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get('/a^b', () => 'ok')]),
     ).not.toThrow()
     const app = new Hono()
     expect(() =>
@@ -953,18 +1023,92 @@ const concreteProbesFor = (path: string, rng: () => number): Set<string> => {
   return probes
 }
 
+const plainSegment = /^[A-Za-z0-9._~!,;=&'@-]+$/
+const maxProbesPerForm = 8
+
+/**
+ * The probes an accepted route has to answer, decided from the written path alone, never from what Hono answers: a
+ * probe that keeps every literal segment as written, where each param takes a sample its own regex matches as a whole
+ * (`new RegExp("^(?:" + regex + ")$")`), in up to `maxProbesPerForm` combinations. The last param of a path ending with "?" may also be left out. Nothing is
+ * claimed for a path with a wildcard, another optional param, an empty segment before the end, or a literal segment a
+ * URL would rewrite, nor where one of the two conditions below holds. Those are only checked for unexpected matches.
+ */
+const mustMatchProbesFor = (path: string): Set<string> => {
+  const probes = new Set<string>()
+  const segments = oracleSegments(path)
+  const last = segments.at(-1)!
+  const optional = last.startsWith(':') && last.endsWith('?') && path.endsWith('?')
+  if (optional) segments[segments.length - 1] = last.slice(0, -1)
+  // Hono drops an empty segment when it expands an optional param, so "/api//:id?" is not served as written
+  const emptySegmentDroppedByExpansion = optional && segments.includes('')
+  if (emptySegmentDroppedByExpansion) return probes
+  const forms = optional ? [segments, segments.slice(0, -1)] : [segments]
+  for (const form of forms) {
+    const plain = form.every((segment, index) => {
+      if (segment.startsWith(':')) return !segment.endsWith('?')
+      if (segment === '') return index === form.length - 1
+      return segment !== '.' && segment !== '..' && plainSegment.test(segment)
+    })
+    if (!plain) continue
+    // the samples each param's own regex matches as a whole, in segment order
+    const choices = form.filter((segment) => segment.startsWith(':')).map((segment) => {
+      const brace = segment.indexOf('{')
+      if (brace === -1) return probeSamples
+      const whole = new RegExp(`^(?:${segment.slice(brace + 1, -1)})$`)
+      return probeSamples.filter((sample) => whole.test(sample))
+    })
+    const total = choices.reduce((count, samples) => Math.min(count * samples.length, maxProbesPerForm), 1)
+    // probe "n" takes the digits of n as its sample indexes, the first param changing fastest
+    for (let n = 0; n < total; n++) {
+      let rest = n
+      let param = 0
+      const parts = form.map((segment) => {
+        if (!segment.startsWith(':')) return segment
+        const samples = choices[param++]!
+        const sample = samples[rest % samples.length]!
+        rest = Math.floor(rest / samples.length)
+        return sample
+      })
+      // A param's regex that can take "/" may swallow the segments after it, and TrieRouter does not give them back:
+      // "/:a{[0*-y9]+}/:b" does not serve "/a/a" there ("*-y" is a range that holds "/")
+      const earlierRegexTakesFollowingSegments = form.some((segment, index) => {
+        const brace = segment.indexOf('{')
+        if (!segment.startsWith(':') || brace === -1) return false
+        const taken = new RegExp(`^(?:${segment.slice(brace + 1, -1)})(?=/|$)`).exec(parts.slice(index).join('/'))
+        return taken !== null && taken[0].length > parts[index]!.length
+      })
+      if (!earlierRegexTakesFollowingSegments && parts.length > 0) probes.add('/' + parts.join('/'))
+    }
+  }
+  return probes
+}
+
 describe('seeded raw route path property (both routers)', () => {
+  it('requires an answer on a path whose params accept no common sample', async () => {
+    const path = '/api/:a{[0-9]+}/:b{[a-z]+}'
+    const probes = [...mustMatchProbesFor(path)]
+    expect(probes.length).toBeGreaterThan(0)
+    const app = new Hono()
+    Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get(path, () => ({ route: 'candidate' }))]).mount(app)
+    for (const probe of probes) {
+      const res = await app.request(probe)
+      expect(res.status, probe).toBe(200)
+      expect(await res.json(), probe).toEqual({ route: 'candidate' })
+    }
+  })
+
   // its own tree, away from "/api": a candidate under "/api" is not refused for overlapping these routes
   const otherTree = defineApi({ ping: { contract: ping, path: '/zz/ping', scopes: [] } })
   for (const [routerName, makeApp] of [
     ['SmartRouter', () => new Hono()],
     ['TrieRouter', () => new Hono({ router: new TrieRouter() })],
   ] as const) {
-    it(`accepted paths serve only their own URLs (${routerName}, ${propertyCases} cases)`, async () => {
+    it(`accepted paths serve their own URLs and no other (${routerName}, ${propertyCases} cases)`, async () => {
       const rng = random(propertySeed ^ 0x5a17)
       let booted = 0
       let skipped = 0
       let regExp = 0
+      let required = 0
       for (let testCase = 0; testCase < propertyCases; testCase++) {
         const path = generateRawRoutePath(rng)
         const app = makeApp()
@@ -989,6 +1133,15 @@ describe('seeded raw route path property (both routers)', () => {
         expect(await sibling.json(), `${routerName} ${path}`).toEqual({ route: 'sibling', params: { n: '1', m: 'two' } })
         if (app.router.name.includes('RegExpRouter')) regExp++
         const matchers = oracleMatchersFor(path)
+        for (const probe of mustMatchProbesFor(path)) {
+          for (const method of ['GET', 'DELETE'] as const) {
+            const res = await app.request(probe, { method })
+            const label = `${routerName} ${method} ${probe} ${path}`
+            expect(res.status, label).toBe(200)
+            expect(await res.json(), label).toMatchObject({ route: 'candidate' })
+            required++
+          }
+        }
         for (const probe of concreteProbesFor(path, rng)) {
           for (const method of ['GET', 'DELETE'] as const) {
             const res = await app.request(probe, { method })
@@ -1007,6 +1160,7 @@ describe('seeded raw route path property (both routers)', () => {
       }
       expect(booted, `${routerName} booted apps`).toBeGreaterThan(0)
       expect(booted + skipped, `${routerName} cases`).toBe(propertyCases)
+      expect(required, `${routerName} required matches`).toBeGreaterThan(0)
       // the default router must really run on RegExpRouter, which builds one regex from every route
       if (routerName === 'SmartRouter') expect(regExp, 'booted on RegExpRouter').toBeGreaterThan(booted / 2)
     })

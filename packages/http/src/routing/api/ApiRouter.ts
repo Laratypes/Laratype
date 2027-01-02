@@ -495,8 +495,6 @@ const plan = (api: unknown, entries: readonly TreeEntry[], items: readonly ApiRo
     if (!isHandler(mounted.controller, key)) {
       fail(`${route.name}: ${mounted.controller.name} has no method "${key}" (handlers must be class methods, not arrow-function fields)`);
     }
-    const pathIssue = routePathIssue(route.path);
-    if (pathIssue !== undefined) fail(`${route.name} (${route.method.toUpperCase()} ${route.path}): ${pathIssue}`);
     // The endpoint's status is the source of truth: a 0.5 status decorator that disagrees would be overridden silently
     const decorated = statusMetadata(mounted.controller, key);
     if (decorated !== undefined && decorated !== route.endpoint.def.status) {
@@ -620,12 +618,6 @@ const checkBindingKeys = (
     // The implicit keys: only the ones no explicit binder already checked, with their own wording and fix (H14 #163)
     for (const key of route.implicitBindings) {
       if (Object.hasOwn(route.bindings, key)) continue;
-      if (key === "__proto__") {
-        fail(
-          "model binding: `__proto__` cannot be an implicit model key: every object reads it as its prototype, and Hono drops a `:__proto__` path param, " +
-            "so the binding would be dropped. Fix: rename the model file.",
-        );
-      }
       checkOptionalLayout("model binding:", key, route.path, {
         dropped:
           "Fix: drop the `?` of the optional params, move the static segment before them, or mount the contract with .withoutImplicitBinding().",
@@ -934,10 +926,17 @@ const checkSameRoutes = (routes: readonly RouteEntry[], adHoc: readonly AdHocRou
   }
 };
 
+/** Why a path without a param or wildcard is refused: a "|" would read as an alternative, which a path cannot express. */
+const plainPathIssue = (path: string): string | undefined =>
+  !path.includes("/:") && !path.includes("*") && path.includes("|")
+    ? 'the path contains "|"; a path must not contain "|", register one route for each alternative'
+    : undefined;
+
 /** The registry entry of `r.get(path, handler)`: no contract or controller, and no capabilities to enforce. */
 const adHocEntry = (item: MountedRoute): AdHocRouteEntry => {
   if (typeof item.path === "string") {
-    const issue = routePathIssue(item.path);
+    // routePathIssue leaves a plain path (no param or wildcard) unchecked
+    const issue = routePathIssue(item.path) ?? plainPathIssue(item.path);
     if (issue !== undefined) fail(`r.${item.method}('${item.path}'): ${issue}`);
   }
   return Object.freeze({
