@@ -776,12 +776,10 @@ export default class Request extends AppServiceProvider {
           // or a read started earlier from elsewhere (a route middleware's `request.all()`), is measured against the
           // smaller of the route's and the app's cap; only this step's own read uses the route cap as it is.
           const cached = hasCachedBody(ctx.req);
-          const pending = deferredRead.pending();
-          const result = pending !== undefined
-            ? await pending
-            : cached
-              ? await deferredRead.startMin()
-              : await readBody(ctx.req, { route: deferredRead.route, mode: "route" });
+          // A read already started from elsewhere is the one awaited; this step's own read is shared from its start
+          const result = await (cached
+            ? deferredRead.startMin()
+            : deferredRead.start(() => readBody(ctx.req, { route: deferredRead.route, mode: "route" })));
           clearDeferredBodyRead(ctx.req);
           const query = parsedQueryOf.get(ctx.req) ?? readQuery(ctx.req);
           ctx.req.input = { ...firstQueryValues(query), ...(result as Record<string, any>) };
