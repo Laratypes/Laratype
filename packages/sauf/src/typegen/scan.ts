@@ -69,6 +69,15 @@ const PARAM = /^\[([A-Za-z_][A-Za-z0-9_]*)\]$/;
 const OPTIONAL_PARAM = /^(?:\[\[([A-Za-z_][A-Za-z0-9_]*)\]\]|\[([A-Za-z_][A-Za-z0-9_]*)\?\])$/;
 const REST_PARAM = /^\[\.\.\.([A-Za-z_][A-Za-z0-9_]*)\]$/;
 const SEGMENT = /^[A-Za-z0-9_-]+$/;
+/**
+ * Names a param folder must not have, shared with the make generators: the param name rule of `@laratype/contract`,
+ * which the scan does not import. A test checks that the scan and the contract's route path check agree on a fixed list
+ * of names: the reserved ones, the members of `Object.prototype` and a few others.
+ */
+export const RESERVED_PARAM_NAMES: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+const [first, second, third] = [...RESERVED_PARAM_NAMES].map((name) => `"${name}"`);
+/** The rule's text, as a diagnostic states it. */
+export const RESERVED_PARAM_RULE = `a param must not be named ${first}, ${second} or ${third}`;
 
 /** The URL base of the root: `""` or a path that starts with `/` and does not end with `/`. Shared by the scan and config `api.base`. */
 export function checkBase(base: unknown, label: string): asserts base is string {
@@ -128,6 +137,13 @@ const paramFolderError = (folder: string, dir: string): ScanError => {
 /** `users` → name `users`, URL `/users`; `[user]` → no name, URL `/:user`. */
 const folderSegment = (folder: string, dir: string): Segment => {
   if (folder.startsWith("[")) {
+    const optional = OPTIONAL_PARAM.exec(folder);
+    const named = PARAM.exec(folder)?.[1] ?? optional?.[1] ?? optional?.[2] ?? REST_PARAM.exec(folder)?.[1];
+    if (named !== undefined && RESERVED_PARAM_NAMES.has(named)) {
+      throw new ScanError(
+        `${quote(dir)}: ${quote(folder)} is not a valid param folder: ${RESERVED_PARAM_RULE}`,
+      );
+    }
     const param = PARAM.exec(folder);
     if (!param) throw paramFolderError(folder, dir);
     return { name: undefined, url: `/:${param[1]}` };
@@ -202,6 +218,18 @@ export function scanFiles(files: readonly string[], base: string): ContractTree 
 
   return { contracts: contracts.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)), folders };
 }
+
+/** Each `_scope.ts` (root-relative) with no contract in its folder or below it, so it applies to none. */
+export const unusedScopes = (tree: ContractTree): string[] => {
+  const used = new Set(tree.contracts.flatMap((contract) => contract.scopes));
+  return tree.folders.flatMap(({ scope }) => (scope === undefined || used.has(scope) ? [] : [scope]));
+};
+
+/** The warning for one unused scope file. */
+export const scopeWarning = (file: string): string => `${quote(file)}: this scope file has no contract below it, so it applies to none`;
+
+/** One warning for each unused scope file: `sauf types:generate` and the dev scan print them. */
+export const scopeWarnings = (tree: ContractTree): string[] => unusedScopes(tree).map(scopeWarning);
 
 /**
  * Lists the files under `rootDir` (root-relative, `/` separators). Private folders (`_x`, `$x`), `node_modules` and

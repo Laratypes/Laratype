@@ -17,7 +17,7 @@ import type {
 import { isEndpoint } from "./endpoint";
 import type { AnyEndpoint, Method } from "./endpoint";
 import type { AnyErrorDef } from "./errors";
-import { NO_GET_BODY, checkPath, fail } from "./internal";
+import { NO_GET_BODY, checkPath, fail, routePathIssue } from "./internal";
 
 /** Brand of a contract: holds its options. Non-enumerable, so it never shows up in keys, spreads or JSON. */
 export const CONTRACT: unique symbol = Symbol.for("laratype.contract");
@@ -391,14 +391,17 @@ function walkRoutes(api: unknown, label: string, visit: (route: WalkedRoute) => 
   walk(api as TreeNode);
 }
 
-const routeOf = (route: WalkedRoute): ApiPath => ({
-  name: route.name,
-  method: route.def.method,
-  path: joinPath(route.ctx.path, route.def.path),
-  endpoint: route.endpoint,
-  contract: route.contract,
-  scopes: route.ctx.scopes,
-});
+/**
+ * One route with its full path. The joined path is checked here, the one place every consumer of the walk goes through:
+ * the prefix and the endpoint path can each pass alone and be refused together.
+ */
+const routeOf = (route: WalkedRoute): ApiPath => {
+  const { name, def, ctx } = route;
+  const path = joinPath(ctx.path, def.path);
+  const issue = routePathIssue(path);
+  if (issue !== undefined) fail(`${name} (${String(def.method).toUpperCase()} ${path}): ${issue}`);
+  return { name, method: def.method, path, endpoint: route.endpoint, contract: route.contract, scopes: ctx.scopes };
+};
 
 /**
  * Every route of an API with its name, method and full path, depth-first in definition order, without resolving

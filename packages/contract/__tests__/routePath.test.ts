@@ -58,14 +58,26 @@ describe('route path check', () => {
       '/api/:id',
       '/api/:user_id/:post-id/:A1',
       '/api/:1',
-      '/api/:__proto__',
-      '/api/:constructor{[a-z]+}',
+      '/api/:__proto',
+      '/api/:Constructor{[a-z]+}',
+      '/api/:prototypes',
       '/api/:a?',
       '/api/:a?/:b?',
       '/api/:a{[0-9]+}?',
       `/api/:${'a'.repeat(10_000)}`,
     ]) {
       expect(() => get(path), path).not.toThrow()
+    }
+  })
+
+  const reservedIssue = (name: string) =>
+    `param ${JSON.stringify(name)}: a param must not be named "__proto__", "constructor" or "prototype"`
+
+  it('refuses a param named __proto__, constructor or prototype', () => {
+    for (const name of ['__proto__', 'constructor', 'prototype']) {
+      for (const path of [`/api/:${name}`, `/api/:${name}{[0-9]+}`, `/api/:${name}?`, `/api/:id/:${name}/x`, `/api/:${name}(a)`]) {
+        endpointRefuses(path, reservedIssue(name))
+      }
     }
   })
 
@@ -159,7 +171,19 @@ describe('route path check', () => {
   })
 
   it('refuses a leading "(?" group other than "(?:" whose closing ")" ends the pattern, and accepts the lookarounds the rule allows', () => {
-    for (const pattern of ['(?=a)', '(?!a)', '(?<=a)', '(?<!a)']) {
+    for (const pattern of [
+      '(?=a)',
+      '(?!a)',
+      '(?<=a)',
+      '(?<!a)',
+      '(?=(a))',
+      '(?!(a|b))',
+      '(?<=(?:a)(b))',
+      String.raw`(?=\))`,
+      '(?=[)])',
+      String.raw`(?=[\]()])`,
+      '(?=((a)))',
+    ]) {
       endpointRefuses(
         `/x/:p{${pattern}}`,
         `param "p": the regex ${JSON.stringify(pattern)} starts with a "(?" group other than "(?:" whose closing ")" ends the pattern; write it as "(?:...)" or put the rest of the pattern after the group`,
@@ -167,6 +191,10 @@ describe('route path check', () => {
     }
     for (const pattern of [
       '(?!admin).+',
+      '(?!(a|b)).+',
+      '(?=(a))b',
+      String.raw`(?=a)\)`,
+      '(?=a)[)]',
       '(?=a)a',
       '(?=a)b',
       '(?<=a)b',
@@ -180,6 +208,28 @@ describe('route path check', () => {
       '(a)x',
     ]) {
       expect(() => get(`/x/:p{${pattern}}`), pattern).not.toThrow()
+    }
+  })
+
+  it('checks the joined path of a mounted route in apiPaths and apiRoutes with one message', () => {
+    for (const [prefix, suffix, detail] of [
+      ['/api/:base', '/posts:publish', 'the segment "posts:publish" contains ":"'],
+      ['/api/:base{[0-9]+}', '/a|b', 'the segment "a|b" contains "|"'],
+      ['/api/a|b', '/:id', 'the segment "a|b" contains "|"'],
+      ['/api/:p{a/b}', '/x/:q?', 'param "p": the regex "a/b" contains "/"'],
+    ] as const) {
+      const contract = defineContract()({ show: endpoint.get(suffix) })
+      let tree: ReturnType<typeof defineApi>
+      try {
+        tree = defineApi({ users: { contract, path: prefix, scopes: [] } } as never)
+      } catch {
+        // the prefix alone is refused at definition
+        expect(prefix).toBe('/api/a|b')
+        continue
+      }
+      const message = `[@laratype/contract] users.show (GET ${prefix}${suffix}): ${detail}`
+      expect(() => apiPaths(tree)).toThrow(message)
+      expect(() => apiRoutes(tree)).toThrow(message)
     }
   })
 
@@ -261,7 +311,7 @@ describe('route path check', () => {
   })
 
   it('builds hints for prototype names, unicode and very long text', () => {
-    endpointRefuses('/:__proto__(a)', nameIssue('__proto__', 'write ":__proto__{a}"'))
+    endpointRefuses('/:__proto__(a)', reservedIssue('__proto__'))
     endpointRefuses('/:id(\u00e9\uD800)', nameIssue('id', 'write ":id{\u00e9\uD800}"'))
     const long = [`/:${'a.'.repeat(100_000)}`, `/:id(${'('.repeat(200_000)}`, `/:id${':'.repeat(200_000)}`, `/:${'?'.repeat(200_000)}x`]
     for (const path of long) {
@@ -568,6 +618,14 @@ describe('route path check', () => {
     }
   })
 
+  it('finds the end of a leading lookaround group in one pass over deep nesting', () => {
+    const depth = 3_000
+    const pattern = `(?=${'('.repeat(depth)}a${')'.repeat(depth)})`
+    const started = performance.now()
+    expect(() => get(`/x/:p{${pattern}}`)).toThrow('whose closing ")" ends the pattern')
+    expect(performance.now() - started).toBeLessThan(1000)
+  })
+
   it('scans a long path once and still checks its param', () => {
     const long = `/${'a'.repeat(20_000)}/:id{[0-9]+}`
     expect(() => get(long)).not.toThrow()
@@ -576,7 +634,7 @@ describe('route path check', () => {
   })
 
   it('handles unicode, a lone surrogate, prototype-like names and long regex text', () => {
-    for (const path of ['/x/:p{[\u00e9]+}', `/x/:p{${'\uD800'}}`, '/x/:__proto__{[0-9]+}', '/x/:constructor{[a-z]+}']) {
+    for (const path of ['/x/:p{[\u00e9]+}', `/x/:p{${'\uD800'}}`, '/x/:toString{[0-9]+}', '/x/:valueOf{[a-z]+}']) {
       expect(() => get(path), path).not.toThrow()
     }
     const longRegex = `[a-z]{1,2}|${'a|'.repeat(5_000)}b`

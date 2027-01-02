@@ -72,6 +72,14 @@ const content = (response: { readonly content?: { readonly "application/json": {
   response.content?.["application/json"].schema;
 
 describe("generateOpenApiDocument", () => {
+  it("refuses a route whose joined path the route path check refuses", () => {
+    const contract = defineContract()({ show: endpoint.get("/posts:publish") });
+    const tree = defineApi({ posts: { contract, path: "/api/:base", scopes: [] } });
+    expect(() => openApi(tree)).toThrow(
+      '[@laratype/contract] posts.show (GET /api/:base/posts:publish): the segment "posts:publish" contains ":"',
+    );
+  });
+
   it("writes an OpenAPI 3.1 document with the project metadata and a same-origin server", () => {
     expect(doc.openapi).toBe("3.1.0");
     expect(doc.info).toEqual({ title: "test-api", version: "9.9.9" });

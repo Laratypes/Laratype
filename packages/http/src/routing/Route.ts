@@ -14,8 +14,10 @@ const normalizePath = (path: string) => {
   return path.replaceAll('//', '/');
 }
 
+/** Walks a 0.5 route tree and checks each route; `adds` collects what puts them on the app, run once all have passed. */
 const _createNestedRoute = (
   app: Hono,
+  adds: Array<() => void>,
   router: RouteOptions,
   path: string = '',
   middleware?: RouteOptions['middleware'],
@@ -46,16 +48,15 @@ const _createNestedRoute = (
     // A 0.5 route has no per-route body limit: a `bodyLimit` key on its options is ignored, leaving the app cap and
     // the early read (docs/v1/http.md › Default body limit › Per-route body limit)
     const { bodyLimit: _ignoredBodyLimit, ...routeOptions } = router as RouteOptions & { bodyLimit?: unknown };
-    app[router.method](
-      routePath,
-      RequestKernel.handle({
-        ...routeOptions,
-        method: router.method,
-        controller: router.controller,
-        middleware: filteredMiddleware,
-        can: policies
-      })
-    );
+    const method = router.method;
+    const handler = RequestKernel.handle({
+      ...routeOptions,
+      method,
+      controller: router.controller,
+      middleware: filteredMiddleware,
+      can: policies
+    });
+    adds.push(() => app[method](routePath, handler));
 
     routes.push({
       method: router.method,
@@ -71,6 +72,7 @@ const _createNestedRoute = (
     const routePath = normalizePath(path + router.path);
     const routeNested = _createNestedRoute(
       app,
+      adds,
       childRouter,
       routePath,
       [...(middleware ?? []), ...(router.middleware ?? [])],
@@ -85,22 +87,23 @@ const _createNestedRoute = (
 };
 
 export const createNestedRoute = (base: string, app: Hono, router: RouteOptions) => {
-  const routes = _createNestedRoute(app, router, base);
+  const adds: Array<() => void> = [];
+  const routes = _createNestedRoute(app, adds, router, base);
+  adds.forEach((add) => add());
   return routes
 }
 
 export const defineRouteGroup = (path: string, routeOptions: RouteOptions | RouteOptions[], ctx: AppServiceProvider) => {
   const app = new Hono();
-  let routes: RouteParams[] = [];
-  if(Array.isArray(routeOptions)) {
-    for (const routeOption of routeOptions) {
-      const route = createNestedRoute(path, app, routeOption);
-      routes.push(...route);
-      ctx.apps.route('', app);
-    }
-  }
-  else {
-    routes = createNestedRoute(path, app, routeOptions);
+  const routes: RouteParams[] = [];
+  // Every route of the group is checked before any is added, so a refused route leaves the app as it was
+  const groups = (Array.isArray(routeOptions) ? routeOptions : [routeOptions]).map((routeOption) => {
+    const adds: Array<() => void> = [];
+    routes.push(..._createNestedRoute(app, adds, routeOption, path));
+    return adds;
+  });
+  for (const adds of groups) {
+    adds.forEach((add) => add());
     ctx.apps.route('', app);
   }
   return routes

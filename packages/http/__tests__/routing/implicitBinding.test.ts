@@ -76,15 +76,6 @@ class ToStringModel {
   constructor(readonly id: string) {}
 }
 
-class ConstructorModel {
-  static readonly primaryKey = 'id'
-  static async findByRouteKey(key: string): Promise<ConstructorModel | null> {
-    lookups.push(`constructor:${key}`)
-    return new ConstructorModel(key)
-  }
-  constructor(readonly id: string) {}
-}
-
 /** A folder policy: the scope checks run before the policy class is used. */
 class FolderPolicy {}
 
@@ -116,13 +107,6 @@ class CommentsController extends Controller {
 class KeyedController extends Controller {
   show(ctx: { params: Record<string, unknown> }) {
     const value = ctx.params.toString as ToStringModel | string
-    return { value: typeof value === 'string' ? `string:${value}` : `model:${value.id}` }
-  }
-}
-
-class CtorController extends Controller {
-  show(ctx: { params: Record<string, unknown> }) {
-    const value = ctx.params.constructor as ConstructorModel | string
     return { value: typeof value === 'string' ? `string:${value}` : `model:${value.id}` }
   }
 }
@@ -257,14 +241,6 @@ describe('implicit binding (H14 #163)', () => {
     const { app } = mount(Route.api(toStringApi, (r) => [r.contract(toStringContract, KeyedController)]), { toString: ToStringModel })
     expect(await (await app.request('/api/things/7')).json()).toEqual({ value: 'model:7' })
     expect(lookups).toEqual(['toString:7'])
-  })
-
-  it('binds a constructor key too, from an own map entry', async () => {
-    setAppManifest(manifest('constructor'))
-    const ctorContract = defineContract()({ show: endpoint.get('/:constructor').response(anything) })
-    const ctorApi = defineApi({ ctors: { contract: ctorContract, path: '/api/ctors', scopes: [] } })
-    const { app } = mount(Route.api(ctorApi, (r) => [r.contract(ctorContract, CtorController)]), { constructor: ConstructorModel })
-    expect(await (await app.request('/api/ctors/7')).json()).toEqual({ value: 'model:7' })
   })
 
   it('a registered model with no loaded class is a 500, never the raw string', async () => {
@@ -409,15 +385,6 @@ describe('implicit key mount checks (H14 #163)', () => {
     const api = defineApi({ dropped: { contract, path: '/api/dropped', scopes: [] } })
     expect(() => Route.api(api, (r) => [r.contract(contract, ShowController)])).toThrow(
       "model binding: `post` is a param of /api/dropped/:post/:first?/fixed/:last? that Hono's RegExpRouter drops from a registration's handler map",
-    )
-  })
-
-  it('refuses `__proto__` as an implicit model key', () => {
-    setAppManifest(manifest('__proto__'))
-    const contract = defineContract()({ show: endpoint.get('/:__proto__').response(anything) })
-    const api = defineApi({ proto: { contract, path: '/api/proto', scopes: [] } })
-    expect(() => Route.api(api, (r) => [r.contract(contract, ShowController)])).toThrow(
-      '[@laratype/http] Route.api: model binding: `__proto__` cannot be an implicit model key',
     )
   })
 
