@@ -1066,10 +1066,13 @@ const statusMetadata = (controller: ControllerClass, key: string): number | unde
 const WARNED = Symbol.for("laratype.http.unenforcedWarned");
 const WARNED_MAX = 32;
 
+/** Set by `sauf route:list`, which prints its own warning for these routes (sauf does not import this package). */
+const ROUTE_LIST = Symbol.for("laratype.routeList");
+
 /** One warning per process and route set: until #105 / #121 such a route skips those checks. */
 const warnUnenforced = (routes: readonly RouteEntry[]) => {
   const list = routes.filter((route) => route.unenforced.length).map((route) => `${route.name} (${route.unenforced.join(", ")})`);
-  if (list.length === 0) return;
+  if (list.length === 0 || (globalThis as { [ROUTE_LIST]?: unknown })[ROUTE_LIST] === true) return;
   const store = globalThis as { [WARNED]?: Set<string> };
   const warned = (store[WARNED] ??= new Set());
   const key = list.join(", ");

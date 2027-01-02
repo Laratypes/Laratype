@@ -150,6 +150,29 @@ describe('sauf route:list', () => {
     ]);
   });
 
+  it('prints one warning for the routes whose checks are not enforced', async () => {
+    const headers = { '~standard': { version: 1, vendor: 'test', validate: (value: unknown) => ({ value }) } } as const;
+    const traced = defineContract()({ index: endpoint.get('/').headers(headers) });
+    const tracedApi = defineApi({ traced: { contract: traced, path: '/api/traced', scopes: [] } });
+    const tracedRoutes = Route.api(tracedApi, (r) => [r.contract(traced, UserController)]);
+    const mountWarning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const warn = vi.spyOn(Console, 'warn').mockImplementation(() => {});
+    vi.spyOn(Console, 'table').mockImplementation(() => {});
+    const command = new RouteListCommand();
+    await command.boot();
+    useRegistry(tracedRoutes.mount(new Hono()));
+    await command.handle();
+    expect([...mountWarning.mock.calls, ...warn.mock.calls]).toEqual([
+      ['Headers schema validation is not enforced yet, so the routes with a "Not enforced" value skip those checks.'],
+    ]);
+    // Any other command keeps the mount warning; only `true` under the key silences it
+    const store = globalThis as { [key: symbol]: unknown };
+    store[Symbol.for('laratype.routeList')] = 'yes';
+    tracedRoutes.mount(new Hono());
+    delete store[Symbol.for('laratype.routeList')];
+    expect(mountWarning.mock.calls).toEqual([[expect.stringContaining('so these routes skip those checks: traced.index (validation)')]]);
+  });
+
   it('warns when nothing is registered', async () => {
     const warn = vi.spyOn(Console, 'warn').mockImplementation(() => {});
     expect(await new RouteListCommand().handle()).toBe(0);
