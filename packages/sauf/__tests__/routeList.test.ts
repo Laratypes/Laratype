@@ -1,8 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { runInNewContext } from 'node:vm';
 import { Hono } from 'hono';
 import { Container, Facade } from '@laratype/core';
-import { RouteRegistry } from '@laratype/support';
+import { HTTP_APP, RouteAppServiceProvider, RouteRegistry, bootProviders } from '@laratype/support';
 import { defineApi, defineContract, defineScope, endpoint } from '@laratype/contract';
 import type { ContractPrefix } from '@laratype/contract';
 import { Controller, Middleware, Route, defineMiddleware, registerContractAuth, registerContractPolicies } from '@laratype/http';
@@ -153,45 +152,41 @@ describe('sauf route:list', () => {
     ]);
   });
 
-  it('prints one warning for the routes whose checks are not enforced', async () => {
-    const headers = { '~standard': { version: 1, vendor: 'test', validate: (value: unknown) => ({ value }) } } as const;
-    const traced = defineContract()({ index: endpoint.get('/').headers(headers) });
-    const tracedApi = defineApi({ traced: { contract: traced, path: '/api/traced', scopes: [] } });
-    const tracedRoutes = Route.api(tracedApi, (r) => [r.contract(traced, UserController)]);
+  /** Boots one `RouteAppServiceProvider` per group, as an app does. */
+  const bootGroups = async (groups: readonly ReturnType<typeof Route.api>[]) => {
+    const container = new Container().instance(HTTP_APP, new Hono());
+    Facade.setFacadeApplication(container);
+    await bootProviders(container, groups.map((group) => class extends RouteAppServiceProvider {
+      public routes() {
+        return group.mount(this.apps);
+      }
+    }));
+  };
+
+  const headers = { '~standard': { version: 1, vendor: 'test', validate: (value: unknown) => ({ value }) } } as const;
+  const group = (name: string, checked: boolean) => {
+    const contract = defineContract()({ index: checked ? endpoint.get('/').headers(headers) : endpoint.get('/') });
+    const tree = defineApi({ [name]: { contract, path: `/api/${name}`, scopes: [] } });
+    return Route.api(tree, (r) => [r.contract(contract as never, UserController as never)] as never);
+  };
+
+  it.each([
+    ['one provider', ['traced']],
+    ['two providers, the unenforced route in the first', ['traced', 'open']],
+    ['two providers, the unenforced route in the last', ['open', 'traced']],
+  ])('prints one warning for the checks that are not enforced (%s)', async (_, names) => {
+    // The mount warning prints once per process for each route list
+    delete (globalThis as { [key: symbol]: unknown })[Symbol.for('laratype.http.unenforcedWarned')];
     const mountWarning = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const warn = vi.spyOn(Console, 'warn').mockImplementation(() => {});
-    vi.spyOn(Console, 'table').mockImplementation(() => {});
-    const command = new RouteListCommand();
-    await command.boot();
-    useRegistry(tracedRoutes.mount(new Hono()));
-    await command.handle();
+    const table = vi.spyOn(Console, 'table').mockImplementation(() => {});
+    await bootGroups(names.map((name) => group(name, name === 'traced')));
+    await new RouteListCommand().handle();
     expect([...mountWarning.mock.calls, ...warn.mock.calls]).toEqual([
-      ['Headers schema validation is not enforced yet, so the routes with a "Not enforced" value skip those checks.'],
+      [expect.stringContaining('so these routes skip those checks: traced.index (validation)')],
     ]);
-    // Any other command keeps the mount warning
-    tracedRoutes.mount(new Hono());
-    expect(mountWarning.mock.calls).toEqual([[expect.stringContaining('so these routes skip those checks: traced.index (validation)')]]);
-
-    // Only `true` under the key silences it
-    const store = globalThis as { [key: symbol]: unknown };
-    const key = Symbol.for('laratype.routeList');
-    const printed = Symbol.for('laratype.http.unenforcedWarned');
-    const values = [undefined, null, false, 0, 1, '', 'true', {}, '__proto__', 'constructor', runInNewContext('new Boolean(true)')];
-    try {
-      for (const value of values) {
-        delete store[printed];
-        mountWarning.mockClear();
-        store[key] = value;
-        tracedRoutes.mount(new Hono());
-        expect(mountWarning, String(typeof value)).toHaveBeenCalledTimes(1);
-      }
-      // A getter that throws fails mount() before it registers a route
-      const app = new Hono();
-      Object.defineProperty(globalThis, key, { configurable: true, get: () => { throw new Error('boom'); } });
-      expect(() => tracedRoutes.mount(app)).toThrow('boom');
-      expect(app.routes).toEqual([]);
-    } finally {
-      delete store[key];
+    if (names.at(-1) === 'traced') {
+      expect(table.mock.calls[0]![0]).toEqual([expect.objectContaining({ Name: 'traced.index', 'Not enforced': 'validation' })]);
     }
   });
 

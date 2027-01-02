@@ -1,9 +1,6 @@
 import { AppServiceProvider, RouteRegistry, ServiceProviderType } from "@laratype/support";
 import { Console, Command } from "@laratype/console";
 
-/** Read by the `Route.api` mount warning of @laratype/http, an optional package the CLI does not import. */
-const ROUTE_LIST = Symbol.for("laratype.routeList");
-
 export default class RouteListCommand extends Command {
   public static signature = "route:list";
 
@@ -15,13 +12,7 @@ export default class RouteListCommand extends Command {
     });
   }
 
-  /** Before the app's providers mount the routes: this command prints the warning itself. */
-  public async boot() {
-    (globalThis as { [ROUTE_LIST]?: boolean })[ROUTE_LIST] = true;
-  }
-
   public async handle() {
-    delete (globalThis as { [ROUTE_LIST]?: boolean })[ROUTE_LIST];
 
     const routes = RouteRegistry.current().routes.map(routeRow);
 
@@ -38,10 +29,6 @@ export default class RouteListCommand extends Command {
     }
 
     Console.table(routes)
-
-    if(routes.some(route => route['Not enforced'] !== undefined && route['Not enforced'] !== '-')) {
-      Console.warn("Headers schema validation is not enforced yet, so the routes with a \"Not enforced\" value skip those checks.");
-    }
 
     return 0;
 
