@@ -13,14 +13,14 @@ import {
   RequestKernel,
   ResponseKernel,
   Route,
-  contractAuth,
-  contractPolicies,
   defineInterceptor,
   defineMiddleware,
   registerContractAuth,
   registerContractPolicies,
   response,
 } from "../../src/index";
+import { contractAuth } from "../../src/routing/api/contractAuth";
+import { contractPolicies } from "../../src/routing/api/contractPolicies";
 import type { AnyTypedMiddleware, ApiRoutes, ContractPolicyChecks, MiddlewareItem, Request } from "../../src/index";
 
 type Next = (request: unknown) => Promise<unknown>;

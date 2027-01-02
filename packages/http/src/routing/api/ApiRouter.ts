@@ -69,10 +69,10 @@ const describeValue = (value: unknown): string => {
 
 /** Runtime `r`; its types come from `ApiRouteBuilder<A, M, B, I, Off>`. */
 class RouteBuilder {
-  /** `entries`: the API tree's, so `r.contract()` can name the contract in its errors. */
+  /** `lookup`: of the API tree, so `r.contract()` can name the contract in its errors. */
   constructor(
     readonly stack: readonly MiddlewareItem[] = [],
-    private readonly entries: readonly TreeEntry[] = [],
+    private readonly lookup: TreeLookup = new Map(),
     readonly bindings: Bindings = {},
     readonly interceptors: readonly AnyInterceptor[] = [],
     /** `.withoutImplicitBinding()` (H14 #163): the contracts mounted here bind no registered model. */
@@ -98,14 +98,14 @@ class RouteBuilder {
 
   middleware(...middleware: MiddlewareItem[]) {
     middleware.forEach(checkMiddleware);
-    return new RouteBuilder([...this.stack, ...middleware], this.entries, this.bindings, this.interceptors, this.implicitBinding, this.scopedBindings, this.bodyLimitOption, this.bodyLimitCalls, this.requests);
+    return new RouteBuilder([...this.stack, ...middleware], this.lookup, this.bindings, this.interceptors, this.implicitBinding, this.scopedBindings, this.bodyLimitOption, this.bodyLimitCalls, this.requests);
   }
 
   /** Drops every middleware of `middleware` from the stack: the same value only, as in the 0.5 `withoutMiddleware`. */
   withoutMiddleware(...middleware: MiddlewareItem[]) {
     return new RouteBuilder(
       this.stack.filter((item) => !middleware.includes(item)),
-      this.entries,
+      this.lookup,
       this.bindings,
       this.interceptors,
       this.implicitBinding,
@@ -119,7 +119,7 @@ class RouteBuilder {
   /** Interceptors around the handlers of what this builder mounts (H11 #138): first registered is outermost. */
   interceptor(...interceptors: AnyInterceptor[]) {
     interceptors.forEach(checkInterceptor);
-    return new RouteBuilder(this.stack, this.entries, this.bindings, [...this.interceptors, ...interceptors], this.implicitBinding, this.scopedBindings, this.bodyLimitOption, this.bodyLimitCalls, this.requests);
+    return new RouteBuilder(this.stack, this.lookup, this.bindings, [...this.interceptors, ...interceptors], this.implicitBinding, this.scopedBindings, this.bodyLimitOption, this.bodyLimitCalls, this.requests);
   }
 
   /** Binds path params for what this builder mounts (H7 #118): a later call wins a key it binds again. */
@@ -127,22 +127,22 @@ class RouteBuilder {
     // The checked snapshot is what the builder keeps: a getter or a Proxy that answers another binder on a second read
     // cannot store something the check never saw, and a key the check read is never dropped (H7 #118 follow-up)
     const checked = copyBindingMap(bindings);
-    return new RouteBuilder(this.stack, this.entries, Object.freeze({ ...this.bindings, ...checked }), this.interceptors, this.implicitBinding, this.scopedBindings, this.bodyLimitOption, this.bodyLimitCalls, this.requests);
+    return new RouteBuilder(this.stack, this.lookup, Object.freeze({ ...this.bindings, ...checked }), this.interceptors, this.implicitBinding, this.scopedBindings, this.bodyLimitOption, this.bodyLimitCalls, this.requests);
   }
 
   /** The contracts mounted from the returned builder bind no registered model (H14 #163): a param stays a string. */
   withoutImplicitBinding() {
-    return new RouteBuilder(this.stack, this.entries, this.bindings, this.interceptors, false, this.scopedBindings, this.bodyLimitOption, this.bodyLimitCalls, this.requests);
+    return new RouteBuilder(this.stack, this.lookup, this.bindings, this.interceptors, false, this.scopedBindings, this.bodyLimitOption, this.bodyLimitCalls, this.requests);
   }
 
   /** The contracts mounted from the returned builder resolve each child model through its parent (H14 #163). */
   scopeBindings() {
-    return new RouteBuilder(this.stack, this.entries, this.bindings, this.interceptors, this.implicitBinding, true, this.bodyLimitOption, this.bodyLimitCalls, this.requests);
+    return new RouteBuilder(this.stack, this.lookup, this.bindings, this.interceptors, this.implicitBinding, true, this.bodyLimitOption, this.bodyLimitCalls, this.requests);
   }
 
   /** One endpoint's body limit override (H48 #382): chainable with the other endpoint callback methods. */
   bodyLimit(limit: RouteBodyLimit) {
-    return new RouteBuilder(this.stack, this.entries, this.bindings, this.interceptors, this.implicitBinding, this.scopedBindings, copyBodyLimitMap(limit), this.bodyLimitCalls + 1, this.requests);
+    return new RouteBuilder(this.stack, this.lookup, this.bindings, this.interceptors, this.implicitBinding, this.scopedBindings, copyBodyLimitMap(limit), this.bodyLimitCalls + 1, this.requests);
   }
 
   contract(contract: object, controller: ControllerClass, options?: ContractRouteOptions<object>): MountedContract<object> {
@@ -150,7 +150,7 @@ class RouteBuilder {
     // originals are plain is decided now, as the copy drops inherited keys. A contract that is not in the tree is
     // reported by Route.api
     const { copy, issue } = copyOptions(options);
-    const names = mountedEntries(this.entries, contract).map((e) => e.name);
+    const names = mountedEntries(this.lookup, contract).map((e) => e.name);
     if (issue !== undefined && names.length) fail(`contract "${names.join('", "')}": ${issue}`);
     const mounted = Object.freeze({
       kind: "contract" as const,
@@ -355,9 +355,23 @@ const copyInterceptors = (at: string, value: unknown): readonly AnyInterceptor[]
   return Object.freeze([...list]) as readonly AnyInterceptor[];
 };
 
+/** The tree entries each tree node and each contract value names, in tree order. */
+type TreeLookup = ReadonlyMap<unknown, readonly TreeEntry[]>;
+
+const treeLookup = (entries: readonly TreeEntry[]): TreeLookup => {
+  const lookup = new Map<unknown, TreeEntry[]>();
+  for (const e of entries) {
+    for (const key of [e.node, e.entry.contract]) {
+      const list = lookup.get(key);
+      if (list) list.push(e);
+      else lookup.set(key, [e]);
+    }
+  }
+  return lookup;
+};
+
 /** The tree entries a mounted contract names: by its tree node (one), or by the contract value (every entry holding it). */
-const mountedEntries = (entries: readonly TreeEntry[], contract: unknown) =>
-  entries.filter((e) => e.node === contract || e.entry.contract === contract);
+const mountedEntries = (lookup: TreeLookup, contract: unknown): readonly TreeEntry[] => lookup.get(contract) ?? [];
 
 interface TreeEntry {
   readonly name: string;
@@ -412,7 +426,7 @@ const hostname = (c: Context) => {
  * every contract of the tree is mounted once, every `r.scope()` names a scope folder, and every scope with
  * `authorize` has a policy. Ad-hoc routes (`r.get()`, ...) are kept apart from the contract routes.
  */
-const plan = (api: unknown, entries: readonly TreeEntry[], items: readonly ApiRouteItem[]): { routes: RouteEntry[]; adHoc: AdHocRouteEntry[] } => {
+const plan = (api: unknown, entries: readonly TreeEntry[], lookup: TreeLookup, items: readonly ApiRouteItem[]): { routes: RouteEntry[]; adHoc: AdHocRouteEntry[] } => {
   if (!Array.isArray(items)) fail("the routes callback must return an array of r.contract(), r.scope() and ad-hoc routes (r.get(), ...)");
 
   // The app manifest's model keys, read once per Route.api: the path params a route binds implicitly (H14 #163)
@@ -438,7 +452,7 @@ const plan = (api: unknown, entries: readonly TreeEntry[], items: readonly ApiRo
       scopes.set(item.dir, Object.freeze({ kind: "scope" as const, dir: item.dir, policy: item.policy, middleware: item.middleware, interceptors, bindings }));
     } else if (item?.kind === "contract") {
       const contract = item.contract;
-      const matched = mountedEntries(entries, contract);
+      const matched = mountedEntries(lookup, contract);
       const names = matched.map((e) => e.name);
       if (names.length === 0) fail("a mounted contract is not in the API tree");
       const controller = item.controller;
@@ -1015,7 +1029,7 @@ const endpointPipeline = (
   if (endpoints === undefined || !Object.hasOwn(endpoints, key)) return empty;
   const callback = endpoints[key]!;
   const requests: unknown[] = [];
-  const built = callback(new RouteBuilder([], [], {}, [], true, false, undefined, 0, requests));
+  const built = callback(new RouteBuilder([], new Map(), {}, [], true, false, undefined, 0, requests));
   if (!(built instanceof RouteBuilder)) fail(`${name}: endpoints.${key} must return the builder it gets, (r) => r.middleware(...)`);
   const builder = built as RouteBuilder;
   if (builder.bodyLimitCalls > 1) fail(`${name}: endpoints.${key} called r.bodyLimit() twice: merge them into one call`);
@@ -1261,13 +1275,80 @@ const segments = (path: string): string[] => splitPathSegments(path, false);
  * `users.me.index`.
  */
 const registrationOrder = <T extends { readonly path: string }>(routes: readonly T[]): T[] => {
-  const ranks = new Map(routes.map((route) => [route, segments(route.path).map(segmentRank)]));
-  return [...routes].sort((a, b) => {
-    const ra = ranks.get(a)!;
-    const rb = ranks.get(b)!;
-    for (let i = 0; i < Math.min(ra.length, rb.length); i++) if (ra[i] !== rb[i]) return ra[i]! - rb[i]!;
-    return ra.length - rb.length;
-  });
+  const ranks = new Map(routes.map((route) => [route, segmentRanks(route.path)]));
+  return [...routes].sort((a, b) => compareRanks(ranks.get(a)!, ranks.get(b)!));
+};
+
+const segmentRanks = (path: string): number[] => segments(path).map(segmentRank);
+
+/** Negative when the path ranked `left` is registered before the one ranked `right`. */
+const compareRanks = (left: readonly number[], right: readonly number[]): number => {
+  for (let i = 0; i < Math.min(left.length, right.length); i++) if (left[i] !== right[i]) return left[i]! - right[i]!;
+  return left.length - right.length;
+};
+
+/** What the check across groups reads of one mounted route. */
+interface MountedPath {
+  readonly label: string;
+  readonly adHoc: boolean;
+  readonly method: string;
+  readonly domain: string | undefined;
+  readonly path: string;
+  readonly ranks: readonly number[];
+  readonly shapes: readonly string[];
+  readonly registrations: readonly string[];
+}
+
+const mountedPath = (route: RouteEntry | AdHocRouteEntry): MountedPath => ({
+  label: route.controller === undefined ? adHocLabel(route) : contractLabel(route),
+  adHoc: route.controller === undefined,
+  method: route.method,
+  domain: route.domain,
+  path: route.path,
+  ranks: segmentRanks(route.path),
+  shapes: routeShapes(route.path),
+  registrations: registrationShapes(route.path),
+});
+
+/** The groups mounted on each Hono app and their routes, in mount order. */
+const MOUNTED = new WeakMap<Hono, { readonly groups: WeakSet<object>; readonly routes: MountedPath[] }>();
+
+/**
+ * Two groups on one app behave as one group, or the later one is refused (docs/v1/http.md › Router v2): Hono answers with
+ * the route registered first, so a contract route may not overlap an earlier one that the sort of one group would
+ * register after it. A repeat, and any overlap with an ad-hoc route, is refused as inside one group. A route with a
+ * domain mounted before one without is accepted (every other host falls through to the later one); the other order is
+ * refused on any overlap, as the route without a domain answers on that host too. Routes on two different domains never
+ * answer the same request.
+ */
+const checkAcrossGroups = (mounted: readonly MountedPath[], added: readonly MountedPath[]): void => {
+  for (const later of added) {
+    for (const earlier of mounted) {
+      if (later.method !== earlier.method) continue;
+      if (later.domain === undefined && earlier.domain !== undefined) continue;
+      if (later.domain !== undefined && earlier.domain !== undefined && later.domain !== earlier.domain) continue;
+      const repeats = later.registrations.some((shape) => earlier.registrations.includes(shape));
+      if (later.domain !== undefined && earlier.domain === undefined) {
+        if (!repeats && !pathsOverlap(later.path, later.shapes, earlier.path, earlier.shapes)) continue;
+        fail(
+          `${later.label} on ${later.domain} can match the same requests as ${earlier.label}, which another group without ` +
+            `a domain mounted first: mount the group with .domain() first`,
+        );
+      }
+      if (repeats) {
+        fail(`${later.label} is the same route as ${earlier.label}, which another group already mounted: keep one of them`);
+      }
+      const adHoc = later.adHoc || earlier.adHoc;
+      if (!adHoc && compareRanks(later.ranks, earlier.ranks) >= 0) continue;
+      if (!pathsOverlap(later.path, later.shapes, earlier.path, earlier.shapes)) continue;
+      fail(
+        adHoc
+          ? `${later.label} can match the same requests as ${earlier.label}, which another group already mounted: change one of the paths`
+          : `${later.label} can match the same requests as ${earlier.label}, which another group mounted first: ` +
+              `mount the group of ${later.label} first, or put both routes in one Route.api() call`,
+      );
+    }
+  }
 };
 
 /**
@@ -1356,8 +1437,13 @@ export class ApiRoutes<A = unknown, M extends readonly ApiRouteItem[] = readonly
   /**
    * Registers every route on Hono and returns the registry entries: the contract routes, then the ad-hoc ones. Hono
    * matches in registration order, so routes are registered by specificity (`registrationOrder`), not in tree order.
+   * The group is first checked against the ones already mounted on `app` (`checkAcrossGroups`).
    */
   mount(app: Hono): (RouteEntry | AdHocRouteEntry)[] {
+    const mounts = MOUNTED.get(app);
+    // The same group mounted on the same app again adds no route that can answer
+    const added = mounts?.groups.has(this) ? [] : [...this.routes, ...this.adHoc].map(mountedPath);
+    checkAcrossGroups(mounts?.routes ?? [], added);
     this.resolveBodyLimits();
     warnUnenforced(this.routes);
     // The auth factory @laratype/auth registers on import (A2 #120). Read once: the slot is untrusted (a value that
@@ -1391,6 +1477,12 @@ export class ApiRoutes<A = unknown, M extends readonly ApiRouteItem[] = readonly
       return [route, domain === undefined ? handle : async (c: Context, next: Next) => (hostname(c) === domain ? handle(c, next) : next())] as const;
     });
     for (const [route, handle] of handlers) app.on(route.method.toUpperCase(), route.path, handle);
+    if (added.length) {
+      const next = mounts ?? { groups: new WeakSet<object>(), routes: [] };
+      next.groups.add(this);
+      next.routes.push(...added);
+      MOUNTED.set(app, next);
+    }
     return [...this.routes, ...this.adHoc];
   }
 
@@ -1428,7 +1520,8 @@ export function api<A extends { readonly [API_ROOT]: true }, const M extends rea
 ): ApiRoutes<A, M> {
   if (typeof routes !== "function") fail("expected a routes callback: Route.api(appApi, (r) => [...])");
   const entries = treeEntries(appApi);
-  const { routes: planned, adHoc } = plan(appApi, entries, routes(new RouteBuilder([], entries) as unknown as ApiRouteBuilder<A>));
+  const lookup = treeLookup(entries);
+  const { routes: planned, adHoc } = plan(appApi, entries, lookup, routes(new RouteBuilder([], lookup) as unknown as ApiRouteBuilder<A>));
   registerRoutes([...planned, ...adHoc]);
   return new ApiRoutes<A, M>(planned, adHoc);
 }

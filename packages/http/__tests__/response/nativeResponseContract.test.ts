@@ -10,9 +10,11 @@ import { HTTP_APP } from "@laratype/support";
 import { defineApi, defineContract, endpoint } from "@laratype/contract";
 import type { AnyContract } from "@laratype/contract";
 import {
-  Controller, Middleware, RequestKernel, ResponseKernel, Route, contractAuth, contractPolicies,
+  Controller, Middleware, RequestKernel, ResponseKernel, Route,
   defineInterceptor, defineMiddleware, registerContractAuth, registerContractPolicies,
 } from "../../src/index";
+import { contractAuth } from "../../src/routing/api/contractAuth";
+import { contractPolicies } from "../../src/routing/api/contractPolicies";
 import type { ContractPolicyChecks } from "../../src/index";
 
 const anything = { "~standard": { version: 1, vendor: "test", validate: (value: unknown) => ({ value }) } } as const;

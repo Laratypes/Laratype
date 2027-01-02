@@ -30,10 +30,6 @@ export default class RouteListCommand extends Command {
 
     Console.table(routes)
 
-    if(routes.some(route => route['Not enforced'] !== undefined && route['Not enforced'] !== '-')) {
-      Console.warn("The routes with a \"Not enforced\" value skip those checks: see the [@laratype/http] Route.api warning.");
-    }
-
     return 0;
 
   }

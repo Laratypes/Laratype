@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { Container, Facade } from '@laratype/core';
-import { RouteRegistry } from '@laratype/support';
+import { HTTP_APP, RouteAppServiceProvider, RouteRegistry, bootProviders } from '@laratype/support';
 import { defineApi, defineContract, defineScope, endpoint } from '@laratype/contract';
 import type { ContractPrefix } from '@laratype/contract';
-import { Controller, Middleware, Route, contractAuth, contractPolicies, defineMiddleware, registerContractAuth, registerContractPolicies } from '@laratype/http';
+import { Controller, Middleware, Route, defineMiddleware, registerContractAuth, registerContractPolicies } from '@laratype/http';
+import { contractAuth } from '../../http/src/routing/api/contractAuth';
+import { contractPolicies } from '../../http/src/routing/api/contractPolicies';
 import type { ContractPolicyChecks } from '@laratype/http';
 import { Console } from '@laratype/console';
 import RouteListCommand, { routeRow } from '../src/commands/route/list';
@@ -148,6 +150,44 @@ describe('sauf route:list', () => {
       expect.objectContaining({ Name: 'users.index', 'Body limit': 'json: 2097152' }),
       expect.objectContaining({ Name: 'users.posts.destroy', 'Body limit': '-' }),
     ]);
+  });
+
+  /** Boots one `RouteAppServiceProvider` per group, as an app does. */
+  const bootGroups = async (groups: readonly ReturnType<typeof Route.api>[]) => {
+    const container = new Container().instance(HTTP_APP, new Hono());
+    Facade.setFacadeApplication(container);
+    await bootProviders(container, groups.map((group) => class extends RouteAppServiceProvider {
+      public routes() {
+        return group.mount(this.apps);
+      }
+    }));
+  };
+
+  const headers = { '~standard': { version: 1, vendor: 'test', validate: (value: unknown) => ({ value }) } } as const;
+  const group = (name: string, checked: boolean) => {
+    const contract = defineContract()({ index: checked ? endpoint.get('/').headers(headers) : endpoint.get('/') });
+    const tree = defineApi({ [name]: { contract, path: `/api/${name}`, scopes: [] } });
+    return Route.api(tree, (r) => [r.contract(contract as never, UserController as never)] as never);
+  };
+
+  it.each([
+    ['one provider', ['traced']],
+    ['two providers, the unenforced route in the first', ['traced', 'open']],
+    ['two providers, the unenforced route in the last', ['open', 'traced']],
+  ])('prints one warning for the checks that are not enforced (%s)', async (_, names) => {
+    // The mount warning prints once per process for each route list
+    delete (globalThis as { [key: symbol]: unknown })[Symbol.for('laratype.http.unenforcedWarned')];
+    const mountWarning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const warn = vi.spyOn(Console, 'warn').mockImplementation(() => {});
+    const table = vi.spyOn(Console, 'table').mockImplementation(() => {});
+    await bootGroups(names.map((name) => group(name, name === 'traced')));
+    await new RouteListCommand().handle();
+    expect([...mountWarning.mock.calls, ...warn.mock.calls]).toEqual([
+      [expect.stringContaining('so these routes skip those checks: traced.index (validation)')],
+    ]);
+    if (names.at(-1) === 'traced') {
+      expect(table.mock.calls[0]![0]).toEqual([expect.objectContaining({ Name: 'traced.index', 'Not enforced': 'validation' })]);
+    }
   });
 
   it('warns when nothing is registered', async () => {

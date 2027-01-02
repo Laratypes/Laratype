@@ -7,7 +7,9 @@ import { Container, depsRegistry } from "@laratype/core";
 import { ContextApi, HTTP_APP } from "@laratype/support";
 import { errors, defineApi, defineContract, defineScope, endpoint } from "@laratype/contract";
 import type { ContractPrefix } from "@laratype/contract";
-import { Controller, RequestKernel, ResponseKernel, Route, contractAuth, contractPolicies, defineMiddleware, registerContractAuth, registerContractPolicies } from "../../src/index";
+import { Controller, RequestKernel, ResponseKernel, Route, defineMiddleware, registerContractAuth, registerContractPolicies } from "../../src/index";
+import { contractAuth } from "../../src/routing/api/contractAuth";
+import { contractPolicies } from "../../src/routing/api/contractPolicies";
 import type { AnyTypedMiddleware, ApiRoutes, ContractPolicyChecks, ControllerClass } from "../../src/index";
 
 const anything = { "~standard": { version: 1, vendor: "test", validate: (value: unknown) => ({ value }) } } as const;

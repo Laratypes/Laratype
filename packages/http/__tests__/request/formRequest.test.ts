@@ -17,13 +17,13 @@ import {
   RequestKernel,
   ResponseKernel,
   Route,
-  contractAuth,
-  contractPolicies,
   defineInterceptor,
   defineMiddleware,
   registerContractAuth,
   registerContractPolicies,
 } from "../../src/index";
+import { contractAuth } from "../../src/routing/api/contractAuth";
+import { contractPolicies } from "../../src/routing/api/contractPolicies";
 import type { ContractPolicyChecks } from "../../src/index";
 
 const Item = z.object({ name: z.string(), qty: z.number().default(1) });

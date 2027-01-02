@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Hono } from "hono";
 import { defineApi, defineContract, endpoint } from "@laratype/contract";
 import type { AnyContract } from "@laratype/contract";
-import { Controller, Route, contractAuth, defineMiddleware, registerContractAuth } from "../../src/index";
+import { Controller, Route, defineMiddleware, registerContractAuth } from "../../src/index";
+import { contractAuth } from "../../src/routing/api/contractAuth";
 import type { ApiRoutes, ContractAuthFactory } from "../../src/index";
 
 const anything = { "~standard": { version: 1, vendor: "test", validate: (value: unknown) => ({ value }) } } as const;

@@ -86,13 +86,6 @@ const _createNestedRoute = (
   return routes;
 };
 
-export const createNestedRoute = (base: string, app: Hono, router: RouteOptions) => {
-  const adds: Array<() => void> = [];
-  const routes = _createNestedRoute(app, adds, router, base);
-  adds.forEach((add) => add());
-  return routes
-}
-
 export const defineRouteGroup = (path: string, routeOptions: RouteOptions | RouteOptions[], ctx: AppServiceProvider) => {
   const app = new Hono();
   const routes: RouteParams[] = [];

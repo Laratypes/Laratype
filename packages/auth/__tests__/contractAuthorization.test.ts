@@ -7,7 +7,8 @@ import { Container, depsRegistry, Facade } from "@laratype/core";
 import { ContextApi, HTTP_APP } from "@laratype/support";
 import { defineApi, defineContract, defineScope, endpoint } from "@laratype/contract";
 import type { ContractPrefix } from "@laratype/contract";
-import { Controller, RequestKernel, ResponseKernel, Route, contractAuth, defineMiddleware, registerContractAuth } from "@laratype/http";
+import { Controller, RequestKernel, ResponseKernel, Route, defineMiddleware, registerContractAuth } from "@laratype/http";
+import { contractAuth } from "../../http/src/routing/api/contractAuth";
 import { AuthManager } from "../src";
 
 declare module "@laratype/contract" {
