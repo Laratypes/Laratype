@@ -178,6 +178,24 @@ describe('RequestKernel.handle: middleware', () => {
   })
 })
 
+describe('RequestKernel.handle: a middleware that inherits a constructor', () => {
+  it('fails the request when that constructor has no DI metadata, naming the class that has it', async () => {
+    const errors = quiet()
+    class Guard extends Middleware {
+      constructor(readonly greeter: Greeter) { super() }
+      async handle(request: Request, res: Response, next: (request: Request) => unknown) {
+        return next(request)
+      }
+    }
+    class AdminGuard extends Guard {}
+    const app = bootApp()
+    app.get('/guarded', RequestKernel.handle({ method: 'get', path: '/guarded', controller: [Legacy, 'index'], middleware: [AdminGuard] }))
+    const response = await app.request('/guarded')
+    expect(response.status).toBe(500)
+    expect(errors.mock.calls.some(([error]) => String(error).includes('It inherits the constructor of Guard.'))).toBe(true)
+  })
+})
+
 /** What the policy consults; a binding of it must reach the policy's constructor. */
 const asked: string[] = []
 class Permissions {

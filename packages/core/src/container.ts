@@ -398,6 +398,160 @@ const leadingConstructorParamCount = (cls: Function): number | undefined => {
   return count ?? undefined
 }
 
+/** `cls.length` when it is a count: a class can replace it with a static field (NaN, a string, -1, 0.5). */
+const engineParamCount = (cls: Function): number =>
+  typeof cls.length === 'number' && Number.isInteger(cls.length) && cls.length >= 0 ? cls.length : 0
+
+/** The params the constructor of `cls` takes, as read from its source and its `length`, whichever reports more. */
+const constructorParamCount = (cls: Function): number =>
+  Math.max(leadingConstructorParamCount(cls) ?? 0, engineParamCount(cls))
+
+/** Index after the string, comment or regex at `index`; `index` itself for anything else. */
+const skipLiteral = (source: string, index: number): number => {
+  const char = source[index]
+  if (char === '"' || char === "'" || char === '`') return skipQuoted(source, index)
+  if (char !== '/') return index
+  if (source[index + 1] === '/' || source[index + 1] === '*') return skipTrivia(source, index)
+  return skipSlash(source, index) ?? source.length
+}
+
+/** Whether the identifier `word` is at `index` and is not a property (`a.super`). */
+const isName = (source: string, index: number, word: string): boolean =>
+  source.startsWith(word, index) && source[index - 1] !== '.'
+  && !isIdentifierPart(source[index - 1]) && !isIdentifierPart(source[index + word.length])
+
+/**
+ * The `(` of the constructor member of the class body at `body`, `null` when it has none, or `undefined` when the
+ * scan cannot tell. Only the top level of the body is read: everything bracketed is skipped whole.
+ */
+const constructorMember = (source: string, body: number): number | null | undefined => {
+  let index = body + 1
+  /** Whether `static` (with `get`, `set`, `async` or `*`) modifies the name at `index`. */
+  let isStatic = false
+  while (index < source.length) {
+    const char = source[index]!
+    const literalEnd = skipLiteral(source, index)
+    // The class's closing brace ends its source; anything else means the scan lost its place
+    if (char === '}') return index === source.length - 1 ? null : undefined
+    // An escaped ASCII letter (`constr\u0075ctor`) could spell the name; compilers escape only non-ASCII ones
+    if (char === '\\' && /^\\u(?:00[67][\da-f]|\{0*[67][\da-f]\})/i.test(source.slice(index, index + 16))) return undefined
+    if (literalEnd > index) {
+      const quoted = char !== '/'
+      const open = skipTrivia(source, literalEnd)
+      if (quoted && !isStatic && source.slice(index + 1, literalEnd - 1) === 'constructor' && source[open] === '(') return open
+      if (quoted) isStatic = false
+      index = literalEnd
+    } else if (isWhitespace(char) || char === '*') {
+      index++
+    } else if (isName(source, index, 'static')) {
+      // `static` before `=`, `;` or `(` is a name of its own: each of them clears the flag below
+      isStatic = true
+      index += 'static'.length
+    } else if (isStatic && ['get', 'set', 'async'].some((word) => isName(source, index, word))) {
+      index += source.startsWith('async', index) ? 'async'.length : 'get'.length
+    } else if (isName(source, index, 'constructor')) {
+      const open = skipTrivia(source, index + 'constructor'.length)
+      if (!isStatic && source[open] === '(') return open
+      isStatic = false
+      index = open
+    } else {
+      isStatic = false
+      index = char === '(' || char === '[' || char === '{'
+        ? skipBalanced(source, index, char, char === '(' ? ')' : char === '[' ? ']' : '}')
+        : index + 1
+    }
+  }
+  return undefined
+}
+
+/**
+ * Whether `source[index..end)`, a constructor body, calls `super(...)` and every such call only passes on
+ * `arguments` or the rest param `rest`. Nested classes have super calls of their own.
+ */
+const passesArgumentsOn = (source: string, index: number, end: number, rest: string | undefined): boolean => {
+  let calls = 0
+  while (index < end) {
+    const literalEnd = skipLiteral(source, index)
+    if (literalEnd > index) {
+      index = literalEnd
+    } else if (startsClassWord(source, index)
+      // A class, not a key named `class`: a name, `extends` or the body follows
+      && /^[{\p{ID_Start}$_\\]/u.test(source.charAt(skipTrivia(source, index + 'class'.length)))) {
+      const nested = classBodies(source, index)
+      index = nested ? skipBalanced(source, nested.body, '{', '}') : index + 'class'.length
+    } else if (isName(source, index, 'super')) {
+      const open = skipTrivia(source, index + 'super'.length)
+      index = open
+      if (source[open] !== '(') continue
+      index = skipBalanced(source, open, '(', ')')
+      let args = stripComments(source.slice(open + 1, index - 1)).trim()
+      if (args.endsWith(',')) args = args.slice(0, -1).trimEnd()
+      if (args.startsWith('...')) args = `...${args.slice(3).trimStart()}`
+      if (args !== '...arguments' && (rest === undefined || args !== `...${rest}`)) return false
+      calls++
+    } else {
+      index++
+    }
+  }
+  // Past `end`: something did not close, so the body was not read with certainty
+  return calls > 0 && index === end
+}
+
+/** Per-class cache of `hasOwnConstructor`, `null` for a function that is not written with `class` syntax. */
+const OWN_CONSTRUCTORS = new WeakMap<Function, boolean | null>()
+
+/**
+ * Whether the class body at `body` has a constructor of its own. A compiler writes one that only passes its arguments
+ * on for a class with fields: that one is not. When the source cannot be read with certainty, it is.
+ */
+const readOwnConstructor = (source: string, body: number): boolean => {
+  const open = constructorMember(source, body)
+  if (typeof open !== 'number') return open === undefined
+  const close = skipBalanced(source, open, '(', ')')
+  const params = splitParams(source, open + 1, close - 1)
+    .map((param) => stripComments(param).trim())
+    .filter((param) => param !== '')
+  const rest = /^\.\.\.\s*([\p{ID_Continue}$\u200c\u200d]+)$/u.exec(params[0] ?? '')?.[1]
+  if (params.length > 1 || (params.length === 1 && rest === undefined)) return true
+  const brace = skipTrivia(source, close)
+  if (source[brace] !== '{') return true
+  const end = skipBalanced(source, brace, '{', '}')
+  return !passesArgumentsOn(source, brace + 1, end - 1, rest)
+}
+
+/** `readOwnConstructor` for a class written with `class` syntax; `undefined` for function-style, native or unreadable. */
+const hasOwnConstructor = (cls: Function): boolean | undefined => {
+  let cached = OWN_CONSTRUCTORS.get(cls)
+  if (cached === undefined) {
+    cached = null
+    try {
+      const source = Function.prototype.toString.call(cls)
+      const bodies = classBodies(source)
+      if (bodies) cached = readOwnConstructor(source, bodies.body)
+    } catch {
+      // Unreadable: as a function that is not a class
+    }
+    OWN_CONSTRUCTORS.set(cls, cached)
+  }
+  return cached ?? undefined
+}
+
+/**
+ * The parent whose constructor runs for `cls` and takes params nothing recorded: walking up while a class has no
+ * constructor of its own, to the first one that takes params or whose metadata the lookup has. Only parents written
+ * with `class` syntax are counted.
+ */
+const unrecordedParent = (cls: Function, deps: DepsLookup): { parent: Function, params: number } | undefined => {
+  let current = cls
+  while (hasOwnConstructor(current) === false) {
+    current = Object.getPrototypeOf(current) as Function
+    if (current === Function.prototype || hasOwnConstructor(current) === undefined || deps.hasOwn?.(current)) break
+    const params = constructorParamCount(current)
+    if (params > 0) return { parent: current, params }
+  }
+  return undefined
+}
+
 /**
  * `Cannot autowire` hints (di.md › Resolution errors with fix hints). The factory comes first because the DI
  * transform (`sauf dev` and `sauf build`) only reaches app code under the project root: a class outside the app (a
@@ -425,10 +579,12 @@ const errors = {
     `Cannot resolve ${param}: its type resolved to undefined at runtime.`
     + ' It is probably an interface/type imported without `import type`, or a circular import evaluated too early.'
     + ' Fix: use `import type` + @Inject(token), or import the class as a value.',
-  noMetadata: (cls: Function, requiredBy?: string, paramCount = cls.length): string =>
+  noMetadata: (cls: Function, requiredBy?: string, paramCount = cls.length, parent?: Function): string =>
     `Cannot autowire ${keyName(cls)}: its constructor takes ${paramCount} param(s) but no dependency metadata was found.`
+    + (parent ? ` It inherits the constructor of ${keyName(parent)}.` : '')
     + (requiredBy ? ` Required by ${requiredBy}.` : '')
-    + (isProduction() ? NO_METADATA_PRODUCTION_HINT : NO_METADATA_DEV_HINT),
+    + (isProduction() ? NO_METADATA_PRODUCTION_HINT : NO_METADATA_DEV_HINT)
+    + (parent ? ` Or give ${keyName(cls)} its own constructor that calls super(...) with the values it wants.` : ''),
   conflict: (param: string, fromTransform: unknown, fromInject: unknown): string =>
     `Conflicting metadata for ${param}: transform says ${keyName(fromTransform)}, @Inject says ${keyName(fromInject)}.`
     + ' Fix: use @Inject from @laratype/core directly (aliases/wrappers are invisible to the build transform).',
@@ -782,11 +938,7 @@ export class Container {
   /** Construct `cls`, resolving its constructor params from the deps lookup and `@Inject` records. */
   protected build(cls: Newable, requiredBy?: string): unknown {
     const entry = this.deps.get(cls)
-    // A class can replace `length` with a static field (NaN, a string, a negative or a fractional number), so only
-    // a non-negative integer is a count; the source scan decides otherwise.
-    const engineParams = typeof cls.length === 'number' && Number.isInteger(cls.length) && cls.length >= 0
-      ? cls.length
-      : 0
+    const engineParams = engineParamCount(cls)
     // An inherited entry with no slots does not cover a constructor whose defaults hide its params. Only a lookup
     // that implements `hasOwn` can say an entry is inherited; without it, the entry is authoritative.
     const hiddenParams = entry !== undefined
@@ -797,10 +949,15 @@ export class Container {
       // `engineParams` is 0 when every param has a default or `length` is not a real count; the source tells those
       // apart from a no-arg constructor. It is also a lower bound: a scan that misreads the list must not report
       // fewer params than the engine counted.
-      const params = Math.max(leadingConstructorParamCount(cls) ?? 0, engineParams)
+      const params = constructorParamCount(cls)
       if (params > 0) throw new DiError(errors.noMetadata(cls, requiredBy, params))
-      if (!entry) return new cls()
     }
+    // Without an entry of its own, the constructor that runs may be a parent's that nothing recorded
+    if (!entry || this.deps.hasOwn?.(cls) === false) {
+      const inherited = unrecordedParent(cls, this.deps)
+      if (inherited) throw new DiError(errors.noMetadata(cls, requiredBy, inherited.params, inherited.parent))
+    }
+    if (!entry) return new cls()
     const injected = injectTokens(cls)
     const args: unknown[] = []
     // A loop, not `map`: one less frame per level keeps a deep autowire chain off the call stack limit.

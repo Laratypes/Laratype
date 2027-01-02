@@ -229,7 +229,7 @@ export default [
 - No interactive prompts, progress bars or table helpers: `Console` keeps `log`, `error`, `warn`, `table` and the other 0.5 helpers.
 - No calling commands from code (`Artisan::call`), no command scheduling, no parallel execution, no output capturing.
 - No option value coercion or schemas: validation of command input is a later service concern.
-- No command discovery outside the manifest, and no DI metadata in the production build until `sauf build` runs the transform ([build.md › Plugin chain](./build.md#plugin-chain)).
+- No command discovery outside the manifest.
 - No automatic naming from the class name: the generator derives a starting signature (`SendMail` -> `send:mail`), but the source of truth stays the string.
 
 ### Open questions
