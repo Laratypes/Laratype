@@ -1261,13 +1261,69 @@ const segments = (path: string): string[] => splitPathSegments(path, false);
  * `users.me.index`.
  */
 const registrationOrder = <T extends { readonly path: string }>(routes: readonly T[]): T[] => {
-  const ranks = new Map(routes.map((route) => [route, segments(route.path).map(segmentRank)]));
-  return [...routes].sort((a, b) => {
-    const ra = ranks.get(a)!;
-    const rb = ranks.get(b)!;
-    for (let i = 0; i < Math.min(ra.length, rb.length); i++) if (ra[i] !== rb[i]) return ra[i]! - rb[i]!;
-    return ra.length - rb.length;
-  });
+  const ranks = new Map(routes.map((route) => [route, segmentRanks(route.path)]));
+  return [...routes].sort((a, b) => compareRanks(ranks.get(a)!, ranks.get(b)!));
+};
+
+const segmentRanks = (path: string): number[] => segments(path).map(segmentRank);
+
+/** Negative when the path ranked `left` is registered before the one ranked `right`. */
+const compareRanks = (left: readonly number[], right: readonly number[]): number => {
+  for (let i = 0; i < Math.min(left.length, right.length); i++) if (left[i] !== right[i]) return left[i]! - right[i]!;
+  return left.length - right.length;
+};
+
+/** What the check across groups reads of one mounted route. */
+interface MountedPath {
+  readonly label: string;
+  readonly adHoc: boolean;
+  readonly method: string;
+  readonly domain: string | undefined;
+  readonly path: string;
+  readonly ranks: readonly number[];
+  readonly shapes: readonly string[];
+  readonly registrations: readonly string[];
+}
+
+const mountedPath = (route: RouteEntry | AdHocRouteEntry): MountedPath => ({
+  label: route.controller === undefined ? adHocLabel(route) : contractLabel(route),
+  adHoc: route.controller === undefined,
+  method: route.method,
+  domain: route.domain,
+  path: route.path,
+  ranks: segmentRanks(route.path),
+  shapes: routeShapes(route.path),
+  registrations: registrationShapes(route.path),
+});
+
+/** The groups mounted on each Hono app and their routes, in mount order. */
+const MOUNTED = new WeakMap<Hono, { readonly groups: WeakSet<object>; readonly routes: MountedPath[] }>();
+
+/**
+ * Two groups on one app behave as one group, or the later one is refused (docs/v1/http.md › Router v2): Hono answers with
+ * the route registered first, so a contract route may not overlap an earlier one that the sort of one group would
+ * register after it. A repeat, and any overlap with an ad-hoc route, is refused as inside one group. Routes on two
+ * different domains never answer the same request.
+ */
+const checkAcrossGroups = (mounted: readonly MountedPath[], added: readonly MountedPath[]): void => {
+  for (const later of added) {
+    for (const earlier of mounted) {
+      if (later.method !== earlier.method) continue;
+      if (later.domain !== undefined && earlier.domain !== undefined && later.domain !== earlier.domain) continue;
+      if (later.registrations.some((shape) => earlier.registrations.includes(shape))) {
+        fail(`${later.label} is the same route as ${earlier.label}, which another group already mounted: keep one of them`);
+      }
+      const adHoc = later.adHoc || earlier.adHoc;
+      if (!adHoc && compareRanks(later.ranks, earlier.ranks) >= 0) continue;
+      if (!pathsOverlap(later.path, later.shapes, earlier.path, earlier.shapes)) continue;
+      fail(
+        adHoc
+          ? `${later.label} can match the same requests as ${earlier.label}, which another group already mounted: change one of the paths`
+          : `${later.label} can match the same requests as ${earlier.label}, which another group mounted first: ` +
+              `mount the group of ${later.label} first, or put both routes in one Route.api() call`,
+      );
+    }
+  }
 };
 
 /**
@@ -1356,8 +1412,13 @@ export class ApiRoutes<A = unknown, M extends readonly ApiRouteItem[] = readonly
   /**
    * Registers every route on Hono and returns the registry entries: the contract routes, then the ad-hoc ones. Hono
    * matches in registration order, so routes are registered by specificity (`registrationOrder`), not in tree order.
+   * The group is first checked against the ones already mounted on `app` (`checkAcrossGroups`).
    */
   mount(app: Hono): (RouteEntry | AdHocRouteEntry)[] {
+    const mounts = MOUNTED.get(app);
+    // The same group mounted on the same app again adds no route that can answer
+    const added = mounts?.groups.has(this) ? [] : [...this.routes, ...this.adHoc].map(mountedPath);
+    checkAcrossGroups(mounts?.routes ?? [], added);
     this.resolveBodyLimits();
     warnUnenforced(this.routes);
     // The auth factory @laratype/auth registers on import (A2 #120). Read once: the slot is untrusted (a value that
@@ -1391,6 +1452,12 @@ export class ApiRoutes<A = unknown, M extends readonly ApiRouteItem[] = readonly
       return [route, domain === undefined ? handle : async (c: Context, next: Next) => (hostname(c) === domain ? handle(c, next) : next())] as const;
     });
     for (const [route, handle] of handlers) app.on(route.method.toUpperCase(), route.path, handle);
+    if (added.length) {
+      const next = mounts ?? { groups: new WeakSet<object>(), routes: [] };
+      next.groups.add(this);
+      next.routes.push(...added);
+      MOUNTED.set(app, next);
+    }
     return [...this.routes, ...this.adHoc];
   }
 
