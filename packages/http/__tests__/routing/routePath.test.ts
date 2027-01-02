@@ -1059,16 +1059,19 @@ const mustMatchProbesFor = (path: string): Set<string> => {
     })
     const total = choices.reduce((count, samples) => Math.min(count * samples.length, maxProbesPerForm), 1)
     // probe "n" takes the digits of n as its sample indexes, the first param changing fastest
-    for (let n = 0; n < total; n++) {
+    const combinations = Array.from({ length: total }, (_, n) => {
       let rest = n
-      let param = 0
-      const parts = form.map((segment) => {
-        if (!segment.startsWith(':')) return segment
-        const samples = choices[param++]!
+      return choices.map((samples) => {
         const sample = samples[rest % samples.length]!
         rest = Math.floor(rest / samples.length)
         return sample
       })
+    })
+    // and every sample all params accept, taken by each of them (`/x1/x1`), which the cap above can leave out
+    const common = choices.length ? probeSamples.filter((sample) => choices.every((samples) => samples.includes(sample))) : []
+    for (const values of [...combinations, ...common.map((sample) => choices.map(() => sample))]) {
+      let param = 0
+      const parts = form.map((segment) => (segment.startsWith(':') ? values[param++]! : segment))
       // A param's regex that can take "/" may swallow the segments after it, and TrieRouter does not give them back:
       // "/:a{[0*-y9]+}/:b" does not serve "/a/a" there ("*-y" is a range that holds "/")
       const earlierRegexTakesFollowingSegments = form.some((segment, index) => {
@@ -1084,11 +1087,14 @@ const mustMatchProbesFor = (path: string): Set<string> => {
 }
 
 describe('seeded raw route path property (both routers)', () => {
-  it('requires an answer on a path whose params accept no common sample', async () => {
+  it.each([
+    ['SmartRouter', () => new Hono()],
+    ['TrieRouter', () => new Hono({ router: new TrieRouter() })],
+  ] as const)('requires an answer on a path whose params accept no common sample (%s)', async (_, makeApp) => {
     const path = '/api/:a{[0-9]+}/:b{[a-z]+}'
     const probes = [...mustMatchProbesFor(path)]
     expect(probes.length).toBeGreaterThan(0)
-    const app = new Hono()
+    const app = makeApp()
     Route.api(pingTree, (r) => [r.contract(ping, PingController as never), r.get(path, () => ({ route: 'candidate' }))]).mount(app)
     for (const probe of probes) {
       const res = await app.request(probe)
